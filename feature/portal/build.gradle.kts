@@ -8,6 +8,6 @@ kotlin.sourceSets {
         implementation(project(":core:network"))
         implementation(project(":core:storage"))
         api(libs.lifecycle.viewmodel)
-        implementation(project(":school-auth"))
+        api(project(":school-auth"))
     }
 }

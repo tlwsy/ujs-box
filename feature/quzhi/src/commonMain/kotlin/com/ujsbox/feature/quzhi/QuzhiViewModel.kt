@@ -6,6 +6,8 @@ import com.ujsbox.core.common.*
 import kotlinx.coroutines.flow.*
 
 class QuzhiViewModel(private val controller: WaterSessionController, entry: QuzhiModuleEntry) : ViewModel() {
+    val accountState = controller.accountState
+    val bleScanResults = controller.bleScanResults
     private val preview = MutableStateFlow<WaterSessionUiState?>(null)
     private fun visible(live: WaterSessionUiState, flag: ModuleAvailability, sample: WaterSessionUiState?): WaterSessionUiState {
         if (live !is WaterSessionUiState.Idle && live !is WaterSessionUiState.Settled) return live

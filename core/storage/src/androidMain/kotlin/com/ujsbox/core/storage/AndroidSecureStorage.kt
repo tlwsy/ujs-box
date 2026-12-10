@@ -1,7 +1,10 @@
 package com.ujsbox.core.storage
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.Build
 import android.security.keystore.KeyInfo
+import android.security.keystore.KeyProperties
 import androidx.datastore.core.DataStoreFactory
 import androidx.datastore.core.okio.OkioStorage
 import androidx.datastore.core.okio.OkioSerializer
@@ -52,6 +55,23 @@ internal class EncryptedBytesStorage(
     override fun clear(namespace: StorageNamespace) = update(namespace) { emptyMap() }
 }
 
+internal fun allowSoftwareKeystore(isDebuggable: Boolean, isEmulator: Boolean): Boolean = isDebuggable && isEmulator
+
+internal fun isAndroidEmulator(
+    fingerprint: String = Build.FINGERPRINT,
+    hardware: String = Build.HARDWARE,
+    product: String = Build.PRODUCT,
+    model: String = Build.MODEL,
+): Boolean = fingerprint.startsWith("generic", ignoreCase = true) ||
+    fingerprint.contains("emulator", ignoreCase = true) ||
+    fingerprint.contains("sdk_gphone", ignoreCase = true) ||
+    hardware.contains("goldfish", ignoreCase = true) ||
+    hardware.contains("ranchu", ignoreCase = true) ||
+    product.contains("sdk_gphone", ignoreCase = true) ||
+    product.contains("emulator", ignoreCase = true) ||
+    model.contains("Emulator", ignoreCase = true) ||
+    model.contains("Android SDK built for", ignoreCase = true)
+
 // One DataStore owner per file per process, including during container recreation.
 internal object AndroidSecureStorage {
     private var instance: SecureStorage? = null
@@ -69,7 +89,18 @@ internal object AndroidSecureStorage {
         AndroidKeystoreKmsClient.getOrGenerateNewAeadKey(uri)
         val master = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(alias, null) as SecretKey
         val info = SecretKeyFactory.getInstance(master.algorithm, "AndroidKeyStore").getKeySpec(master, KeyInfo::class.java) as KeyInfo
-        check(info.isInsideSecureHardware) { "Hardware-backed secure storage is unavailable" }
+        val hasHardwareSecurity = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            when (info.securityLevel) {
+                KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT, KeyProperties.SECURITY_LEVEL_STRONGBOX -> true
+                else -> false
+            }
+        } else {
+            info.isInsideSecureHardware
+        }
+        val isDebuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        check(hasHardwareSecurity || allowSoftwareKeystore(isDebuggable, isAndroidEmulator())) {
+            "Hardware-backed secure storage is unavailable"
+        }
         val manager = AndroidKeysetManager.Builder().withSharedPref(context, "keyset", "ujsbox_secure_keys")
             .withMasterKeyUri(uri).withKeyTemplate(KeyTemplates.get("AES256_GCM")).build()
         check(manager.isUsingKeystore) { "Secure keyset unavailable" }

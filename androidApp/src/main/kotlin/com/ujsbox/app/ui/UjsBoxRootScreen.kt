@@ -1,5 +1,7 @@
 package com.ujsbox.app.ui
 
+import android.webkit.CookieManager
+import android.webkit.WebStorage
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -70,6 +72,10 @@ import com.ujsbox.schoolauth.CampusAuthPreset
 import com.ujsbox.schoolauth.CampusAuthUiEvent
 import com.ujsbox.schoolauth.CampusAuthUiState
 import com.ujsbox.schoolauth.CampusAuthViewModel
+import com.ujsbox.schoolauth.CampusSessionClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class RootDestination(
     val labelRes: Int,
@@ -85,6 +91,7 @@ private enum class RootDestination(
 @Composable
 fun UjsBoxRootScreen(
     remoteConfigStore: RemoteConfigStore,
+    campusSessionClient: CampusSessionClient,
     campusAuthViewModel: CampusAuthViewModel,
     academicViewModel: AcademicViewModel,
     portalViewModel: PortalViewModel,
@@ -99,6 +106,26 @@ fun UjsBoxRootScreen(
 
     LaunchedEffect(Unit) {
         campusAuthViewModel.onEvent(CampusAuthUiEvent.RefreshSession)
+    }
+
+    LaunchedEffect(campusSessionClient) {
+        var observed = false
+        var previousScope: String? = null
+        try {
+            withContext(Dispatchers.Default) { campusSessionClient.cacheScope }.collect { nextScope ->
+                val scopeChanged = observed && previousScope != nextScope
+                val signedOutAtLaunch = !observed && nextScope == null
+                if (scopeChanged || signedOutAtLaunch) {
+                    clearAndroidCampusWebViewSession()
+                }
+                observed = true
+                previousScope = nextScope
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            clearAndroidCampusWebViewSession()
+        }
     }
 
     Scaffold(
@@ -178,7 +205,7 @@ fun UjsBoxRootScreen(
 
         when (selectedTab) {
             RootDestination.ACADEMIC -> AcademicScreen(academicViewModel, contentModifier)
-            RootDestination.PORTAL -> PortalScreen(portalViewModel, contentModifier)
+            RootDestination.PORTAL -> PortalScreen(portalViewModel, campusSessionClient, contentModifier)
             RootDestination.LIFE -> LifeServicesScreen(quzhiViewModel, pangguaiViewModel, contentModifier)
             RootDestination.BUS -> BusScreen(busViewModel, contentModifier)
         }
@@ -239,7 +266,7 @@ private fun DebugStateSwitcherSheet(
         verticalArrangement = Arrangement.spacedBy(UjsSpacing.lg),
     ) {
         Text(
-            text = "Phase 2 调试状态验证面板",
+            text = "Phase 3 调试状态验证面板",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
@@ -350,4 +377,13 @@ private fun authBadgeText(state: CampusAuthUiState): String = when (state) {
     is CampusAuthUiState.Authenticated -> state.studentId
     is CampusAuthUiState.VpnConflict -> "冲突"
     is CampusAuthUiState.Error -> "重连"
+}
+
+private fun clearAndroidCampusWebViewSession() {
+    runCatching {
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.removeAllCookies(null)
+        cookieManager.flush()
+        WebStorage.getInstance().deleteAllData()
+    }
 }

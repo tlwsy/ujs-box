@@ -47,4 +47,26 @@ class BusViewModelTest {
         config.setModuleAvailabilityOverride(ModuleId.BUS, null)
         assertIs<BusUiState.Content>(viewModel.state.value)
     }
+
+    @Test
+    fun updateQueryRetainsQueryOnZeroMatchesClearsSelectionAndRestoresLines() {
+        val config = RemoteConfigStore()
+        val viewModel = BusViewModel(BusModuleEntry(config))
+        viewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.CONTENT))
+
+        viewModel.onEvent(BusUiEvent.SelectLine("preview"))
+        assertEquals("preview", assertIs<BusUiState.Content>(viewModel.state.value).selectedLineId)
+
+        viewModel.onEvent(BusUiEvent.UpdateQuery("不存在的站点"))
+        val emptyMatch = assertIs<BusUiState.Content>(viewModel.state.value)
+        assertTrue(emptyMatch.lines.isEmpty())
+        assertEquals("不存在的站点", emptyMatch.query)
+        assertNull(emptyMatch.selectedLineId)
+
+        viewModel.onEvent(BusUiEvent.UpdateQuery(""))
+        val restored = assertIs<BusUiState.Content>(viewModel.state.value)
+        assertEquals(1, restored.lines.size)
+        assertEquals("", restored.query)
+        assertEquals("preview", restored.selectedLineId)
+    }
 }

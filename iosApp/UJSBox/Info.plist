@@ -33,6 +33,8 @@
 	</array>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>仅在校园弱网环境下通过蓝牙直连趣智饮水设备并核对订单结算时使用蓝牙；正常 4G 模式下无需蓝牙权限。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

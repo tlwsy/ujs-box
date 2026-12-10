@@ -24,6 +24,7 @@ sealed interface CampusAuthSessionState {
 
 interface CampusAuthRepository {
     val state: StateFlow<CampusAuthSessionState>
+    val cacheScope: StateFlow<String?>
     val authUiState: StateFlow<CampusAuthUiState>
     val networkMode: StateFlow<CampusNetworkMode>
     fun setNetworkMode(mode: CampusNetworkMode)
@@ -38,6 +39,7 @@ class StubCampusAuthRepository : CampusAuthRepository {
     private val session = MutableStateFlow<CampusAuthSessionState>(CampusAuthSessionState.SignedOut)
     private val mode = MutableStateFlow(CampusNetworkMode.AUTO)
     private val ui = MutableStateFlow<CampusAuthUiState>(CampusAuthUiState.SignedOut("", mode.value, null))
+    override val cacheScope = MutableStateFlow<String?>(null).asStateFlow()
     override val state = session.asStateFlow()
     override val networkMode = mode.asStateFlow()
     override val authUiState = ui.asStateFlow()

@@ -11,4 +11,8 @@
     <string name="cd_campus_account">校内统一身份认证</string>
     <string name="cd_toggle_password">切换密码显示</string>
     <string name="cd_reload_captcha">刷新图形验证码</string>
+    <string name="cd_close">关闭</string>
+    <string name="cd_search">搜索</string>
+    <string name="cd_clear_search">清空搜索</string>
+    <string name="cd_delete_device">删除已保存设备</string>
 </resources>

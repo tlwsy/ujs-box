@@ -17,6 +17,13 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     private val session = MutableStateFlow<CampusAuthSessionState>(CampusAuthSessionState.SignedOut)
     private val mode = MutableStateFlow(CampusNetworkMode.AUTO)
     private val ui = MutableStateFlow<CampusAuthUiState>(CampusAuthUiState.SignedOut("", mode.value, null))
+    // A random per-login key keeps account identifiers out of the offline database.
+    private val scopeId by lazy { MutableStateFlow(storage.read(ns, "academicCacheScope")) }
+    override val cacheScope get() = scopeId.asStateFlow()
+    private fun forgetScope() {
+        scopeId.value = null
+        storage.delete(ns, "academicCacheScope")
+    }
     override val state = session.asStateFlow()
     override val networkMode = mode.asStateFlow()
     override val authUiState = ui.asStateFlow()
@@ -49,6 +56,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         if (pending == null) {
             // A new account must never inherit a previous account's SSO session.
             session.value = CampusAuthSessionState.SignedOut
+            forgetScope()
             cookies.clear()
             storage.delete(ns, "sessionStudentId")
             if (!rememberAccount) storage.delete(ns, "savedStudentId")
@@ -115,6 +123,11 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     }
     private suspend fun hasGrant(address: String) = cookies.get(Url(address)).any { it.name.equals("CASTGC", true) && it.value.isNotBlank() }
     private fun authenticated(id: String) {
+        if (scopeId.value == null) {
+            val key = secureRandomBytes(16).toHexString()
+            storage.write(ns, "academicCacheScope", key)
+            scopeId.value = key
+        }
         session.value = CampusAuthSessionState.Authenticated
         ui.value = CampusAuthUiState.Authenticated(id, mode.value)
     }
@@ -133,6 +146,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
                     return
                 }
             }
+            forgetScope()
             storage.delete(ns, "sessionStudentId"); cookies.clear()
             session.value = CampusAuthSessionState.Expired
         } else session.value = CampusAuthSessionState.SignedOut
@@ -141,6 +155,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     override fun signOut() = runBlocking { action {
         challenge = null
         session.value = CampusAuthSessionState.SignedOut
+        forgetScope()
         cookies.clear(); storage.clear(ns)
         ui.value = CampusAuthUiState.SignedOut("", mode.value, null)
     } }

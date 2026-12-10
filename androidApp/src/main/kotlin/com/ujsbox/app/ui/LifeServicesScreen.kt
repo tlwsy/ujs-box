@@ -1,5 +1,9 @@
 package com.ujsbox.app.ui
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,17 +13,27 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -27,14 +41,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.R
 import com.ujsbox.app.design.LocalUjsSemanticColors
 import com.ujsbox.app.design.UjsEmptyStateView
@@ -46,16 +66,25 @@ import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.app.design.toReadableMessage
+import com.ujsbox.feature.pangguai.PangguaiAuthState
 import com.ujsbox.feature.pangguai.PangguaiPreset
 import com.ujsbox.feature.pangguai.PangguaiUiEvent
 import com.ujsbox.feature.pangguai.PangguaiUiState
 import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.quzhi.QuzhiAccountState
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.quzhi.WaterChannel
 import com.ujsbox.feature.quzhi.WaterSessionSnapshot
 import com.ujsbox.feature.quzhi.WaterSessionUiEvent
 import com.ujsbox.feature.quzhi.WaterSessionUiState
 import com.ujsbox.feature.quzhi.WaterStopTrigger
+
+private val MacIdentifierRegex = Regex("(?i)([0-9a-f]{2}[:-]){5}[0-9a-f]{2}|[0-9a-f]{12}")
+
+private enum class PendingBleRequest {
+    SCAN,
+    FALLBACK_SWITCH,
+}
 
 @Composable
 fun LifeServicesScreen(
@@ -94,19 +123,70 @@ fun LifeServicesScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val accountState by viewModel.accountState.collectAsStateWithLifecycle()
+    val bleScanResults by viewModel.bleScanResults.collectAsStateWithLifecycle()
+
+    var showLoginSheet by remember { mutableStateOf(false) }
+    var macInput by rememberSaveable { mutableStateOf("") }
+    var pendingBleRequest by remember { mutableStateOf<PendingBleRequest?>(null) }
+    var permissionDeniedNote by remember { mutableStateOf<String?>(null) }
+
+    val blePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val action = pendingBleRequest
+        pendingBleRequest = null
+        val allGranted = grants.values.isNotEmpty() && grants.values.all { it }
+        if (allGranted) {
+            permissionDeniedNote = null
+            when (action) {
+                PendingBleRequest.SCAN -> viewModel.onEvent(WaterSessionUiEvent.ScanBleDevices)
+                PendingBleRequest.FALLBACK_SWITCH -> viewModel.onEvent(WaterSessionUiEvent.SwitchToBleFallback)
+                null -> Unit
+            }
+        } else {
+            permissionDeniedNote = "未授予蓝牙扫描/连接权限，仅可使用 4G 云端主通道。"
+            if (action == PendingBleRequest.FALLBACK_SWITCH) {
+                viewModel.onEvent(WaterSessionUiEvent.SwitchToBleFallback)
+            }
+        }
+    }
+
+    LaunchedEffect(accountState) {
+        if (accountState is QuzhiAccountState.SignedIn) {
+            showLoginSheet = false
+        }
+    }
 
     when (val current = state) {
         WaterSessionUiState.Loading -> UjsLoadingSkeleton()
 
         is WaterSessionUiState.Maintenance -> UjsMaintenanceStateView(notice = current.notice)
 
-        is WaterSessionUiState.Error -> UjsErrorStateView(
-            error = current.error,
-            onRetry = { viewModel.onEvent(WaterSessionUiEvent.Reconcile) },
-        )
+        is WaterSessionUiState.Error -> Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            UjsErrorStateView(
+                error = current.error,
+                onRetry = { viewModel.onEvent(WaterSessionUiEvent.Reconcile) },
+            )
+            if (accountState !is QuzhiAccountState.SignedIn) {
+                OutlinedButton(
+                    onClick = { showLoginSheet = true },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("登录趣智账号")
+                }
+            }
+        }
 
         is WaterSessionUiState.Idle -> {
             Column(
@@ -124,6 +204,156 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
                     chargeFen = 0L,
                 )
 
+                QuzhiAccountCard(
+                    accountState = accountState,
+                    onOpenLogin = { showLoginSheet = true },
+                    onRefreshAccount = { viewModel.onEvent(WaterSessionUiEvent.RefreshAccount) },
+                    onSignOut = { viewModel.onEvent(WaterSessionUiEvent.SignOut) },
+                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = UjsRadius.cardShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(UjsSpacing.lg),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+                    ) {
+                        Text(
+                            text = "绑定设备与附近蓝牙检索",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = macInput,
+                                onValueChange = { macInput = it },
+                                label = { Text("设备 MAC") },
+                                placeholder = { Text("如 C0:12:34:56:78:9A") },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                onClick = { viewModel.onEvent(WaterSessionUiEvent.LookupDeviceByMac(macInput.trim())) },
+                                enabled = macInput.isNotBlank(),
+                                shape = UjsRadius.capsuleShape,
+                                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                            ) {
+                                Text("绑定")
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                pendingBleRequest = PendingBleRequest.SCAN
+                                blePermissionLauncher.launch(requiredBlePermissions())
+                            },
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_bluetooth),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(UjsSpacing.xl),
+                                )
+                                Text("扫描附近蓝牙水控（弱网兜底）")
+                            }
+                        }
+
+                        permissionDeniedNote?.let { note ->
+                            Text(
+                                text = note,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        if (bleScanResults.isNotEmpty()) {
+                            HorizontalDivider()
+                            Text(
+                                text = "已发现附近设备（KLCXKJ-Water）",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            bleScanResults.forEach { adv ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    shape = UjsRadius.cardShape,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(UjsSpacing.md),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                                        ) {
+                                            Text(
+                                                text = adv.name ?: "KLCXKJ-Water",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = "${adv.identifier} · ${adv.rssi} dBm",
+                                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        if (MacIdentifierRegex.matches(adv.identifier)) {
+                                            TextButton(
+                                                onClick = { macInput = adv.identifier },
+                                                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                            ) {
+                                                Text("填入 MAC")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (current.devices.isEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = UjsRadius.cardShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(UjsSpacing.lg),
+                            verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                        ) {
+                            Text(
+                                text = "暂无已保存饮水设备",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "登录独立趣智账号后，输入饮水机 MAC 地址即可绑定设备；4G 模式下无需打开蓝牙即可出水。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
                 current.devices.forEach { device ->
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -134,16 +364,39 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
                             modifier = Modifier.padding(UjsSpacing.lg),
                             verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
                         ) {
-                            Text(
-                                text = device.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "设备编号：${device.deviceId}",
-                                style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                                ) {
+                                    Text(
+                                        text = device.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "设备编号：${device.deviceId}",
+                                        style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.onEvent(WaterSessionUiEvent.RemoveSavedDevice(device.deviceId)) },
+                                    modifier = Modifier.defaultMinSize(
+                                        minWidth = UjsTouchTarget.minimum,
+                                        minHeight = UjsTouchTarget.minimum,
+                                    ),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_delete),
+                                        contentDescription = stringResource(R.string.cd_delete_device),
+                                    )
+                                }
+                            }
                             Button(
                                 onClick = { viewModel.onEvent(WaterSessionUiEvent.Start(device.deviceId)) },
                                 shape = UjsRadius.capsuleShape,
@@ -310,13 +563,25 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         Button(
-                            onClick = { viewModel.onEvent(WaterSessionUiEvent.Reconcile) },
+                            onClick = {
+                                pendingBleRequest = PendingBleRequest.FALLBACK_SWITCH
+                                blePermissionLauncher.launch(requiredBlePermissions())
+                            },
                             shape = UjsRadius.capsuleShape,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = UjsTouchTarget.waterPrimary),
                         ) {
                             Text("开启/授权后继续核对订单")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.onEvent(WaterSessionUiEvent.Reconcile) },
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text("暂用 4G 云端核对")
                         }
                     }
                 }
@@ -380,7 +645,245 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
                 ) {
                     Text("再次使用当前设备")
                 }
+
+                OutlinedButton(
+                    onClick = { viewModel.onEvent(WaterSessionUiEvent.DismissSettled) },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("返回设备列表")
+                }
             }
+        }
+    }
+
+    if (showLoginSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showLoginSheet = false },
+            shape = UjsRadius.sheetShape,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            QuzhiLoginSheetContent(
+                accountState = accountState,
+                onSubmit = { phone, password ->
+                    viewModel.onEvent(WaterSessionUiEvent.Login(phone, password))
+                },
+                onClose = { showLoginSheet = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuzhiAccountCard(
+    accountState: QuzhiAccountState,
+    onOpenLogin: () -> Unit,
+    onRefreshAccount: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = UjsRadius.cardShape,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(UjsSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+        ) {
+            when (accountState) {
+                QuzhiAccountState.SignedOut -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                        ) {
+                            Text(
+                                text = "趣智账号未登录",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "凭据与校园身份彻底隔离，直连趣智官方服务。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Button(
+                            onClick = onOpenLogin,
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text("登录趣智")
+                        }
+                    }
+                }
+
+                is QuzhiAccountState.SignedIn -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                        ) {
+                            Text(
+                                text = "已登录趣智账号",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = accountState.balanceText?.let { "账户余额：¥$it" } ?: "点击刷新获取最新余额",
+                                style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                            IconButton(
+                                onClick = onRefreshAccount,
+                                modifier = Modifier.defaultMinSize(
+                                    minWidth = UjsTouchTarget.minimum,
+                                    minHeight = UjsTouchTarget.minimum,
+                                ),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_refresh),
+                                    contentDescription = stringResource(R.string.cd_refresh),
+                                )
+                            }
+                            TextButton(
+                                onClick = onSignOut,
+                                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                            ) {
+                                Text("退出")
+                            }
+                        }
+                    }
+                }
+
+                is QuzhiAccountState.Error -> {
+                    Text(
+                        text = accountState.error.toReadableMessage(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
+                        OutlinedButton(
+                            onClick = onOpenLogin,
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text("重新登录")
+                        }
+                        TextButton(
+                            onClick = onRefreshAccount,
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text("刷新状态")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuzhiLoginSheetContent(
+    accountState: QuzhiAccountState,
+    onSubmit: (String, String) -> Unit,
+    onClose: () -> Unit,
+) {
+    var phone by rememberSaveable { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
+    var passwordVisible by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(horizontal = UjsSpacing.lg)
+            .padding(bottom = UjsSpacing.xxxl),
+        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+    ) {
+        Text(
+            text = "登录趣智校园账号",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = "凭据仅经由系统安全存储加密保存在 QUZHI 命名空间，不与校内账号或胖乖洗衣互通。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (accountState is QuzhiAccountState.Error) {
+            Text(
+                text = accountState.error.toReadableMessage(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        OutlinedTextField(
+            value = phone,
+            onValueChange = { phone = it },
+            label = { Text("手机号") },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.tabularNumbers(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedSecureTextField(
+            state = passwordState,
+            label = { Text("趣智密码") },
+            textObfuscationMode = if (passwordVisible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            trailingIcon = {
+                IconButton(
+                    onClick = { passwordVisible = !passwordVisible },
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = UjsTouchTarget.minimum,
+                        minHeight = UjsTouchTarget.minimum,
+                    ),
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (passwordVisible) R.drawable.ic_visibility_off else R.drawable.ic_visibility
+                        ),
+                        contentDescription = stringResource(R.string.cd_toggle_password),
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(
+            onClick = {
+                val password = passwordState.text.toString()
+                passwordState.edit { replace(0, length, "") }
+                onSubmit(phone.trim(), password)
+            },
+            enabled = phone.isNotBlank() && passwordState.text.isNotBlank(),
+            shape = UjsRadius.capsuleShape,
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+        ) {
+            Text("登录趣智")
+        }
+        TextButton(
+            onClick = onClose,
+            modifier = Modifier
+                .align(Alignment.End)
+                .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+        ) {
+            Text("取消")
         }
     }
 }
@@ -422,7 +925,7 @@ private fun ChannelStatusBanner(
             }
             Text(
                 text = statusText,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmall.tabularNumbers(),
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Row(
@@ -530,25 +1033,71 @@ private fun ActiveWaterSessionCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PangguaiLaundryPane(viewModel: PangguaiViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+    var showSmsLoginSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(authState) {
+        if (authState is PangguaiAuthState.SignedIn) {
+            showSmsLoginSheet = false
+        }
+    }
 
     when (val current = state) {
         PangguaiUiState.Loading -> UjsLoadingSkeleton()
 
-        PangguaiUiState.Empty -> UjsEmptyStateView(
-            iconRes = R.drawable.ic_local_laundry_service,
-            title = "暂无洗衣设备状态",
-            description = "连接宿舍楼栋设备后将实时展示空闲与倒计时信息，当前可加载示例状态预览。",
-            actionLabel = "加载示例设备",
-            onAction = { viewModel.onEvent(PangguaiUiEvent.DebugSetState(PangguaiPreset.CONTENT)) },
-        )
+        PangguaiUiState.Empty -> Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            UjsEmptyStateView(
+                iconRes = R.drawable.ic_local_laundry_service,
+                title = "暂无洗衣设备状态",
+                description = "使用独立胖乖账号短信登录后将同步最近使用设备与余额。",
+                actionLabel = "短信登录胖乖账号",
+                onAction = { showSmsLoginSheet = true },
+            )
+            OutlinedButton(
+                onClick = { viewModel.onEvent(PangguaiUiEvent.Refresh) },
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text("刷新设备列表")
+            }
+            if (BuildConfig.DEBUG) {
+                TextButton(
+                    onClick = { viewModel.onEvent(PangguaiUiEvent.DebugSetState(PangguaiPreset.CONTENT)) },
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("加载示例设备")
+                }
+            }
+        }
 
-        is PangguaiUiState.Error -> UjsErrorStateView(
-            error = current.error,
-            onRetry = { viewModel.onEvent(PangguaiUiEvent.Refresh) },
-        )
+        is PangguaiUiState.Error -> Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            UjsErrorStateView(
+                error = current.error,
+                onRetry = { viewModel.onEvent(PangguaiUiEvent.Refresh) },
+            )
+            OutlinedButton(
+                onClick = { showSmsLoginSheet = true },
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text("重新短信登录")
+            }
+        }
 
         is PangguaiUiState.Maintenance -> UjsMaintenanceStateView(notice = current.notice)
 
@@ -558,6 +1107,101 @@ private fun PangguaiLaundryPane(viewModel: PangguaiViewModel) {
                 contentPadding = PaddingValues(UjsSpacing.lg),
                 verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
             ) {
+                item(key = "pangguai-account") {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = UjsRadius.cardShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(UjsSpacing.lg),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                                Text(
+                                    text = if (authState is PangguaiAuthState.SignedIn) "胖乖账号已登录" else "胖乖设备预览",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = current.balanceText?.let { "余额 ¥$it" } ?: "余额未同步",
+                                    style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                                IconButton(
+                                    onClick = { viewModel.onEvent(PangguaiUiEvent.Refresh) },
+                                    modifier = Modifier.defaultMinSize(
+                                        minWidth = UjsTouchTarget.minimum,
+                                        minHeight = UjsTouchTarget.minimum,
+                                    ),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_refresh),
+                                        contentDescription = stringResource(R.string.cd_refresh),
+                                    )
+                                }
+                                if (authState is PangguaiAuthState.SignedIn) {
+                                    TextButton(
+                                        onClick = { viewModel.onEvent(PangguaiUiEvent.SignOut) },
+                                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                    ) {
+                                        Text("退出")
+                                    }
+                                } else {
+                                    TextButton(
+                                        onClick = { showSmsLoginSheet = true },
+                                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                    ) {
+                                        Text("登录")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (current.isOfflineCached || !current.inlineNotice.isNullOrBlank()) {
+                    item(key = "pangguai-notice") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = UjsRadius.cardShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                            ) {
+                                if (current.isOfflineCached) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        shape = UjsRadius.smallShape,
+                                    ) {
+                                        Text(
+                                            text = "离线缓存",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = current.inlineNotice?.takeIf { it.isNotBlank() } ?: "正在展示上次缓存的洗衣设备。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 items(current.devices, key = { it.deviceId }) { device ->
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -571,14 +1215,22 @@ private fun PangguaiLaundryPane(viewModel: PangguaiViewModel) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                            ) {
                                 Text(
                                     text = device.name,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
+                                val subtitle = listOfNotNull(
+                                    if (device.available) "空闲可用" else "运行中",
+                                    device.categoryLabel.takeIf { it.isNotBlank() },
+                                    device.locationLabel.takeIf { it.isNotBlank() },
+                                ).joinToString(" · ")
                                 Text(
-                                    text = if (device.available) "空闲可用" else "运行中",
+                                    text = subtitle,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = if (device.available) {
                                         MaterialTheme.colorScheme.primary
@@ -588,7 +1240,7 @@ private fun PangguaiLaundryPane(viewModel: PangguaiViewModel) {
                                 )
                             }
                             Text(
-                                text = device.remainingMinutes?.let { "剩余 ${it} 分钟" } ?: "可预约",
+                                text = device.remainingMinutes?.let { "剩余 $it 分钟" } ?: "可预约",
                                 style = MaterialTheme.typography.titleSmall.tabularNumbers(),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -598,7 +1250,128 @@ private fun PangguaiLaundryPane(viewModel: PangguaiViewModel) {
             }
         }
     }
+
+    if (showSmsLoginSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSmsLoginSheet = false },
+            shape = UjsRadius.sheetShape,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            PangguaiSmsLoginSheetContent(
+                authState = authState,
+                onSendCode = { phone -> viewModel.onEvent(PangguaiUiEvent.SendSmsCode(phone)) },
+                onVerifyLogin = { phone, code -> viewModel.onEvent(PangguaiUiEvent.VerifySmsLogin(phone, code)) },
+                onClose = { showSmsLoginSheet = false },
+            )
+        }
+    }
 }
+
+@Composable
+private fun PangguaiSmsLoginSheetContent(
+    authState: PangguaiAuthState,
+    onSendCode: (String) -> Unit,
+    onVerifyLogin: (String, String) -> Unit,
+    onClose: () -> Unit,
+) {
+    var phone by rememberSaveable { mutableStateOf("") }
+    var smsCode by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(horizontal = UjsSpacing.lg)
+            .padding(bottom = UjsSpacing.xxxl),
+        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+    ) {
+        Text(
+            text = "胖乖生活短信登录",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = "凭据与令牌仅加密保存在 PANGGUAI 命名空间。签名查询余额与设备记录依赖部署期注入的服务商签名凭据。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        when (authState) {
+            PangguaiAuthState.CodeSent -> Text(
+                text = "验证码已发送，请查收短信并输入验证码。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            is PangguaiAuthState.Error -> Text(
+                text = authState.error.toReadableMessage(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            else -> Unit
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = phone,
+                onValueChange = { phone = it },
+                label = { Text("手机号") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.tabularNumbers(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = { onSendCode(phone.trim()) },
+                enabled = phone.isNotBlank(),
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text("发验证码")
+            }
+        }
+        OutlinedTextField(
+            value = smsCode,
+            onValueChange = { smsCode = it },
+            label = { Text("短信验证码") },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.tabularNumbers(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(
+            onClick = {
+                val entered = smsCode.trim()
+                smsCode = ""
+                onVerifyLogin(phone.trim(), entered)
+            },
+            enabled = phone.isNotBlank() && smsCode.isNotBlank(),
+            shape = UjsRadius.capsuleShape,
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+        ) {
+            Text("确认登录胖乖")
+        }
+        TextButton(
+            onClick = onClose,
+            modifier = Modifier
+                .align(Alignment.End)
+                .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+        ) {
+            Text("取消")
+        }
+    }
+}
+
+private fun requiredBlePermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
 
 private fun formatDuration(seconds: Long): String {
     val safe = seconds.coerceAtLeast(0L)

@@ -10,7 +10,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 class SecureCookiesStorage(
-    private val secureStorage: SecureStorage, private val storageNamespace: StorageNamespace,
+    private val secureStorage: SecureStorage, val storageNamespace: StorageNamespace,
     private val key: String = "http_cookies", private val clockMillis: () -> Long = { GMTDate().timestamp },
     private val sharedCookieDomains: Set<String> = emptySet()
 ) : CookiesStorage {

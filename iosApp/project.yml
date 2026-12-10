@@ -23,6 +23,7 @@ targets:
     dependencies:
       - target: UJSBoxWidgets
       - sdk: MapKit.framework
+      - sdk: WebKit.framework
     preBuildScripts:
       - name: Compile KMP Shared Framework
         basedOnDependencyAnalysis: false

@@ -13,13 +13,20 @@ import kotlin.uuid.Uuid
 /** One controller per app container. View recreation does not cancel an in-flight order. */
 class WaterSessionController(
     private val cache: NamespacedCacheStore, private val entry: QuzhiModuleEntry,
-    private val ble: BleClient, private val gateway: WaterGateway, private val scope: CoroutineScope
+    private val ble: BleClient, private val gateway: WaterGateway, private val scope: CoroutineScope,
+    private val accounts: QuzhiAccountRepository? = null
 ) {
     private val lock = Mutex()
     private var session: WaterSessionSnapshot? = null
     private var restored = false
     private val screen = MutableStateFlow<WaterSessionUiState>(WaterSessionUiState.Loading)
     internal val state = screen.asStateFlow()
+    private val account = MutableStateFlow<QuzhiAccountState>(QuzhiAccountState.SignedOut)
+    internal val accountState = account.asStateFlow()
+    private val results = MutableStateFlow(emptyList<BleAdvertisement>())
+    internal val bleScanResults = results.asStateFlow()
+    private var scanJob: Job? = null
+    private fun idle() = WaterSessionUiState.Idle(accounts?.devices().orEmpty())
     init { scope.launch { perform(WaterSessionUiEvent.Reconcile) } }
 
     internal fun dispatch(event: WaterSessionUiEvent) { scope.launch { perform(event) } }
@@ -30,14 +37,62 @@ class WaterSessionController(
     private suspend fun perform(event: WaterSessionUiEvent) = lock.withLock {
         try {
             if (!restored) {
-                session = cache.read(StorageNamespace.QUZHI, "water-session")?.let { Json.decodeFromString<WaterSessionSnapshot>(it) }
+                session = cache.read(StorageNamespace.QUZHI, "water-session")?.takeIf { it != "null" }?.let { Json.decodeFromString<WaterSessionSnapshot>(it) }
+                if (accounts?.session() != null) account.value = QuzhiAccountState.SignedIn()
                 restored = true
             }
             val previous = session
             val active = previous?.takeUnless { it.phase == WaterPhase.SETTLED }
             when (event) {
+                is WaterSessionUiEvent.Login, WaterSessionUiEvent.SignOut, WaterSessionUiEvent.RefreshAccount,
+                is WaterSessionUiEvent.LookupDeviceByMac, is WaterSessionUiEvent.RemoveSavedDevice -> {
+                    if (accounts == null) return@withLock
+                    try {
+                        when (event) {
+                            is WaterSessionUiEvent.Login -> {
+                                accounts.login(event.phone,event.password,active != null)
+                                if (previous?.phase == WaterPhase.SETTLED && cache.read(StorageNamespace.QUZHI,"water-session") == null) session = null
+                                account.value = QuzhiAccountState.SignedIn()
+                            }
+                            WaterSessionUiEvent.SignOut -> {
+                                if (active != null) throw VendorError(DomainError.Unknown("订单尚未结算，请先核对订单后再退出"))
+                                accounts.signOut(); session = null; account.value = QuzhiAccountState.SignedOut
+                                scanJob?.cancelAndJoin(); results.value = emptyList()
+                            }
+                            WaterSessionUiEvent.RefreshAccount -> account.value = if (accounts.session() == null) QuzhiAccountState.SignedOut else QuzhiAccountState.SignedIn(accounts.balance())
+                            is WaterSessionUiEvent.LookupDeviceByMac -> accounts.lookup(event.macAddress)
+                            is WaterSessionUiEvent.RemoveSavedDevice -> if (event.deviceId != active?.deviceId) accounts.remove(event.deviceId)
+                        }
+                        if (session == null) screen.value = idle()
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) { account.value = QuzhiAccountState.Error((failure as? VendorError)?.reason ?: DomainError.Unknown("趣智账号操作失败，请重试")) }
+                }
+                WaterSessionUiEvent.DismissSettled -> if (previous?.phase == WaterPhase.SETTLED) {
+                    cache.write(StorageNamespace.QUZHI,"water-session","null"); session = null; screen.value = idle()
+                }
+                WaterSessionUiEvent.ScanBleDevices -> if (scanJob?.isActive != true && entry.availability.value == ModuleAvailability.Active) {
+                    scanJob = scope.launch {
+                        results.value = emptyList()
+                        try {
+                            val reason = when (ble.refreshState()) {
+                                BleState.Ready -> null
+                                BleState.PermissionRequired -> DomainError.BluetoothPermissionDenied
+                                BleState.BluetoothDisabled -> DomainError.BluetoothOff
+                                BleState.Unsupported -> DomainError.Unknown("此设备不支持蓝牙")
+                            }
+                            if (reason != null) account.value = QuzhiAccountState.Error(reason)
+                            else withTimeoutOrNull(8_000) {
+                                ble.scan(QzxyBtProtocol.DEVICE_NAME_PREFIX).collect { item -> results.update { list -> (list.filterNot { it.identifier == item.identifier } + item).takeLast(64) } }
+                            }
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { account.value = QuzhiAccountState.Error(DomainError.Unknown("蓝牙扫描失败，请检查系统设置")) }
+                    }
+                }
                 is WaterSessionUiEvent.Start -> {
                     if (active != null || entry.availability.value != ModuleAvailability.Active || event.deviceId.isBlank()) return@withLock
+                    if (accounts != null && (accounts.session() == null || accounts.devices().none { it.deviceId == event.deviceId })) {
+                        screen.value = WaterSessionUiState.Error(DomainError.Unknown("请先登录并绑定设备")); return@withLock
+                    }
                     val next = WaterSessionSnapshot(Uuid.random().toString(), event.deviceId, WaterChannel.CLOUD_4G,
                         WaterPhase.STARTING, WaterStopTrigger.UNKNOWN, 0, 0)
                     save(next)
@@ -58,12 +113,14 @@ class WaterSessionController(
                         BleState.Unsupported -> DomainError.Unknown("此设备不支持蓝牙")
                     }
                     if (reason != null) screen.value = WaterSessionUiState.BlePermissionNeeded(active, reason)
-                    else reconcile(active.copy(channel = WaterChannel.BLE_FALLBACK))
+                    else if (gateway is QuzhiWaterGateway && !gateway.hasBleSettlement) {
+                        screen.value = WaterSessionUiState.ReconcilingUnsettled(active, DomainError.Unknown("蓝牙结算服务尚未接入，请在趣智完成设备端操作后核对云端账单"))
+                    } else reconcile(active.copy(channel = WaterChannel.BLE_FALLBACK))
                 }
                 WaterSessionUiEvent.SyncDeviceStop, WaterSessionUiEvent.Reconcile -> when {
                     active != null -> reconcile(active)
                     previous != null -> screen.value = WaterSessionUiState.Settled(previous)
-                    else -> screen.value = WaterSessionUiState.Idle(emptyList())
+                    else -> screen.value = idle()
                 }
                 is WaterSessionUiEvent.DebugSetState -> Unit // Preview state is owned by the view model.
             }

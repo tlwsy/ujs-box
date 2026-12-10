@@ -17,25 +17,50 @@ class PlatformDependencies(
     val secureStorage: SecureStorage,
     val networkSignalProvider: PlatformNetworkSignalProvider,
     val bleClient: BleClient,
-    val waterGateway: WaterGateway
+    val waterGateway: WaterGateway?,
+    val busEndpoint: BusRealtimeEndpointConfig? = null,
+    val laundrySigner: QiekjRequestSigner? = null,
+    val settlementPort: WaterSettlementPort? = null
 ) {
+    constructor(cache: NamespacedCacheStore, secureStorage: SecureStorage, networkSignalProvider: PlatformNetworkSignalProvider,
+        bleClient: BleClient, waterGateway: WaterGateway?) : this(cache, secureStorage, networkSignalProvider, bleClient,
+        waterGateway, null, null, null)
+
     /** Production bootstrap for both native shells. */
     constructor(database: DatabaseDriverFactory, network: NetworkPlatformContext) : this(
         NamespacedCacheStore(database.createDriver()), database.createSecureStorage(),
-        createNetworkSignalProvider(network), StubBleClient(BleState.Unsupported), OfflineWaterGateway
+        createNetworkSignalProvider(network), createPlatformBleClient(network), null
     )
 }
+internal expect fun createPlatformBleClient(network: NetworkPlatformContext): BleClient
+
 class AppContainer(platformDependencies: PlatformDependencies) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val schoolCookies = SecureCookiesStorage(platformDependencies.secureStorage, StorageNamespace.SCHOOL_AUTH,
         sharedCookieDomains = setOf("ujs.edu.cn"))
     private val factory = HttpClientFactory()
-    internal val clients = NetworkNamespace.entries.associateWith { namespace ->
-        factory.createClient(namespace, if (namespace == NetworkNamespace.SCHOOL_AUTH) schoolCookies else null)
+    private val baseClients = NetworkNamespace.entries.associateWith { namespace ->
+        factory.createClient(namespace, when (namespace) {
+            NetworkNamespace.SCHOOL_AUTH -> schoolCookies
+            NetworkNamespace.PANGGUAI, NetworkNamespace.QUZHI, NetworkNamespace.BUS -> io.ktor.client.plugins.cookies.ConstantCookiesStorage()
+            else -> null
+        })
     }
-    val campusAuthRepository: CampusAuthRepository = DefaultCampusAuthRepository(
-        CampusHttpExecutor(clients.getValue(NetworkNamespace.SCHOOL_AUTH), platformDependencies.networkSignalProvider,
-            VpnConflictProbe(), WrdWebVpnUrlRewriter()), schoolCookies, platformDependencies.secureStorage)
+    // These token/form-based APIs have fixed origins. A redirect must never replay their headers or POST bodies.
+    internal val clients = baseClients.mapValues { (namespace, base) ->
+        when (namespace) {
+            NetworkNamespace.PANGGUAI, NetworkNamespace.QUZHI, NetworkNamespace.BUS ->
+                IsolatedHttpClient(namespace, base.client.config { followRedirects = false }, base.cookies)
+            else -> base
+        }
+    }
+    private val rewriter = WrdWebVpnUrlRewriter()
+    private val campusHttp = CampusHttpExecutor(clients.getValue(NetworkNamespace.SCHOOL_AUTH),
+        platformDependencies.networkSignalProvider, VpnConflictProbe(), rewriter)
+    val campusAuthRepository: CampusAuthRepository = DefaultCampusAuthRepository(campusHttp, schoolCookies, platformDependencies.secureStorage)
+    val campusSessionClient: CampusSessionClient = DefaultCampusSessionClient(campusHttp, schoolCookies, campusAuthRepository, rewriter)
+    private val academicRepository = DefaultAcademicRepository(campusSessionClient, platformDependencies.cache)
+    private val portalRepository = DefaultPortalRepository(campusSessionClient, platformDependencies.cache)
     fun makeCampusAuthViewModel(): CampusAuthViewModel = CampusAuthViewModel(campusAuthRepository)
     val remoteConfigDataSource: RemoteConfigDataSource = PublicConfigDataSource(clients.getValue(NetworkNamespace.REMOTE_CONFIG))
     val remoteConfigStore = RemoteConfigStore()
@@ -45,19 +70,26 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val water = QuzhiModuleEntry(remoteConfigStore)
     private val bus = BusModuleEntry(remoteConfigStore)
     val moduleEntries: List<CampusModuleEntry> = listOf(academic, portal, laundry, water, bus)
+    private val quzhiCloud = QzxyCloudClient(clients.getValue(NetworkNamespace.QUZHI))
+    private val quzhiAccounts = QuzhiAccountRepository(quzhiCloud, platformDependencies.secureStorage, platformDependencies.cache)
+    private val gateway = platformDependencies.waterGateway ?: QuzhiWaterGateway(quzhiCloud, quzhiAccounts, platformDependencies.cache,
+        platformDependencies.settlementPort?.let { WaterSettlementOutbox(platformDependencies.cache, it) })
+    private val laundryRepository = PangguaiRepository(QiekjApiClient(clients.getValue(NetworkNamespace.PANGGUAI), platformDependencies.laundrySigner),
+        platformDependencies.secureStorage, platformDependencies.cache)
+    private val busRepository = DefaultBusRepository(clients.getValue(NetworkNamespace.BUS), platformDependencies.cache, platformDependencies.busEndpoint)
     private val waterController = WaterSessionController(platformDependencies.cache, water,
-        platformDependencies.bleClient, platformDependencies.waterGateway, scope)
-    fun makeAcademicViewModel(): AcademicViewModel = AcademicViewModel()
-    fun makePortalViewModel(): PortalViewModel = PortalViewModel()
-    fun makePangguaiViewModel(): PangguaiViewModel = PangguaiViewModel(laundry)
+        platformDependencies.bleClient, gateway, scope, quzhiAccounts)
+    fun makeAcademicViewModel(): AcademicViewModel = AcademicViewModel(academicRepository)
+    fun makePortalViewModel(): PortalViewModel = PortalViewModel(portalRepository)
+    fun makePangguaiViewModel(): PangguaiViewModel = PangguaiViewModel(laundry, laundryRepository)
     fun makeQuzhiViewModel(): QuzhiViewModel = QuzhiViewModel(waterController, water)
-    fun makeBusViewModel(): BusViewModel = BusViewModel(bus)
+    fun makeBusViewModel(): BusViewModel = BusViewModel(bus, busRepository)
     fun httpClientIdentityMap(): Map<NetworkNamespace, Int> = clients.mapValues { it.value.client.hashCode() }
     // The container takes ownership of the cache. Let outstanding recovery finish canceling first.
     private val cache = platformDependencies.cache
     init { scope.coroutineContext.job.invokeOnCompletion { cache.close() } }
     fun close() {
         scope.cancel()
-        clients.values.forEach { it.close() }
+        (clients.values + baseClients.values).distinct().forEach { it.close() }
     }
 }

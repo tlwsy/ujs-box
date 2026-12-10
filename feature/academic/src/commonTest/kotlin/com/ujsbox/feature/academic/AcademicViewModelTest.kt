@@ -52,4 +52,34 @@ class AcademicViewModelTest {
         viewModel.onEvent(AcademicUiEvent.JumpToToday)
         assertEquals(1, assertIs<AcademicUiState.Content>(viewModel.state.value).selectedWeek)
     }
+
+    @Test
+    fun clampsUpperWeekBoundaryRetainsEmptyWeeksAndRejectsInvalidTerms() {
+        val viewModel = AcademicViewModel()
+        viewModel.onEvent(AcademicUiEvent.DebugSetState(AcademicPreset.CONTENT))
+
+        viewModel.onEvent(AcademicUiEvent.SelectWeek(30))
+        assertEquals(30, assertIs<AcademicUiState.Content>(viewModel.state.value).selectedWeek)
+
+        viewModel.onEvent(AcademicUiEvent.SelectWeek(31))
+        assertEquals(30, assertIs<AcademicUiState.Content>(viewModel.state.value).selectedWeek)
+
+        viewModel.onEvent(AcademicUiEvent.SelectWeek(999))
+        assertEquals(30, assertIs<AcademicUiState.Content>(viewModel.state.value).selectedWeek)
+
+        assertEquals("2026-2027 第一学期", AcademicTerm.forSemester(2026, "3").displayLabel)
+        assertEquals("2026-2027 第二学期", AcademicTerm.forSemester(2026, "12").displayLabel)
+        for ((year, code) in listOf(1899 to "3", 9999 to "12", 2026 to "1", 2026 to "", 2026 to "03")) {
+            assertFailsWith<IllegalArgumentException> { AcademicTerm.forSemester(year, code) }
+        }
+
+        val alwaysVisible = CourseBlockSummary("all", "通识课", "三江楼", 1, 1, 2, weeks = emptyList())
+        val weekSpecific = CourseBlockSummary("odd", "实验课", "实验楼", 2, 3, 2, weeks = listOf(1, 30))
+        val courses = listOf(alwaysVisible, weekSpecific)
+        fun visibleFor(week: Int) = courses.filter { it.weeks.isEmpty() || week in it.weeks }
+
+        assertEquals(listOf("all", "odd"), visibleFor(1).map { it.courseId })
+        assertEquals(listOf("all"), visibleFor(2).map { it.courseId })
+        assertEquals(listOf("all", "odd"), visibleFor(30).map { it.courseId })
+    }
 }

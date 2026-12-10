@@ -4,7 +4,10 @@ plugins {
 }
 
 kotlin.sourceSets {
-    maybeCreate("androidHostTest").dependencies { implementation(libs.sql.sqlite.driver) }
+    maybeCreate("androidHostTest").dependencies {
+        implementation(libs.sql.sqlite.driver)
+        implementation(libs.ktor.client.mock)
+    }
     getByName("commonMain").dependencies {
         api(project(":core:common"))
         api(project(":core:network"))

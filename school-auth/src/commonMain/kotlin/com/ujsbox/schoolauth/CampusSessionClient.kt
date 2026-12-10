@@ -1,0 +1,81 @@
+package com.ujsbox.schoolauth
+
+import com.ujsbox.core.common.DomainError
+import com.ujsbox.core.network.SecureCookiesStorage
+import com.ujsbox.core.storage.StorageNamespace
+import io.ktor.http.Url
+import io.ktor.http.encodeCookieValue
+import kotlinx.coroutines.flow.StateFlow
+
+data class SyncedWebCookie(val name: String, val value: String, val domain: String, val path: String,
+    val secure: Boolean, val httpOnly: Boolean) {
+    override fun toString() = "SyncedWebCookie([REDACTED])"
+}
+
+interface CampusSessionClient {
+    val sessionState: StateFlow<CampusAuthSessionState>
+    val networkMode: StateFlow<CampusNetworkMode>
+    val cacheScope: StateFlow<String?>
+    @Throws(Exception::class)
+    suspend fun get(campusUrl: String, ignoreVpnConflict: Boolean = false): CampusResponse
+    @Throws(Exception::class)
+    suspend fun postForm(campusUrl: String, formParams: Map<String, String>, ignoreVpnConflict: Boolean = false): CampusResponse
+    @Throws(IllegalArgumentException::class)
+    fun resolveTargetUrl(campusUrl: String): String
+    @Throws(Exception::class)
+    suspend fun exportCookiesForUrl(targetUrl: String): List<SyncedWebCookie>
+}
+
+// Check the literal authority as well as the parsed URL. Native WebViews and Ktor must agree.
+private val campusAddress = Regex("""https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ujs\.edu\.cn(?::443)?(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
+internal fun validateCampusTarget(value: String, rewriter: WrdWebVpnUrlRewriter): Url {
+    require(campusAddress.matches(value) && value.none { it == '\\' || it.isWhitespace() || it.isISOControl() }) { "Invalid campus address" }
+    val target = Url(value)
+    if (target.host.equals("webvpn.ujs.edu.cn", true)) {
+        val upstream = rewriter.restore(value)
+        require(upstream != null && campusAddress.matches(upstream) && !Url(upstream).host.equals(target.host, true)) { "Invalid campus gateway target" }
+        // A gateway path must keep its encoded upstream after browser path normalization.
+        require(target.encodedPath.split('/').none { it.replace("%2e", ".", true) in setOf(".", "..") }) { "Invalid gateway path" }
+    }
+    return target
+}
+
+class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private val cookies: SecureCookiesStorage,
+    private val repository: CampusAuthRepository, private val urlRewriter: WrdWebVpnUrlRewriter) : CampusSessionClient {
+    init { require(cookies.storageNamespace == StorageNamespace.SCHOOL_AUTH && http.usesCookieJar(cookies)) }
+    override val sessionState = repository.state
+    override val networkMode = repository.networkMode
+    override val cacheScope get() = repository.cacheScope
+
+    override suspend fun get(campusUrl: String, ignoreVpnConflict: Boolean) = request(campusUrl, null, ignoreVpnConflict)
+    override suspend fun postForm(campusUrl: String, formParams: Map<String, String>, ignoreVpnConflict: Boolean) =
+        request(campusUrl, formParams, ignoreVpnConflict)
+
+    private suspend fun request(url: String, form: Map<String, String>?, ignore: Boolean): CampusResponse {
+        validateCampusTarget(url, urlRewriter)
+        return try {
+            http.sessionRequest(url, form, networkMode.value, ignore)
+        } catch (e: VpnConflictException) {
+            throw CampusFailure(DomainError.VpnConflict("无法连接校内服务，请检查 VPN 或代理", e.canIgnore))
+        }
+    }
+
+    override fun resolveTargetUrl(campusUrl: String): String {
+        validateCampusTarget(campusUrl, urlRewriter)
+        val target = if (networkMode.value == CampusNetworkMode.WEBVPN) urlRewriter.rewrite(campusUrl) else campusUrl
+        validateCampusTarget(target, urlRewriter)
+        return target
+    }
+
+    override suspend fun exportCookiesForUrl(targetUrl: String): List<SyncedWebCookie> {
+        val target = validateCampusTarget(targetUrl, urlRewriter)
+        // Match the actual browser request including its path. Never transplant upstream cookies to the gateway.
+        return cookies.get(target).map { cookie ->
+            val value = encodeCookieValue(cookie.value, cookie.encoding)
+            val path = cookie.path ?: "/"
+            require(cookie.name.matches(Regex("""[!#$%&'*+.^_`|~0-9a-zA-Z-]+""")) &&
+                listOf(value, path).none { part -> part.any { it.isISOControl() || it == ';' } }) { "Invalid cookie metadata" }
+            SyncedWebCookie(cookie.name, value, target.host, path, cookie.secure, cookie.httpOnly)
+        }
+    }
+}

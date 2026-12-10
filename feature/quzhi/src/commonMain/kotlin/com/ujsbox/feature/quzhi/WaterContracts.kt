@@ -10,7 +10,7 @@ enum class WaterPhase { STARTING, DISPENSING, STOPPING, RECONCILING, SETTLED }
     val orderId: String, val deviceId: String, val channel: WaterChannel, val phase: WaterPhase,
     val stopTrigger: WaterStopTrigger, val elapsedSeconds: Long, val chargeFen: Long
 )
-data class WaterDeviceSummary(val deviceId: String, val name: String)
+@Serializable data class WaterDeviceSummary(val deviceId: String, val name: String)
 sealed interface WaterSessionUiState {
     data object Loading : WaterSessionUiState
     data class Idle(val devices: List<WaterDeviceSummary>) : WaterSessionUiState
@@ -24,7 +24,19 @@ sealed interface WaterSessionUiState {
     data class Maintenance(val notice: MaintenanceNotice) : WaterSessionUiState
 }
 enum class WaterPreset { LOADING, IDLE, STARTING, DISPENSING, STOPPING, RECONCILING, SETTLED, BLE_PERMISSION, ERROR, MAINTENANCE }
+sealed interface QuzhiAccountState {
+    data object SignedOut : QuzhiAccountState
+    data class SignedIn(val balanceText: String? = null) : QuzhiAccountState
+    data class Error(val error: DomainError) : QuzhiAccountState
+}
 sealed interface WaterSessionUiEvent {
+    class Login(val phone: String, val password: String) : WaterSessionUiEvent { override fun toString() = "Login([redacted])" }
+    data object SignOut : WaterSessionUiEvent
+    data object RefreshAccount : WaterSessionUiEvent
+    data class LookupDeviceByMac(val macAddress: String) : WaterSessionUiEvent
+    data class RemoveSavedDevice(val deviceId: String) : WaterSessionUiEvent
+    data object ScanBleDevices : WaterSessionUiEvent
+    data object DismissSettled : WaterSessionUiEvent
     data class Start(val deviceId: String) : WaterSessionUiEvent
     data object SwitchToBleFallback : WaterSessionUiEvent
     data object Stop : WaterSessionUiEvent

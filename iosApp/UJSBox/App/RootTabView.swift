@@ -1,10 +1,13 @@
 import SwiftUI
+import WebKit
 @preconcurrency import UJSBoxShared
 
 struct RootTabView: View {
     @Environment(UjsSession.self) private var session
     @State private var showDebugSheet = false
     @State private var showAuthSheet = false
+    @State private var hasObservedCacheScope = false
+    @State private var previousCacheScope: String?
 
     var body: some View {
         @Bindable var bindableSession = session
@@ -58,6 +61,21 @@ struct RootTabView: View {
         }
         .task {
             session.campusAuthViewModel.onEvent(event: CampusAuthUiEventRefreshSession.shared)
+        }
+        .task {
+            for await nextScope in session.container.campusSessionClient.cacheScope {
+                let scopeChanged = hasObservedCacheScope && previousCacheScope != nextScope
+                let signedOutAtLaunch = !hasObservedCacheScope && nextScope == nil
+                if scopeChanged || signedOutAtLaunch {
+                    session.portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
+                    await WKWebsiteDataStore.default().removeData(
+                        ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+                        modifiedSince: .distantPast
+                    )
+                }
+                hasObservedCacheScope = true
+                previousCacheScope = nextScope
+            }
         }
         .sheet(isPresented: $showAuthSheet) {
             CampusAuthSheetView()
@@ -179,7 +197,7 @@ private struct DebugPresetSheetView: View {
                     maintenanceToggle(moduleId: .bus, label: "实时公交维护态")
                 }
             }
-            .navigationTitle("Phase 2 调试面板")
+            .navigationTitle("Phase 3 调试面板")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

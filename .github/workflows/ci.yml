@@ -43,6 +43,12 @@ jobs:
       - name: Assemble Android Debug APK
         run: ./gradlew :androidApp:assembleDebug
 
+      - name: Upload Android Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: UJSBox-Android-Debug-apk
+          path: androidApp/build/outputs/apk/debug/androidApp-debug.apk
+
   ios-build-check:
     name: iOS SwiftUI & SKIE Build Check
     runs-on: macos-26
@@ -83,3 +89,30 @@ jobs:
             ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      - name: Build unsigned iOS Device app (arm64)
+        run: |
+          xcodebuild \
+            -project iosApp/UJSBox.xcodeproj \
+            -scheme UJSBox \
+            -destination 'generic/platform=iOS' \
+            -configuration Debug \
+            -derivedDataPath "$RUNNER_TEMP/ios-device" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$RUNNER_TEMP/ios-device/Build/Products/Debug-iphoneos/UJSBox.app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qr "$RUNNER_TEMP/UJSBox-Debug-unsigned.ipa" Payload)
+
+      - name: Upload unsigned iOS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: UJSBox-iOS-Debug-unsigned-ipa
+          path: ${{ runner.temp }}/UJSBox-Debug-unsigned.ipa
