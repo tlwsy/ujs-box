@@ -1,0 +1,78 @@
+package com.ujsbox.core.storage
+
+import android.content.Context
+import android.security.keystore.KeyInfo
+import androidx.datastore.core.DataStoreFactory
+import androidx.datastore.core.okio.OkioStorage
+import androidx.datastore.core.okio.OkioSerializer
+import okio.BufferedSource
+import okio.BufferedSink
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
+import com.google.crypto.tink.Aead
+import com.google.crypto.tink.KeyTemplates
+import com.google.crypto.tink.aead.AeadConfig
+import com.google.crypto.tink.integration.android.AndroidKeysetManager
+import com.google.crypto.tink.integration.android.AndroidKeystoreKmsClient
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.Json
+
+internal class EncryptedMapSerializer(private val aead: Aead, namespace: StorageNamespace) : OkioSerializer<Map<String, String>> {
+    private val associatedData = namespace.name.encodeToByteArray()
+    override val defaultValue = emptyMap<String, String>()
+    override suspend fun readFrom(source: BufferedSource): Map<String, String> =
+        Json.decodeFromString(aead.decrypt(source.readByteArray(), associatedData).decodeToString())
+    override suspend fun writeTo(t: Map<String, String>, sink: BufferedSink) {
+        sink.write(aead.encrypt(Json.encodeToString(t).encodeToByteArray(), associatedData))
+    }
+}
+
+internal class EncryptedBytesStorage(
+    directory: File, private val aead: () -> Aead,
+    scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+) : SecureStorage {
+    private val stores = StorageNamespace.entries.associateWith { namespace -> lazy {
+        DataStoreFactory.create(OkioStorage(FileSystem.SYSTEM, EncryptedMapSerializer(aead(), namespace)) {
+            File(directory, "${namespace.name.lowercase()}.bin").toOkioPath()
+        }, scope = scope)
+    } }
+    override fun read(namespace: StorageNamespace, key: String): String? = runBlocking(Dispatchers.IO) {
+        stores.getValue(namespace).value.data.first()[key]
+    }
+    private fun update(namespace: StorageNamespace, transform: (Map<String, String>) -> Map<String, String>) {
+        runBlocking(Dispatchers.IO) { stores.getValue(namespace).value.updateData { transform(it) } }
+    }
+    override fun write(namespace: StorageNamespace, key: String, value: String) = update(namespace) { it + (key to value) }
+    override fun delete(namespace: StorageNamespace, key: String) = update(namespace) { it - key }
+    override fun clear(namespace: StorageNamespace) = update(namespace) { emptyMap() }
+}
+
+// One DataStore owner per file per process, including during container recreation.
+internal object AndroidSecureStorage {
+    private var instance: SecureStorage? = null
+    @Synchronized operator fun invoke(context: Context): SecureStorage = instance ?: run {
+        val primitive = lazy { createPrimitive(context) }
+        EncryptedBytesStorage(File(context.noBackupFilesDir, "ujsbox_secure"), { primitive.value }).also { instance = it }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun createPrimitive(context: Context): Aead {
+        AeadConfig.register()
+        val alias = "ujsbox_master_key"
+        val uri = "android-keystore://$alias"
+        // Establish and check the master key before the manager can create a keyset.
+        AndroidKeystoreKmsClient.getOrGenerateNewAeadKey(uri)
+        val master = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(alias, null) as SecretKey
+        val info = SecretKeyFactory.getInstance(master.algorithm, "AndroidKeyStore").getKeySpec(master, KeyInfo::class.java) as KeyInfo
+        check(info.isInsideSecureHardware) { "Hardware-backed secure storage is unavailable" }
+        val manager = AndroidKeysetManager.Builder().withSharedPref(context, "keyset", "ujsbox_secure_keys")
+            .withMasterKeyUri(uri).withKeyTemplate(KeyTemplates.get("AES256_GCM")).build()
+        check(manager.isUsingKeystore) { "Secure keyset unavailable" }
+        return manager.keysetHandle.getPrimitive(Aead::class.java)
+    }
+}

@@ -8,8 +8,13 @@ import io.ktor.client.plugins.cookies.*
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 
-internal actual fun platformClient(cookies: CookiesStorage, isPublicConfig: Boolean): HttpClient = HttpClient(Darwin) {
-    followRedirects = !isPublicConfig
+internal actual fun platformClient(cookies: CookiesStorage, disableRedirects: Boolean): HttpClient = HttpClient(Darwin) {
+    followRedirects = !disableRedirects
+    install(io.ktor.client.plugins.HttpTimeout) {
+        connectTimeoutMillis = 8_000
+        requestTimeoutMillis = 15_000
+        socketTimeoutMillis = 15_000
+    }
     install(HttpCookies) { storage = cookies }
     install(ContentNegotiation) { json() }
     engine { configureSession { setHTTPShouldSetCookies(false); setHTTPCookieStorage(null) } }

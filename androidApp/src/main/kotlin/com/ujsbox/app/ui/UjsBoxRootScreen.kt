@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -28,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +46,7 @@ import com.ujsbox.app.R
 import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
+import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.core.common.MaintenanceNotice
 import com.ujsbox.core.common.ModuleAvailability
 import com.ujsbox.core.common.ModuleId
@@ -62,6 +66,10 @@ import com.ujsbox.feature.portal.PortalViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.quzhi.WaterPreset
 import com.ujsbox.feature.quzhi.WaterSessionUiEvent
+import com.ujsbox.schoolauth.CampusAuthPreset
+import com.ujsbox.schoolauth.CampusAuthUiEvent
+import com.ujsbox.schoolauth.CampusAuthUiState
+import com.ujsbox.schoolauth.CampusAuthViewModel
 
 private enum class RootDestination(
     val labelRes: Int,
@@ -77,6 +85,7 @@ private enum class RootDestination(
 @Composable
 fun UjsBoxRootScreen(
     remoteConfigStore: RemoteConfigStore,
+    campusAuthViewModel: CampusAuthViewModel,
     academicViewModel: AcademicViewModel,
     portalViewModel: PortalViewModel,
     pangguaiViewModel: PangguaiViewModel,
@@ -85,6 +94,12 @@ fun UjsBoxRootScreen(
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(RootDestination.ACADEMIC) }
     var showDebugSheet by remember { mutableStateOf(false) }
+    var showAuthSheet by remember { mutableStateOf(false) }
+    val authState by campusAuthViewModel.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        campusAuthViewModel.onEvent(CampusAuthUiEvent.RefreshSession)
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -96,6 +111,30 @@ fun UjsBoxRootScreen(
                     titleContentColor = MaterialTheme.colorScheme.onSurface,
                 ),
                 actions = {
+                    if (selectedTab == RootDestination.ACADEMIC || selectedTab == RootDestination.PORTAL) {
+                        FilledTonalButton(
+                            onClick = { showAuthSheet = true },
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier
+                                .padding(end = UjsSpacing.xs)
+                                .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_person),
+                                    contentDescription = stringResource(R.string.cd_campus_account),
+                                    modifier = Modifier.size(UjsSpacing.lg),
+                                )
+                                Text(
+                                    text = authBadgeText(authState),
+                                    style = MaterialTheme.typography.labelLarge.tabularNumbers(),
+                                )
+                            }
+                        }
+                    }
                     if (BuildConfig.DEBUG) {
                         IconButton(
                             onClick = { showDebugSheet = true },
@@ -145,6 +184,16 @@ fun UjsBoxRootScreen(
         }
     }
 
+    if (showAuthSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAuthSheet = false },
+            shape = UjsRadius.sheetShape,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            CampusAuthSheet(viewModel = campusAuthViewModel)
+        }
+    }
+
     if (BuildConfig.DEBUG && showDebugSheet) {
         ModalBottomSheet(
             onDismissRequest = { showDebugSheet = false },
@@ -153,11 +202,16 @@ fun UjsBoxRootScreen(
         ) {
             DebugStateSwitcherSheet(
                 remoteConfigStore = remoteConfigStore,
+                campusAuthViewModel = campusAuthViewModel,
                 academicViewModel = academicViewModel,
                 portalViewModel = portalViewModel,
                 pangguaiViewModel = pangguaiViewModel,
                 quzhiViewModel = quzhiViewModel,
                 busViewModel = busViewModel,
+                onOpenAuthSheet = {
+                    showDebugSheet = false
+                    showAuthSheet = true
+                },
             )
         }
     }
@@ -166,11 +220,13 @@ fun UjsBoxRootScreen(
 @Composable
 private fun DebugStateSwitcherSheet(
     remoteConfigStore: RemoteConfigStore,
+    campusAuthViewModel: CampusAuthViewModel,
     academicViewModel: AcademicViewModel,
     portalViewModel: PortalViewModel,
     pangguaiViewModel: PangguaiViewModel,
     quzhiViewModel: QuzhiViewModel,
     busViewModel: BusViewModel,
+    onOpenAuthSheet: () -> Unit,
 ) {
     val snapshot by remoteConfigStore.snapshot.collectAsStateWithLifecycle()
 
@@ -183,10 +239,21 @@ private fun DebugStateSwitcherSheet(
         verticalArrangement = Arrangement.spacedBy(UjsSpacing.lg),
     ) {
         Text(
-            text = "Phase 1 调试状态验证面板",
+            text = "Phase 2 调试状态验证面板",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
+
+        PresetSection("校内认证 (CampusAuth)", CampusAuthPreset.entries.map { it.name }) { name ->
+            campusAuthViewModel.onEvent(CampusAuthUiEvent.DebugSetState(CampusAuthPreset.valueOf(name)))
+        }
+        FilledTonalButton(
+            onClick = onOpenAuthSheet,
+            shape = UjsRadius.capsuleShape,
+            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+        ) {
+            Text("打开校内登录面板")
+        }
 
         PresetSection("课表 (Academic)", AcademicPreset.entries.map { it.name }) { name ->
             academicViewModel.onEvent(AcademicUiEvent.DebugSetState(AcademicPreset.valueOf(name)))
@@ -274,4 +341,13 @@ private fun PresetSection(
             }
         }
     }
+}
+
+private fun authBadgeText(state: CampusAuthUiState): String = when (state) {
+    is CampusAuthUiState.SignedOut -> "登录"
+    is CampusAuthUiState.SigningIn -> "登录中"
+    is CampusAuthUiState.CaptchaRequired -> "验证"
+    is CampusAuthUiState.Authenticated -> state.studentId
+    is CampusAuthUiState.VpnConflict -> "冲突"
+    is CampusAuthUiState.Error -> "重连"
 }

@@ -9,6 +9,9 @@ kotlin.sourceSets {
     }
     getByName("androidMain").dependencies {
         implementation(libs.sql.android.driver)
+        implementation(libs.androidx.datastore)
+        implementation(libs.tink.android)
+        implementation(libs.serialization.json)
     }
     maybeCreate("iosMain").dependencies {
         implementation(libs.sql.native.driver)

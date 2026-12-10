@@ -4,6 +4,7 @@ import SwiftUI
 struct RootTabView: View {
     @Environment(UjsSession.self) private var session
     @State private var showDebugSheet = false
+    @State private var showAuthSheet = false
 
     var body: some View {
         @Bindable var bindableSession = session
@@ -12,7 +13,10 @@ struct RootTabView: View {
             NavigationStack {
                 AcademicTabView()
                     .navigationTitle("课表")
-                    .toolbar { debugToolbarItem }
+                    .toolbar {
+                        authToolbarItem
+                        debugToolbarItem
+                    }
             }
             .tabItem {
                 Label("课表", systemImage: "calendar")
@@ -22,7 +26,10 @@ struct RootTabView: View {
             NavigationStack {
                 PortalTabView()
                     .navigationTitle("门户")
-                    .toolbar { debugToolbarItem }
+                    .toolbar {
+                        authToolbarItem
+                        debugToolbarItem
+                    }
             }
             .tabItem {
                 Label("门户", systemImage: "square.grid.2x2")
@@ -49,12 +56,31 @@ struct RootTabView: View {
             }
             .tag(UjsSession.AppTab.bus)
         }
-        #if DEBUG
-        .sheet(isPresented: $showDebugSheet) {
-            DebugPresetSheetView()
+        .task {
+            session.campusAuthViewModel.onEvent(event: CampusAuthUiEventRefreshSession.shared)
+        }
+        .sheet(isPresented: $showAuthSheet) {
+            CampusAuthSheetView()
                 .environment(session)
         }
+        #if DEBUG
+        .sheet(isPresented: $showDebugSheet) {
+            DebugPresetSheetView(onOpenAuthSheet: {
+                showDebugSheet = false
+                showAuthSheet = true
+            })
+            .environment(session)
+        }
         #endif
+    }
+
+    @ToolbarContentBuilder
+    private var authToolbarItem: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("校内账号", systemImage: "person") {
+                showAuthSheet = true
+            }
+        }
     }
 
     @ToolbarContentBuilder
@@ -74,10 +100,26 @@ private struct DebugPresetSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(UjsSession.self) private var session
     @State private var maintenanceStates: [ModuleId: Bool] = [:]
+    let onOpenAuthSheet: () -> Void
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("校内认证 (CampusAuth)") {
+                    presetRow(items: [
+                        ("SignedOut", { session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDebugSetState(preset: .signedOut)) }),
+                        ("SigningIn", { session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDebugSetState(preset: .signingIn)) }),
+                        ("Captcha", { session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDebugSetState(preset: .captchaRequired)) }),
+                        ("Authenticated", { session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDebugSetState(preset: .authenticated)) }),
+                        ("VPN冲突", { session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDebugSetState(preset: .vpnConflict)) }),
+                        ("Error", { session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDebugSetState(preset: .error)) }),
+                    ])
+                    Button(action: onOpenAuthSheet) {
+                        Text("打开校内登录面板")
+                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+                    }
+                }
+
                 Section("课表 (Academic)") {
                     presetRow(items: [
                         ("Loading", { session.academicViewModel.onEvent(event: AcademicUiEventDebugSetState(preset: .loading)) }),
@@ -137,7 +179,7 @@ private struct DebugPresetSheetView: View {
                     maintenanceToggle(moduleId: .bus, label: "实时公交维护态")
                 }
             }
-            .navigationTitle("Phase 1 调试面板")
+            .navigationTitle("Phase 2 调试面板")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -151,9 +193,11 @@ private struct DebugPresetSheetView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: UjsSpacing.sm) {
                 ForEach(items, id: \.0) { title, action in
-                    Button(title, action: action)
-                        .buttonStyle(.bordered)
-                        .frame(minHeight: UjsTouchTarget.minimum)
+                    Button(action: action) {
+                        Text(title)
+                            .frame(minHeight: UjsTouchTarget.minimum)
+                    }
+                    .buttonStyle(.bordered)
                 }
             }
             .padding(.vertical, UjsSpacing.xs)

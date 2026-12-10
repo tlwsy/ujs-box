@@ -5,14 +5,14 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.cookies.*
 
 enum class NetworkNamespace { SCHOOL_AUTH, ACADEMIC, PORTAL, PANGGUAI, QUZHI, BUS, REMOTE_CONFIG }
-class IsolatedHttpClient internal constructor(val namespace: NetworkNamespace, val client: HttpClient, val cookies: CookiesStorage) {
+class IsolatedHttpClient constructor(val namespace: NetworkNamespace, val client: HttpClient, val cookies: CookiesStorage) {
     fun close() { client.close() }
 }
 class HttpClientFactory {
-    fun createClient(namespace: NetworkNamespace): IsolatedHttpClient {
+    fun createClient(namespace: NetworkNamespace, cookiesStorage: CookiesStorage? = null): IsolatedHttpClient {
         val isPublicConfig = namespace == NetworkNamespace.REMOTE_CONFIG
-        val cookies = if (isPublicConfig) NoConfigCookies() else AcceptAllCookiesStorage()
-        return IsolatedHttpClient(namespace, platformClient(cookies, isPublicConfig), cookies)
+        val cookies = if (isPublicConfig) NoConfigCookies() else cookiesStorage ?: AcceptAllCookiesStorage()
+        return IsolatedHttpClient(namespace, platformClient(cookies, isPublicConfig || namespace == NetworkNamespace.SCHOOL_AUTH), cookies)
     }
 }
 private class NoConfigCookies : CookiesStorage {
@@ -20,7 +20,7 @@ private class NoConfigCookies : CookiesStorage {
     override suspend fun addCookie(requestUrl: Url, cookie: Cookie) = Unit
     override fun close() = Unit
 }
-internal expect fun platformClient(cookies: CookiesStorage, isPublicConfig: Boolean): HttpClient
+internal expect fun platformClient(cookies: CookiesStorage, disableRedirects: Boolean): HttpClient
 data class NetworkSignal(val hasActiveVpnTransport: Boolean, val hasSystemProxy: Boolean, val isMetered: Boolean)
 interface PlatformNetworkSignalProvider { fun currentSignal(): NetworkSignal }
 expect class NetworkPlatformContext

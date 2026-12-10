@@ -1,0 +1,128 @@
+package com.ujsbox.schoolauth
+
+import com.ujsbox.core.common.DomainError
+import com.ujsbox.core.network.*
+import io.ktor.client.plugins.*
+import io.ktor.client.request.*
+import io.ktor.client.request.forms.*
+import io.ktor.client.statement.*
+import io.ktor.http.*
+import kotlinx.io.IOException
+import kotlinx.coroutines.CancellationException
+
+enum class CampusNetworkMode { AUTO, CAMPUS_DIRECT, WEBVPN }
+data class CampusResponse(val statusCode: Int, val finalUrl: String, val body: String, val viaWebVpn: Boolean) {
+    override fun toString() = "CampusResponse(statusCode=$statusCode, viaWebVpn=$viaWebVpn)"
+}
+internal class CampusFailure(val error: DomainError) : Exception("Campus request failed")
+private class TransportFailure(val timeout: Boolean) : Exception()
+internal fun protocolFailure(): Nothing = throw CampusFailure(DomainError.ParseFailure("无法识别统一认证服务的响应"))
+internal fun resolveUrl(base: String, relative: String) = URLBuilder(base).apply { takeFrom(relative) }.buildString()
+
+class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val signalProvider: PlatformNetworkSignalProvider,
+    private val vpnProbe: VpnConflictProbe, private val urlRewriter: WrdWebVpnUrlRewriter) {
+    init { require(httpClient.namespace == NetworkNamespace.SCHOOL_AUTH) }
+    private fun trusted(value: String): Url {
+        val u = Url(value)
+        if (u.protocol != URLProtocol.HTTPS || u.user != null || u.password != null ||
+            !(u.host == "ujs.edu.cn" || u.host.endsWith(".ujs.edu.cn"))) protocolFailure()
+        return u
+    }
+    internal fun imageUrl(base: String, reference: String, vpn: Boolean): String {
+        if (vpn) {
+            val outer = resolveUrl(base, reference)
+            val upstream = urlRewriter.restore(outer)
+            if (upstream != null) {
+                requireCasOrigin(upstream)
+                return outer
+            }
+        }
+        val resolved = resolveUrl(if (vpn) urlRewriter.restore(base) ?: protocolFailure() else base, reference)
+        requireCasOrigin(resolved)
+        return if (vpn) urlRewriter.rewrite(resolved) else resolved
+    }
+    private fun requireCasOrigin(address: String): Url = trusted(address).also {
+        if (it.host != "pass.ujs.edu.cn" || it.port != 443) protocolFailure()
+    }
+    internal fun loginAddresses(campusUrl: String, mode: CampusNetworkMode): List<Url> = when (mode) {
+        CampusNetworkMode.AUTO -> listOf(Url(campusUrl), Url(urlRewriter.rewrite(campusUrl)))
+        CampusNetworkMode.CAMPUS_DIRECT -> listOf(Url(campusUrl))
+        CampusNetworkMode.WEBVPN -> listOf(Url(urlRewriter.rewrite(campusUrl)))
+    }
+    internal fun casPage(page: CampusResponse): String {
+        val original = if (page.viaWebVpn) urlRewriter.restore(page.finalUrl) ?: protocolFailure() else page.finalUrl
+        val u = trusted(original)
+        if (u.host != "pass.ujs.edu.cn" || u.port != 443 || u.encodedPath != "/cas/login") protocolFailure()
+        return original
+    }
+    internal fun isServiceLanding(page: CampusResponse, start: String): Boolean {
+        if (page.finalUrl == start) return false
+        val original = if (page.viaWebVpn) urlRewriter.restore(page.finalUrl) ?: return false else page.finalUrl
+        val u = trusted(original)
+        return u.host != "webvpn.ujs.edu.cn" && !u.encodedPath.contains("login", true) &&
+            !Regex("""type\s*=\s*['"]?password""", RegexOption.IGNORE_CASE).containsMatchIn(page.body) &&
+            (u.host != "pass.ujs.edu.cn" || isCasSuccessPage(page))
+    }
+    internal fun isCasSuccessPage(page: CampusResponse) = page.body.contains("登录成功") ||
+        page.body.contains("successfully logged in", true) || page.body.contains("/cas/logout", true)
+    internal suspend fun captchaBytes(value: String): ByteArray {
+        val url = trusted(value)
+        if (url.host == "webvpn.ujs.edu.cn" && trusted(urlRewriter.restore(value) ?: protocolFailure()).host != "pass.ujs.edu.cn") protocolFailure()
+        if (url.host !in setOf("pass.ujs.edu.cn", "webvpn.ujs.edu.cn")) protocolFailure()
+        val response = httpClient.client.get(url)
+        if (response.status.value != 200 || response.contentType()?.let { it.contentType == "image" && it.contentSubtype in setOf("png", "jpeg", "gif", "webp") } != true) protocolFailure()
+        return response.bodyAsBytes()
+    }
+    suspend fun get(campusUrl: String, mode: CampusNetworkMode, ignoreVpnConflict: Boolean) = execute(campusUrl, null, mode, ignoreVpnConflict)
+    suspend fun postForm(campusUrl: String, formParams: Map<String, String>, mode: CampusNetworkMode, ignoreVpnConflict: Boolean) =
+        execute(campusUrl, formParams, mode, ignoreVpnConflict)
+
+    private suspend fun execute(campusUrl: String, form: Map<String, String>?, mode: CampusNetworkMode, ignore: Boolean): CampusResponse {
+        trusted(campusUrl)
+        val routes = when (mode) {
+            CampusNetworkMode.AUTO -> listOf(false, true)
+            CampusNetworkMode.CAMPUS_DIRECT -> listOf(false)
+            CampusNetworkMode.WEBVPN -> listOf(true)
+        }
+        for (vpn in routes) {
+            try { return request(if (vpn) urlRewriter.rewrite(campusUrl) else campusUrl, form, vpn) }
+            catch (failure: TransportFailure) {
+                if (vpn != routes.last()) continue
+                if (vpnProbe.assess(CampusReachabilityResult.UNREACHABLE, signalProvider.currentSignal(), ignore) == VpnConflictVerdict.POSSIBLE_CONFLICT)
+                    throw VpnConflictException(true)
+                throw CampusFailure(if (failure.timeout) DomainError.Timeout else DomainError.NetworkUnavailable)
+            }
+        }
+        error("Missing campus route")
+    }
+    private suspend fun request(start: String, form: Map<String, String>?, vpn: Boolean): CampusResponse {
+        var address = start
+        var submit = form != null
+        repeat(8) {
+            val dest = trusted(address)
+            if (vpn && dest.host != "webvpn.ujs.edu.cn") protocolFailure()
+            // A gateway URL can itself encode a foreign upstream host.
+            if (dest.host == "webvpn.ujs.edu.cn" && Regex("^/https?(?:-|/)").containsMatchIn(dest.encodedPath))
+                trusted(urlRewriter.restore(address) ?: protocolFailure())
+            try {
+                val response = if (submit) httpClient.client.submitForm(dest.toString(), parameters {
+                    form!!.forEach { (name, value) -> append(name, value) }
+                }) { header(HttpHeaders.Origin, "${dest.protocol.name}://${dest.authority}"); header(HttpHeaders.Referrer, address) }
+                else httpClient.client.get(dest)
+                val status = response.status.value
+                if (status !in listOf(301, 302, 303, 307, 308))
+                    return CampusResponse(status, address, response.bodyAsText(), vpn)
+                if (submit && status in listOf(307, 308)) protocolFailure()
+                val location = response.headers[HttpHeaders.Location] ?: protocolFailure()
+                address = resolveUrl(address, location)
+                response.bodyAsChannel().cancel(null)
+                submit = false
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (e: HttpRequestTimeoutException) { throw TransportFailure(true) }
+            catch (e: io.ktor.client.network.sockets.ConnectTimeoutException) { throw TransportFailure(true) }
+            catch (e: io.ktor.client.network.sockets.SocketTimeoutException) { throw TransportFailure(true) }
+            catch (e: IOException) { throw TransportFailure(false) }
+        }
+        protocolFailure()
+    }
+}

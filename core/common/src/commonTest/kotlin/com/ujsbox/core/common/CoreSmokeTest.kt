@@ -24,7 +24,7 @@ class CoreSmokeTest {
         assertIs<ModuleAvailability.Maintenance>(bus.value)
     }
     @Test fun secretKeysDropWholeMessage() {
-        for (key in "Cookie token password passwd Authorization ticket JSESSIONID".split(' ')) {
+        for (key in "Cookie token password passwd Authorization ticket JSESSIONID CASTGC pwdEncryptSalt execution session lt captcha username studentId".split(' ')) {
             assertEquals("[REDACTED]", AppLogger.redact("$key: example; second=value"))
         }
     }

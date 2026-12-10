@@ -13,6 +13,7 @@ import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.portal.PortalViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
+import com.ujsbox.schoolauth.CampusAuthViewModel
 import com.ujsbox.shared.AppContainer
 
 class MainActivity : ComponentActivity() {
@@ -29,11 +30,13 @@ class MainActivity : ComponentActivity() {
         val pangguaiViewModel = provider[PangguaiViewModel::class.java]
         val quzhiViewModel = provider[QuzhiViewModel::class.java]
         val busViewModel = provider[BusViewModel::class.java]
+        val campusAuthViewModel = provider[CampusAuthViewModel::class.java]
 
         setContent {
             UjsBoxTheme {
                 UjsBoxRootScreen(
                     remoteConfigStore = container.remoteConfigStore,
+                    campusAuthViewModel = campusAuthViewModel,
                     academicViewModel = academicViewModel,
                     portalViewModel = portalViewModel,
                     pangguaiViewModel = pangguaiViewModel,
@@ -55,6 +58,7 @@ private class SharedViewModelFactory(
         PangguaiViewModel::class.java -> container.makePangguaiViewModel() as T
         QuzhiViewModel::class.java -> container.makeQuzhiViewModel() as T
         BusViewModel::class.java -> container.makeBusViewModel() as T
+        CampusAuthViewModel::class.java -> container.makeCampusAuthViewModel() as T
         else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }
 }

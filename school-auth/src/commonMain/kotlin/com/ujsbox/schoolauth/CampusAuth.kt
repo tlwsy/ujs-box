@@ -21,9 +21,33 @@ sealed interface CampusAuthSessionState {
     data object Authenticated : CampusAuthSessionState
     data object Expired : CampusAuthSessionState
 }
-interface CampusAuthRepository { val state: StateFlow<CampusAuthSessionState>; fun signOut() }
+
+interface CampusAuthRepository {
+    val state: StateFlow<CampusAuthSessionState>
+    val authUiState: StateFlow<CampusAuthUiState>
+    val networkMode: StateFlow<CampusNetworkMode>
+    fun setNetworkMode(mode: CampusNetworkMode)
+    fun savedStudentId(): String
+    suspend fun login(studentId: String, password: String, rememberAccount: Boolean, captchaCode: String?, ignoreVpnConflict: Boolean = false)
+    suspend fun restoreSession()
+    suspend fun restoreSessionIgnoringVpnConflict()
+    suspend fun loadCaptchaImage(): ByteArray?
+    fun signOut()
+}
 class StubCampusAuthRepository : CampusAuthRepository {
     private val session = MutableStateFlow<CampusAuthSessionState>(CampusAuthSessionState.SignedOut)
+    private val mode = MutableStateFlow(CampusNetworkMode.AUTO)
+    private val ui = MutableStateFlow<CampusAuthUiState>(CampusAuthUiState.SignedOut("", mode.value, null))
     override val state = session.asStateFlow()
-    override fun signOut() { session.value = CampusAuthSessionState.SignedOut }
+    override val networkMode = mode.asStateFlow()
+    override val authUiState = ui.asStateFlow()
+    override fun savedStudentId() = ""
+    override fun setNetworkMode(mode: CampusNetworkMode) { this.mode.value = mode; signOut() }
+    override suspend fun login(studentId: String, password: String, rememberAccount: Boolean, captchaCode: String?, ignoreVpnConflict: Boolean) {
+        ui.value = CampusAuthUiState.Error(com.ujsbox.core.common.DomainError.NetworkUnavailable, mode.value)
+    }
+    override suspend fun restoreSessionIgnoringVpnConflict() = restoreSession()
+    override suspend fun restoreSession() = signOut()
+    override suspend fun loadCaptchaImage(): ByteArray? = null
+    override fun signOut() { session.value = CampusAuthSessionState.SignedOut; ui.value = CampusAuthUiState.SignedOut("", mode.value, null) }
 }

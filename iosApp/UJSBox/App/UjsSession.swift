@@ -15,6 +15,7 @@ final class UjsSession {
     var selectedTab: AppTab = .academic
 
     let container: AppContainer
+    let campusAuthViewModel: CampusAuthViewModel
     let academicViewModel: AcademicViewModel
     let portalViewModel: PortalViewModel
     let pangguaiViewModel: PangguaiViewModel
@@ -28,6 +29,7 @@ final class UjsSession {
         )
         let appContainer = AppContainer(platformDependencies: dependencies)
         self.container = appContainer
+        self.campusAuthViewModel = appContainer.makeCampusAuthViewModel()
         self.academicViewModel = appContainer.makeAcademicViewModel()
         self.portalViewModel = appContainer.makePortalViewModel()
         self.pangguaiViewModel = appContainer.makePangguaiViewModel()

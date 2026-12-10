@@ -1,10 +1,13 @@
 plugins {
     id("ujsbox.kmp.library")
+    alias(libs.plugins.serialization)
 }
 
 kotlin.sourceSets {
     getByName("commonMain").dependencies {
         api(project(":core:common"))
+        api(project(":core:storage"))
+        implementation(libs.serialization.json)
         api(libs.ktor.client.core)
         implementation(libs.ktor.client.content.negotiation)
         implementation(libs.ktor.serialization.kotlinx.json)

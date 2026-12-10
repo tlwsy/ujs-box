@@ -9,6 +9,7 @@ import com.ujsbox.feature.portal.*
 import com.ujsbox.feature.pangguai.*
 import com.ujsbox.feature.quzhi.*
 import com.ujsbox.feature.bus.*
+import com.ujsbox.schoolauth.*
 import kotlinx.coroutines.*
 
 class PlatformDependencies(
@@ -18,15 +19,24 @@ class PlatformDependencies(
     val bleClient: BleClient,
     val waterGateway: WaterGateway
 ) {
-    /** Scaffold bootstrap for both native shells. Real credentials require a platform adapter. */
+    /** Production bootstrap for both native shells. */
     constructor(database: DatabaseDriverFactory, network: NetworkPlatformContext) : this(
-        NamespacedCacheStore(database.createDriver()), UnconfiguredSecureStorage,
+        NamespacedCacheStore(database.createDriver()), database.createSecureStorage(),
         createNetworkSignalProvider(network), StubBleClient(BleState.Unsupported), OfflineWaterGateway
     )
 }
 class AppContainer(platformDependencies: PlatformDependencies) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    internal val clients = NetworkNamespace.entries.associateWith(HttpClientFactory()::createClient)
+    private val schoolCookies = SecureCookiesStorage(platformDependencies.secureStorage, StorageNamespace.SCHOOL_AUTH,
+        sharedCookieDomains = setOf("ujs.edu.cn"))
+    private val factory = HttpClientFactory()
+    internal val clients = NetworkNamespace.entries.associateWith { namespace ->
+        factory.createClient(namespace, if (namespace == NetworkNamespace.SCHOOL_AUTH) schoolCookies else null)
+    }
+    val campusAuthRepository: CampusAuthRepository = DefaultCampusAuthRepository(
+        CampusHttpExecutor(clients.getValue(NetworkNamespace.SCHOOL_AUTH), platformDependencies.networkSignalProvider,
+            VpnConflictProbe(), WrdWebVpnUrlRewriter()), schoolCookies, platformDependencies.secureStorage)
+    fun makeCampusAuthViewModel(): CampusAuthViewModel = CampusAuthViewModel(campusAuthRepository)
     val remoteConfigDataSource: RemoteConfigDataSource = PublicConfigDataSource(clients.getValue(NetworkNamespace.REMOTE_CONFIG))
     val remoteConfigStore = RemoteConfigStore()
     private val academic = AcademicModuleEntry(remoteConfigStore)
