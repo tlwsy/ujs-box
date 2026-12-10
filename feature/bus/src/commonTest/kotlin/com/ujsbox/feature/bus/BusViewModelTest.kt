@@ -1,0 +1,50 @@
+package com.ujsbox.feature.bus
+
+import com.ujsbox.core.common.*
+import kotlin.test.*
+
+class BusViewModelTest {
+    @Test
+    fun supportsAllPresetsAndIsolatedMaintenanceOverride() {
+        val config = RemoteConfigStore()
+        val entry = BusModuleEntry(config)
+        val pangguaiAvailability = config.availabilityFor(ModuleId.PANGGUAI)
+        val viewModel = BusViewModel(entry)
+
+        assertIs<BusUiState.Empty>(viewModel.state.value)
+
+        viewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.LOADING))
+        assertIs<BusUiState.Loading>(viewModel.state.value)
+
+        viewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.EMPTY))
+        assertIs<BusUiState.Empty>(viewModel.state.value)
+
+        viewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.ERROR))
+        assertIs<BusUiState.Error>(viewModel.state.value)
+
+        viewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.MAINTENANCE))
+        assertIs<BusUiState.Maintenance>(viewModel.state.value)
+
+        viewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.CONTENT))
+        val content = assertIs<BusUiState.Content>(viewModel.state.value)
+        assertTrue(content.lines.isNotEmpty())
+
+        // Override for PANGGUAI does not affect Bus
+        val pangguaiNotice = MaintenanceNotice("洗衣维护", "仅洗衣维护", "https://pangguai.example.edu.cn")
+        config.setModuleAvailabilityOverride(ModuleId.PANGGUAI, ModuleAvailability.Maintenance(pangguaiNotice))
+        assertEquals(ModuleAvailability.Active, entry.availability.value)
+        assertIs<BusUiState.Content>(viewModel.state.value)
+        config.setModuleAvailabilityOverride(ModuleId.PANGGUAI, null)
+
+        // Override for BUS switches Bus to Maintenance without affecting PANGGUAI
+        val busNotice = MaintenanceNotice("公交维护", "线路调整中", "https://bus.example.edu.cn")
+        config.setModuleAvailabilityOverride(ModuleId.BUS, ModuleAvailability.Maintenance(busNotice))
+        val maintenance = assertIs<BusUiState.Maintenance>(viewModel.state.value)
+        assertEquals(busNotice, maintenance.notice)
+        assertEquals(ModuleAvailability.Active, pangguaiAvailability.value)
+
+        // Clearing override restores local Content state
+        config.setModuleAvailabilityOverride(ModuleId.BUS, null)
+        assertIs<BusUiState.Content>(viewModel.state.value)
+    }
+}

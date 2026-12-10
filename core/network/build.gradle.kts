@@ -1,0 +1,21 @@
+plugins {
+    id("ujsbox.kmp.library")
+}
+
+kotlin.sourceSets {
+    getByName("commonMain").dependencies {
+        api(project(":core:common"))
+        api(libs.ktor.client.core)
+        implementation(libs.ktor.client.content.negotiation)
+        implementation(libs.ktor.serialization.kotlinx.json)
+    }
+    getByName("androidMain").dependencies {
+        implementation(libs.ktor.client.okhttp)
+    }
+    maybeCreate("iosMain").dependencies {
+        implementation(libs.ktor.client.darwin)
+    }
+    getByName("commonTest").dependencies {
+        implementation(libs.ktor.client.mock)
+    }
+}

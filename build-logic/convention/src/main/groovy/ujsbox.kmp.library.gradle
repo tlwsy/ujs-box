@@ -1,0 +1,24 @@
+plugins {
+    id 'org.jetbrains.kotlin.multiplatform'
+    id 'com.android.kotlin.multiplatform.library'
+}
+kotlin {
+    jvmToolchain(21)
+    androidLibrary {
+        def suffix = project.path == ':shared-umbrella' ? 'shared' : project.path.substring(1).replace(':', '.').replace('-', '')
+        namespace = 'com.ujsbox.' + suffix
+        compileSdk = 37
+        minSdk = 26
+        withHostTestBuilder {}
+    }
+    iosArm64()
+    iosSimulatorArm64()
+    compilerOptions {
+        progressiveMode = true
+        freeCompilerArgs.addAll('-Xjsr305=strict', '-Xexpect-actual-classes')
+    }
+    sourceSets.commonTest.dependencies {
+        def catalog = project.extensions.getByType(VersionCatalogsExtension).named('libs')
+        implementation "org.jetbrains.kotlin:kotlin-test:${catalog.findVersion('kotlin').get()}"
+    }
+}

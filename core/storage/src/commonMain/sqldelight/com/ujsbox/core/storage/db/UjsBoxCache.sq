@@ -1,0 +1,15 @@
+CREATE TABLE module_cache_entry (
+  namespace TEXT NOT NULL,
+  cache_key TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  PRIMARY KEY (namespace, cache_key)
+);
+
+selectByKey:
+SELECT payload FROM module_cache_entry WHERE namespace = ? AND cache_key = ?;
+
+upsertEntry:
+INSERT OR REPLACE INTO module_cache_entry(namespace, cache_key, payload) VALUES (?, ?, ?);
+
+deleteByNamespace:
+DELETE FROM module_cache_entry WHERE namespace = ?;

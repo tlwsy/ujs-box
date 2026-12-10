@@ -1,0 +1,28 @@
+# Local reference repositories (read-only, never commit)
+.references/
+
+# Local environment & machine-specific config
+local.properties
+
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+**/build/
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# iOS generated project & build artifacts
+iosApp/*.xcodeproj/
+iosApp/DerivedData/
+DerivedData/
+
+# Signing secrets & credentials (never commit)
+*.jks
+*.keystore
+*.p12
+*.mobileprovision

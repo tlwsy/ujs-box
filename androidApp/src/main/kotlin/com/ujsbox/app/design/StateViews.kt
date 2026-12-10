@@ -1,0 +1,273 @@
+package com.ujsbox.app.design
+
+import android.content.Intent
+import android.net.Uri
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
+import com.ujsbox.app.R
+import com.ujsbox.core.common.DomainError
+import com.ujsbox.core.common.MaintenanceNotice
+
+/**
+ * Translates shared domain errors into readable user copy without exposing raw stacks.
+ */
+fun DomainError.toReadableMessage(): String = when (this) {
+    DomainError.NetworkUnavailable -> "当前网络连接不可用，请检查校园网或移动数据。"
+    DomainError.Timeout -> "请求响应超时，请稍后再试。"
+    is DomainError.HttpFailure -> "服务暂时返回异常（状态 $statusCode），请稍后重试。"
+    is DomainError.ParseFailure -> userMessage.ifBlank { "数据解析失败，请稍后重试。" }
+    is DomainError.AuthExpired -> userMessage.ifBlank { "校园登录状态已过期，请重新登录。" }
+    is DomainError.VpnConflict -> userMessage.ifBlank { "检测到当前系统网络或 VPN 可能影响校内服务访问。" }
+    DomainError.BluetoothOff -> "当前未开启蓝牙，请在弱网环境下开启蓝牙后重试。"
+    DomainError.BluetoothPermissionDenied -> "尚未获得蓝牙权限，请前往系统设置授予权限。"
+    is DomainError.Unknown -> userMessage.ifBlank { "发生未知问题，请稍后重试。" }
+}
+
+@Composable
+fun UjsLoadingSkeleton(
+    modifier: Modifier = Modifier,
+    itemCount: Int = 3,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+    ) {
+        repeat(itemCount) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = UjsRadius.cardShape,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(UjsSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.55f)
+                            .height(UjsSpacing.lg)
+                            .clip(UjsRadius.smallShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.85f)
+                            .height(UjsSpacing.md)
+                            .clip(UjsRadius.smallShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainer),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun UjsEmptyStateView(
+    @DrawableRes iconRes: Int,
+    title: String,
+    description: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    StateCardScaffold(
+        iconRes = iconRes,
+        iconTint = MaterialTheme.colorScheme.primary,
+        title = title,
+        description = description,
+        modifier = modifier,
+    ) {
+        if (actionLabel != null && onAction != null) {
+            Button(
+                onClick = onAction,
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text(actionLabel)
+            }
+        }
+    }
+}
+
+@Composable
+fun UjsErrorStateView(
+    error: DomainError,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    StateCardScaffold(
+        iconRes = R.drawable.ic_warning,
+        iconTint = MaterialTheme.colorScheme.error,
+        title = "暂时无法加载",
+        description = error.toReadableMessage(),
+        modifier = modifier,
+    ) {
+        Button(
+            onClick = onRetry,
+            shape = UjsRadius.capsuleShape,
+            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+        ) {
+            Text("重试")
+        }
+    }
+}
+
+@Composable
+fun UjsVpnConflictStateView(
+    error: DomainError.VpnConflict,
+    onRetry: () -> Unit,
+    onIgnoreAndContinue: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    StateCardScaffold(
+        iconRes = R.drawable.ic_warning,
+        iconTint = MaterialTheme.colorScheme.tertiary,
+        title = "疑似 VPN 或网络环境冲突",
+        description = "${error.toReadableMessage()} 请尝试关闭代理/VPN 或将校内域名加入分流白名单后重试。",
+        modifier = modifier,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+        ) {
+            Button(
+                onClick = onRetry,
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text("重试")
+            }
+            if (error.canIgnore) {
+                OutlinedButton(
+                    onClick = onIgnoreAndContinue,
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("忽略并继续尝试")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun UjsMaintenanceStateView(
+    notice: MaintenanceNotice,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    StateCardScaffold(
+        iconRes = R.drawable.ic_build,
+        iconTint = MaterialTheme.colorScheme.secondary,
+        title = notice.title.ifBlank { "服务维护中" },
+        description = notice.message.ifBlank { "当前第三方接入暂时关闭，请使用原版服务。" },
+        modifier = modifier,
+    ) {
+        val url = notice.originalServiceUrl
+        if (!url.isNullOrBlank()) {
+            Button(
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }
+                },
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_open_in_new),
+                        contentDescription = null,
+                        modifier = Modifier.size(UjsSpacing.xl),
+                    )
+                    Text("前往原版服务")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StateCardScaffold(
+    @DrawableRes iconRes: Int,
+    iconTint: androidx.compose.ui.graphics.Color,
+    title: String,
+    description: String,
+    modifier: Modifier = Modifier,
+    actions: @Composable () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(UjsSpacing.lg),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = UjsRadius.cardShape,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(UjsSpacing.xxl),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(UjsSpacing.xxxl),
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(UjsSpacing.xs))
+                actions()
+            }
+        }
+    }
+}

@@ -1,0 +1,54 @@
+package com.ujsbox.feature.quzhi
+
+import com.ujsbox.core.common.*
+import kotlinx.serialization.Serializable
+
+enum class WaterChannel { CLOUD_4G, BLE_FALLBACK }
+enum class WaterStopTrigger { APP_BUTTON, DEVICE_PHYSICAL_BUTTON, UNKNOWN }
+enum class WaterPhase { STARTING, DISPENSING, STOPPING, RECONCILING, SETTLED }
+@Serializable data class WaterSessionSnapshot(
+    val orderId: String, val deviceId: String, val channel: WaterChannel, val phase: WaterPhase,
+    val stopTrigger: WaterStopTrigger, val elapsedSeconds: Long, val chargeFen: Long
+)
+data class WaterDeviceSummary(val deviceId: String, val name: String)
+sealed interface WaterSessionUiState {
+    data object Loading : WaterSessionUiState
+    data class Idle(val devices: List<WaterDeviceSummary>) : WaterSessionUiState
+    data class Starting(val session: WaterSessionSnapshot) : WaterSessionUiState
+    data class Dispensing(val session: WaterSessionSnapshot) : WaterSessionUiState
+    data class StoppingConfirming(val session: WaterSessionSnapshot) : WaterSessionUiState
+    data class ReconcilingUnsettled(val session: WaterSessionSnapshot, val error: DomainError?) : WaterSessionUiState
+    data class Settled(val session: WaterSessionSnapshot) : WaterSessionUiState
+    data class BlePermissionNeeded(val session: WaterSessionSnapshot, val reason: DomainError) : WaterSessionUiState
+    data class Error(val error: DomainError) : WaterSessionUiState
+    data class Maintenance(val notice: MaintenanceNotice) : WaterSessionUiState
+}
+enum class WaterPreset { LOADING, IDLE, STARTING, DISPENSING, STOPPING, RECONCILING, SETTLED, BLE_PERMISSION, ERROR, MAINTENANCE }
+sealed interface WaterSessionUiEvent {
+    data class Start(val deviceId: String) : WaterSessionUiEvent
+    data object SwitchToBleFallback : WaterSessionUiEvent
+    data object Stop : WaterSessionUiEvent
+    data object SyncDeviceStop : WaterSessionUiEvent
+    data object Reconcile : WaterSessionUiEvent
+    data class DebugSetState(val preset: WaterPreset) : WaterSessionUiEvent
+}
+class QuzhiModuleEntry(config: RemoteConfigStore) : CampusModuleEntry {
+    override val id = ModuleId.QUZHI
+    override val availability = config.availabilityFor(id)
+}
+/** Only an authoritative vendor receipt can complete settlement. Operations must be idempotent by orderId. */
+sealed interface WaterReply {
+    data class Dispensing(val orderId: String, val deviceId: String, val elapsedSeconds: Long, val chargeFen: Long) : WaterReply
+    data class Settled(val orderId: String, val deviceId: String, val elapsedSeconds: Long, val chargeFen: Long, val trigger: WaterStopTrigger) : WaterReply
+    data class Unconfirmed(val error: DomainError) : WaterReply
+}
+interface WaterGateway {
+    suspend fun start(session: WaterSessionSnapshot): WaterReply
+    suspend fun stop(session: WaterSessionSnapshot): WaterReply
+    suspend fun lookup(session: WaterSessionSnapshot): WaterReply
+}
+object OfflineWaterGateway : WaterGateway {
+    override suspend fun start(session: WaterSessionSnapshot) = WaterReply.Unconfirmed(DomainError.NetworkUnavailable)
+    override suspend fun stop(session: WaterSessionSnapshot) = WaterReply.Unconfirmed(DomainError.NetworkUnavailable)
+    override suspend fun lookup(session: WaterSessionSnapshot) = WaterReply.Unconfirmed(DomainError.NetworkUnavailable)
+}

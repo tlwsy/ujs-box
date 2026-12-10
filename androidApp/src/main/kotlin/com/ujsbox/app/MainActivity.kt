@@ -1,0 +1,60 @@
+package com.ujsbox.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import com.ujsbox.app.design.UjsBoxTheme
+import com.ujsbox.app.ui.UjsBoxRootScreen
+import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.bus.BusViewModel
+import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.portal.PortalViewModel
+import com.ujsbox.feature.quzhi.QuzhiViewModel
+import com.ujsbox.shared.AppContainer
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        val container = (application as UjsBoxApplication).container
+        val factory = SharedViewModelFactory(container)
+        val provider = ViewModelProvider(this, factory)
+
+        val academicViewModel = provider[AcademicViewModel::class.java]
+        val portalViewModel = provider[PortalViewModel::class.java]
+        val pangguaiViewModel = provider[PangguaiViewModel::class.java]
+        val quzhiViewModel = provider[QuzhiViewModel::class.java]
+        val busViewModel = provider[BusViewModel::class.java]
+
+        setContent {
+            UjsBoxTheme {
+                UjsBoxRootScreen(
+                    remoteConfigStore = container.remoteConfigStore,
+                    academicViewModel = academicViewModel,
+                    portalViewModel = portalViewModel,
+                    pangguaiViewModel = pangguaiViewModel,
+                    quzhiViewModel = quzhiViewModel,
+                    busViewModel = busViewModel,
+                )
+            }
+        }
+    }
+}
+
+private class SharedViewModelFactory(
+    private val container: AppContainer,
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
+        AcademicViewModel::class.java -> container.makeAcademicViewModel() as T
+        PortalViewModel::class.java -> container.makePortalViewModel() as T
+        PangguaiViewModel::class.java -> container.makePangguaiViewModel() as T
+        QuzhiViewModel::class.java -> container.makeQuzhiViewModel() as T
+        BusViewModel::class.java -> container.makeBusViewModel() as T
+        else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+    }
+}

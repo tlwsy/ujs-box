@@ -1,0 +1,39 @@
+plugins {
+    id("ujsbox.kmp.library")
+    alias(libs.plugins.skie)
+}
+
+kotlin.sourceSets {
+    maybeCreate("androidHostTest").dependencies { implementation(libs.sql.sqlite.driver) }
+    getByName("commonMain").dependencies {
+        api(project(":core:common"))
+        api(project(":core:network"))
+        api(project(":core:storage"))
+        api(project(":core:ble"))
+        api(project(":school-auth"))
+        api(project(":feature:academic"))
+        api(project(":feature:portal"))
+        api(project(":feature:pangguai"))
+        api(project(":feature:quzhi"))
+        api(project(":feature:bus"))
+        api(libs.lifecycle.viewmodel)
+    }
+}
+
+kotlin.targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>().configureEach {
+    binaries.framework {
+        baseName = "UJSBoxShared"
+        isStatic = true
+        export(project(":core:common"))
+        export(project(":core:network"))
+        export(project(":core:storage"))
+        export(project(":core:ble"))
+        export(project(":school-auth"))
+        export(project(":feature:academic"))
+        export(project(":feature:portal"))
+        export(project(":feature:pangguai"))
+        export(project(":feature:quzhi"))
+        export(project(":feature:bus"))
+        export(libs.lifecycle.viewmodel)
+    }
+}
