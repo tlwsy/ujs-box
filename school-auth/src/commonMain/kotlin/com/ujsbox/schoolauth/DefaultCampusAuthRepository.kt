@@ -1,6 +1,6 @@
 package com.ujsbox.schoolauth
 
-import com.ujsbox.core.common.DomainError
+import com.ujsbox.core.common.*
 import com.ujsbox.core.network.SecureCookiesStorage
 import com.ujsbox.core.storage.*
 import io.ktor.http.*
@@ -11,7 +11,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 
 class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private val cookies: SecureCookiesStorage,
-    private val storage: SecureStorage) : CampusAuthRepository {
+    private val storage: SecureStorage, private val diagnostics: DiagnosticLogStore? = null) : CampusAuthRepository {
     private val ns = StorageNamespace.SCHOOL_AUTH
     init { require(cookies.storageNamespace == ns && http.usesCookieJar(cookies)) }
     private val mutex = Mutex()
@@ -34,12 +34,13 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     private var challenge: Challenge? = null
     override fun savedStudentId() = storage.read(ns, "savedStudentId").orEmpty()
 
-    private suspend fun action(block: suspend () -> Unit) = withContext(Dispatchers.Default) { mutex.withLock {
+    private suspend fun action(operation: String? = null, block: suspend () -> Unit) = withContext(Dispatchers.Default) { mutex.withLock {
+        fun reportError() { if (operation != null) diagnostics?.record("CampusAuth", "$operation 未完成", DiagnosticLogLevel.WARN) }
         try { block() }
         catch (e: CancellationException) { throw e }
-        catch (e: VpnConflictException) { ui.value = CampusAuthUiState.VpnConflict(DomainError.VpnConflict("无法连接校内服务，请检查 VPN 或代理", e.canIgnore), mode.value) }
-        catch (e: CampusFailure) { ui.value = CampusAuthUiState.Error(e.error, mode.value) }
-        catch (e: Exception) { ui.value = CampusAuthUiState.Error(DomainError.Unknown("认证或安全存储暂不可用"), mode.value) }
+        catch (e: VpnConflictException) { reportError(); ui.value = CampusAuthUiState.VpnConflict(DomainError.VpnConflict("无法连接校内服务，请检查 VPN 或代理", e.canIgnore), mode.value) }
+        catch (e: CampusFailure) { reportError(); ui.value = CampusAuthUiState.Error(e.error, mode.value) }
+        catch (e: Exception) { reportError(); ui.value = CampusAuthUiState.Error(DomainError.Unknown("认证或安全存储暂不可用"), mode.value) }
     } }
     override fun setNetworkMode(mode: CampusNetworkMode) = runBlocking { action {
         if (this@DefaultCampusAuthRepository.mode.value == mode) return@action
@@ -97,7 +98,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         if (!rememberAccount) storage.delete(ns, "savedStudentId")
     }
 
-    override suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean) = action {
+    override suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean) = action("打开网页认证") {
         clearSession(rememberAccount)
         val id = studentId.trim()
         ui.value = CampusAuthUiState.SigningIn(id, mode.value)
@@ -105,6 +106,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         http.casPage(page)
         ui.value = CampusAuthUiState.WebLoginRequired(id, mode.value, page.finalUrl, page.viaWebVpn,
             "请在江苏大学官方统一身份认证页面完成登录与滑动验证。")
+        diagnostics?.record("CampusAuth", "网页认证已打开")
     }
 
     private fun validateCookie(input: SyncedWebCookie): Pair<Url, Cookie> {
@@ -138,8 +140,12 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
             if (rememberAccount && id.isNotEmpty()) storage.write(ns, "savedStudentId", id)
             authenticated(resolvedId)
             verified = true
+            diagnostics?.record("CampusAuth", "网页认证已确认")
         } finally {
-            if (!verified) withContext(NonCancellable) { clearSession(rememberAccount) }
+            if (!verified) withContext(NonCancellable) {
+                diagnostics?.record("CampusAuth", "网页认证未完成", DiagnosticLogLevel.WARN)
+                clearSession(rememberAccount)
+            }
         }
     }
 
@@ -211,8 +217,8 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         val freshGrant = cookies.get(cas).any { it.name.equals("CASTGC", true) && it.value.isNotBlank() && it.value !in previousGrants }
         return freshGrant || http.isCasSuccessPage(page) || http.isServiceLanding(page, webLoginServiceUrl)
     }
-    override suspend fun restoreSession() = action { restoreLocked() }
-    override suspend fun restoreSessionIgnoringVpnConflict() = action { restoreLocked(true) }
+    override suspend fun restoreSession() = action("恢复认证") { restoreLocked() }
+    override suspend fun restoreSessionIgnoringVpnConflict() = action("恢复认证") { restoreLocked(true) }
     private suspend fun restoreLocked(ignoreVpnConflict: Boolean = false) {
         challenge = null
         val id = storage.read(ns, "sessionStudentId")
@@ -220,19 +226,22 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
             val hasSessionCookie = http.loginAddresses(loginUrl, mode.value).any { cookies.get(it).isNotEmpty() }
             if (hasSessionCookie && verifySession(mode.value, ignoreVpnConflict)) {
                 authenticated(id)
+                diagnostics?.record("CampusAuth", "校园认证已恢复")
                 return
             }
             forgetScope()
             storage.delete(ns, "sessionStudentId"); cookies.clear()
             session.value = CampusAuthSessionState.Expired
         } else session.value = CampusAuthSessionState.SignedOut
+        diagnostics?.record("CampusAuth", if (id != null) "校园认证已过期" else "校园认证未登录")
         ui.value = CampusAuthUiState.SignedOut(savedStudentId(), mode.value, if (id != null) "登录已过期，请重新认证" else null)
     }
-    override fun signOut() = runBlocking { action {
+    override fun signOut() = runBlocking { action("退出认证") {
         challenge = null
         session.value = CampusAuthSessionState.SignedOut
         forgetScope()
         cookies.clear(); storage.clear(ns)
+        diagnostics?.record("CampusAuth", "已退出校园认证")
         ui.value = CampusAuthUiState.SignedOut("", mode.value, null)
     } }
 }

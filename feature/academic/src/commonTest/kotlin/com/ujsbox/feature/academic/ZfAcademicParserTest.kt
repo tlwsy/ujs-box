@@ -5,6 +5,42 @@ import com.ujsbox.schoolauth.CampusFailure
 import kotlin.test.*
 
 class ZfAcademicParserTest {
+    @Test fun discoversActionAndCodeFromSameMenuLink() {
+        val menu = ZfAcademicParser.parseMenuGnmkdm("""
+            <a href="kbcx/generic.html?gnmkdm=N9999">普通查询</a>
+            <a onclick="clickMenu('N2151', '/kbcx/xskbcx_cxXskbcxIndex.html', '个人课表')">课表</a>
+            <a href='javascript:clickMenu("N305005","cjcx/cjcx_cxDgXscjIndex.html","成绩")'>成绩</a>
+            <a href="/kwgl/kscx_cxXsksxxIndex.html?su=fixture&amp;gnmkdm=N358105">考试</a>
+        """.trimIndent())
+        assertEquals(DiscoveredAcademicMenu("N2151", "/kbcx/xskbcx_cxXskbcxIndex.html", "N305005",
+            "/cjcx/cjcx_cxDgXscjIndex.html", "N358105", "/kwgl/kscx_cxXsksxxIndex.html"), menu)
+        assertEquals("N3210", ZfAcademicParser.parseMenuGnmkdm("""<a data-gnmkdm="N3210" data-url="cjcx/cjcx.html"/>""").gradesCode)
+    }
+    @Test fun rejectsUnpairedCodesAndNonlocalMenuPaths() {
+        val menu = ZfAcademicParser.parseMenuGnmkdm("""
+            <a href="//other.invalid/kbcx/menu.html?gnmkdm=N2151"></a>
+            <a data-gnmkdm="N2151"></a><a href="/kbcx/menu.html"></a>
+            <a href="/cjcx/menu.html?gnmkdm=N2151xyz"></a>
+            <a onclick="clickMenu('N2151', '/kwgl/../menu.html')"></a>
+            <a href="/kbcx/menu.html/extra?gnmkdm=N2151"></a>
+        """.trimIndent())
+        assertEquals(DiscoveredAcademicMenu(), menu)
+    }
+    @Test fun classifiesResponseShapesWithoutValues() {
+        for ((body, shape) in listOf("  null " to "JSON_NULL", "\"nopermit\"" to "JSON_STRING(len=10)",
+            "[123]" to "JSON_ARRAY(len=5)", "<html>private</html>" to "HTML(len=20)", "nopermit" to "NON_JSON(len=8)")) {
+            assertEquals(shape, ZfAcademicParser.inspectTopLevelKeys(body))
+        }
+    }
+    @Test fun nullRowsAndUnscheduledCourses() {
+        assertTrue(ZfAcademicParser.parseTimetable("""{"kbList":null}""").isEmpty())
+        assertTrue(ZfAcademicParser.parseGrades("""{"items":null}""", "T").isEmpty())
+        val course = ZfAcademicParser.parseTimetable("""{"kbList":[{"kcmc":"测试","xqj":1,"jcs":"1","zcd":"待定"}]}""").single()
+        assertEquals("待定", course.weeksLabel)
+        assertTrue(course.weeks.isEmpty())
+        assertEquals("items,totalPage", ZfAcademicParser.inspectTopLevelKeys("""{"totalPage":2,"items":"private"}"""))
+        assertEquals("NON_JSON(len=3)", ZfAcademicParser.inspectTopLevelKeys("bad"))
+    }
     @Test fun weekRanges() {
         val cases = mapOf("1-16周" to (1..16).toList(), "1-15周(单)" to (1..15 step 2).toList(),
             "2-16周（双）" to (2..16 step 2).toList(), "1-8周,10-16周" to ((1..8) + (10..16)),

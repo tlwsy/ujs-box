@@ -44,6 +44,19 @@ struct AcademicTabView: View {
                         ) {
                             session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
                         }
+                        Menu {
+                            ForEach(curatedTermOptions) { option in
+                                Button(option.label) {
+                                    session.academicViewModel.onEvent(
+                                        event: AcademicUiEventSelectTerm(year: option.year, semesterCode: option.code)
+                                    )
+                                }
+                            }
+                        } label: {
+                            Label("切换学年学期", systemImage: "chevron.down")
+                                .frame(minHeight: UjsTouchTarget.minimum)
+                        }
+                        .ujsGlassButton(prominent: false)
                         #if DEBUG
                         Button {
                             session.academicViewModel.onEvent(event: AcademicUiEventDebugSetState(preset: .content))

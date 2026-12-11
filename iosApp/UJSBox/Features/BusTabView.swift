@@ -9,7 +9,7 @@ private enum BusDrawerDetent: CaseIterable {
 
     func height(in totalHeight: CGFloat) -> CGFloat {
         switch self {
-        case .collapsed: return max(148, totalHeight * 0.22)
+        case .collapsed: return max(UjsSpacing.xxl * 6, totalHeight * 0.22)
         case .medium: return totalHeight * 0.46
         case .expanded: return totalHeight * 0.84
         }
@@ -168,6 +168,9 @@ struct BusTabView: View {
             if content.isOfflineCached {
                 return "Apple MapKit · 上次缓存位置"
             }
+            if content.isCustomCatalog {
+                return "Apple MapKit · 自定义标注线路"
+            }
             return "Apple MapKit · 博学线 / 求是线 / 明德线"
         }
         return "Apple MapKit · 江苏大学校内公交"
@@ -190,7 +193,10 @@ struct BusTabView: View {
     }
 
     private var activeRouteCoordinates: [CLLocationCoordinate2D] {
-        focusedStops.compactMap { mapKitCoordinate(from: $0.location) }
+        if let routePath = focusedLine?.routePath, routePath.count >= 2 {
+            return routePath.compactMap { mapKitCoordinate(from: $0) }
+        }
+        return focusedStops.compactMap { mapKitCoordinate(from: $0.location) }
     }
 
     private var vehicleMarkers: [BusLineSummary] {
@@ -268,7 +274,7 @@ private struct BusDrawerSheet: View {
                     }
                 } label: {
                     Text(detent == .expanded ? "收起" : "展开")
-                        .frame(minHeight: UjsTouchTarget.minimum)
+                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
                 }
                 .font(.subheadline)
             }
@@ -325,8 +331,13 @@ private struct BusDrawerSheet: View {
                             )
                             .padding(.horizontal, UjsSpacing.lg)
 
-                            if content.isOfflineCached || !(content.inlineNotice ?? "").isEmpty {
+                            if content.isCustomCatalog || content.isOfflineCached || !(content.inlineNotice ?? "").isEmpty {
                                 HStack(spacing: UjsSpacing.sm) {
+                                    if content.isCustomCatalog {
+                                        Text("自定义标注")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.tint)
+                                    }
                                     if content.isOfflineCached {
                                         Text("历史缓存")
                                             .font(.caption.weight(.semibold))

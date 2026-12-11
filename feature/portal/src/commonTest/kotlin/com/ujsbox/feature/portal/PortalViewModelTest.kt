@@ -19,7 +19,8 @@ class PortalViewModelTest {
 
         viewModel.onEvent(PortalUiEvent.DebugSetState(PortalPreset.CONTENT))
         val content = assertIs<PortalUiState.Content>(viewModel.state.value)
-        assertTrue(content.services.isNotEmpty())
+        assertEquals(listOf("jwxt", "ehall", "jwc", "lib", "cas"), content.services.map { it.serviceId })
+        assertEquals("http://jwxt.ujs.edu.cn/sso/jziotlogin", content.services.first().targetUrl)
 
         viewModel.onEvent(PortalUiEvent.DebugSetState(PortalPreset.VPN_CONFLICT))
         val conflict = assertIs<PortalUiState.VpnConflict>(viewModel.state.value)

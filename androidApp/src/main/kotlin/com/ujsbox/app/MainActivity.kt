@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             UjsBoxTheme {
                 UjsBoxRootScreen(
+                    diagnosticLogStore = container.diagnosticLogStore,
                     remoteConfigStore = container.remoteConfigStore,
                     campusSessionClient = container.campusSessionClient,
                     campusAuthViewModel = campusAuthViewModel,

@@ -18,7 +18,8 @@ object UjsCampusMap {
 
 data class BusStopSummary(val stopId: String, val name: String, val location: GeoPoint?)
 data class BusLineSummary(val lineId: String, val lineNumber: String, val directionLabel: String, val stopsAway: Int?, val etaMinutes: Int?, val nearestVehicleLocation: GeoPoint?,
-    val stops: List<BusStopSummary> = emptyList(), val serviceHours: String = "", val isLiveTelemetry: Boolean = false)
+    val stops: List<BusStopSummary> = emptyList(), val serviceHours: String = "", val isLiveTelemetry: Boolean = false,
+    val routePath: List<GeoPoint> = emptyList())
 class BusModuleEntry(config: RemoteConfigStore) : CampusModuleEntry {
     override val id = ModuleId.BUS
     override val availability = config.availabilityFor(id)
@@ -30,12 +31,15 @@ sealed interface BusUiState {
     data class Maintenance(val notice: MaintenanceNotice) : BusUiState
     data class Content(val lines: List<BusLineSummary>, val query: String = "", val selectedLineId: String? = null,
         val isLiveTelemetry: Boolean = false, val isOfflineCached: Boolean = false, val inlineNotice: String? = null,
-        val campusBounds: CampusMapBounds = UjsCampusMap.bounds) : BusUiState
+        val campusBounds: CampusMapBounds = UjsCampusMap.bounds, val isCustomCatalog: Boolean = false) : BusUiState
 }
 enum class BusPreset { LOADING, EMPTY, ERROR, MAINTENANCE, CONTENT }
 sealed interface BusUiEvent {
     data class UpdateQuery(val query: String) : BusUiEvent
     data class SelectLine(val lineId: String?) : BusUiEvent
+    data class ImportCustomCatalog(val rawJson: String) : BusUiEvent
+    data object ResetCustomCatalog : BusUiEvent
+    data object ClearCatalogFeedback : BusUiEvent
     data object Refresh : BusUiEvent
     data class DebugSetState(val preset: BusPreset) : BusUiEvent
 }
@@ -56,10 +60,38 @@ class BusViewModel(private val entry: BusModuleEntry, private val repository: De
     }
         .stateIn(viewModelScope, SharingStarted.Eagerly, visible(screen.value, entry.availability.value))
     init { if (repository != null) onEvent(BusUiEvent.Refresh) }
+    private val feedback = MutableStateFlow<String?>(null)
+    val catalogFeedback: StateFlow<String?> = feedback.asStateFlow()
+    fun exportActiveCatalogJson(): String = repository?.exportActiveCatalogJson() ?: """{"version":1,"coordinateSystem":"WGS84","lines":[]}"""
+
     fun onEvent(event: BusUiEvent) {
         screen.value = when (event) {
             is BusUiEvent.UpdateQuery -> { query.value = event.query; return }
             is BusUiEvent.SelectLine -> { selected.value = event.lineId; return }
+            BusUiEvent.ClearCatalogFeedback -> { feedback.value = null; return }
+            is BusUiEvent.ImportCustomCatalog, BusUiEvent.ResetCustomCatalog -> {
+                if (repository == null || entry.availability.value != ModuleAvailability.Active) return
+                // Serialize edits with an earlier edit/refresh so stale results cannot overwrite the latest catalog.
+                val previous = refreshJob
+                refreshJob = viewModelScope.launch {
+                    previous?.join()
+                    if (entry.availability.value != ModuleAvailability.Active) return@launch
+                    try {
+                        val result = withContext(Dispatchers.Default) {
+                            if (event is BusUiEvent.ImportCustomCatalog) {
+                                val error = repository.importCustomCatalog(event.rawJson).exceptionOrNull()
+                                if (error != null) return@withContext error.message to null
+                            } else repository.resetCustomCatalog()
+                            val message = if (event is BusUiEvent.ImportCustomCatalog) "已导入自定义线路目录" else "已恢复内置线路目录"
+                            message to repository.refresh()
+                        }
+                        result.second?.let { screen.value = it }
+                        feedback.value = result.first
+                    } catch (e: CancellationException) { throw e }
+                      catch (_: Exception) { feedback.value = "无法读取或保存线路目录" }
+                }
+                return
+            }
             BusUiEvent.Refresh -> {
                 if (repository == null) return
                 if (entry.availability.value != ModuleAvailability.Active || refreshJob?.isActive == true) return

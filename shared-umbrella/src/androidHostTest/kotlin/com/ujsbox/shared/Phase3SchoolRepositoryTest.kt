@@ -30,16 +30,130 @@ class Phase3SchoolRepositoryTest {
             object : PlatformNetworkSignalProvider { override fun currentSignal() = NetworkSignal(vpn, false, false) }, VpnConflictProbe(), rewriter)
         val auth = DefaultCampusAuthRepository(executor, jar, store)
         val session = DefaultCampusSessionClient(executor, jar, auth, rewriter)
-        val academic = DefaultAcademicRepository(session, cache)
+        val diagnostics = com.ujsbox.core.common.DiagnosticLogStore()
+        val academic = DefaultAcademicRepository(session, cache, diagnostics = diagnostics)
         val portal = DefaultPortalRepository(session, cache)
         override fun close() { http.close(); cache.close() }
     }
     private val term = AcademicTerm.forSemester(2026, "3")
+    @Test fun grantedMenusPrimeFirstQueryOnceAndKeepPrivateFieldsLocal() = runBlocking {
+        val menu = """<a onclick="clickMenu('N2151','/kbcx/xskbcx_menu.html','fixture-title')"></a>
+            <a href="cjcx/cjcx_menu.html?su=fixture-person&amp;gnmkdm=N4500"></a>
+            <a href="kwgl/kscx_menu.html?gnmkdm=N8800"></a>"""
+        for (denial in listOf("\"nopermit\"", "null")) {
+            val timetableMethods = mutableListOf<HttpMethod>()
+            Fixture { req ->
+                val path = req.url.encodedPath
+                assertNull(req.url.parameters["su"])
+                when {
+                    path == "/sso/jziotlogin" -> respond(menu)
+                    path.startsWith("/kbcx/") -> {
+                        timetableMethods += req.method
+                        assertEquals("N2151", req.url.parameters["gnmkdm"])
+                        if (req.method == HttpMethod.Get) {
+                            assertEquals("/kbcx/xskbcx_menu.html", path)
+                            assertEquals("default", req.url.parameters["layout"])
+                            respond("ok")
+                        } else {
+                            assertEquals("/kbcx/xskbcx_cxXsgrkb.html", path)
+                            val form = parseQueryString(req.body.toByteArray().decodeToString())
+                            assertEquals("", form["xsdm"])
+                            respond(if (timetableMethods.size == 1) denial else """{"kbList":[]}""")
+                        }
+                    }
+                    path.startsWith("/cjcx/") -> {
+                        assertEquals(HttpMethod.Post, req.method)
+                        assertEquals("/cjcx/cjcx_cxDgXscj.html", path)
+                        assertEquals("N4500", req.url.parameters["gnmkdm"])
+                        respond("""{"items":[]}""")
+                    }
+                    else -> {
+                        assertEquals(HttpMethod.Post, req.method)
+                        assertEquals("/kwgl/kscx_cxXsksxxIndex.html", path)
+                        assertEquals("N8800", req.url.parameters["gnmkdm"])
+                        respond("""{"items":null}""")
+                    }
+                }
+            }.use { f ->
+                val snapshot = f.academic.refresh(term)
+                assertTrue(snapshot.courses.isEmpty() && snapshot.grades.isEmpty() && snapshot.exams.isEmpty())
+                assertEquals(listOf(HttpMethod.Post, HttpMethod.Get, HttpMethod.Post), timetableMethods)
+                val text = f.diagnostics.exportText()
+                assertTrue("menu codes timetable=N2151 grades=N4500 exams=N8800" in text)
+                assertTrue((if (denial == "null") "keys=JSON_NULL" else "keys=JSON_STRING(len=10)") in text)
+                assertFalse("fixture-" in text)
+            }
+        }
+    }
+    @Test fun rejectedDiscoveredCodeFallsBackWithoutPrimingTwice() = runBlocking {
+        val postedCodes = mutableListOf<String>()
+        var primed = 0
+        Fixture { req ->
+            when {
+                req.url.encodedPath == "/sso/jziotlogin" -> respond("""<a onclick="clickMenu('N2151','/kbcx/xskbcx_menu.html')"></a>""")
+                req.method == HttpMethod.Get -> { primed++; respond("ok") }
+                req.url.encodedPath.startsWith("/kbcx/") -> {
+                    postedCodes += assertNotNull(req.url.parameters["gnmkdm"])
+                    respond(if (postedCodes.last() == "N253508") """{"kbList":null}""" else "null")
+                }
+                else -> respond("""{"items":[]}""")
+            }
+        }.use { f ->
+            assertTrue(f.academic.refresh(term).courses.isEmpty())
+            assertEquals(listOf("N2151", "N2151", "N253508"), postedCodes)
+            assertEquals(1, primed)
+        }
+    }
+    @Test fun academicCandidateFallbackKeepsTimetableAndHidesPayload() = runBlocking {
+        val calls = mutableListOf<String>()
+        Fixture { req ->
+            val path = req.url.encodedPath
+            calls += path
+            when {
+                path == "/sso/jziotlogin" -> respond("ok")
+                "xskbcx" in path -> respond("", HttpStatusCode.NotFound)
+                "kbcx" in path -> {
+                    assertEquals("ck", parseQueryString(req.body.toByteArray().decodeToString())["kzlx"])
+                    respond("""{"kbList":[{"kcmc":"fixture-course","xqj":1,"jcs":"1"}]}""")
+                }
+                "cjcx" in path -> respond("""{"data":"fixture-grade","fixture-private-key":true}""")
+                else -> respond("Method", HttpStatusCode.MethodNotAllowed)
+            }
+        }.use { f ->
+            val snapshot = f.academic.refresh(term)
+            assertEquals(1, snapshot.courses.size)
+            assertTrue(snapshot.grades.isEmpty() && snapshot.exams.isEmpty())
+            assertEquals("/sso/jziotlogin", calls.first())
+            assertEquals(8, calls.size)
+            val log = f.diagnostics.exportText()
+            assertTrue("keys=data,[other]" in log && "courses=1 grades=0 exams=0" in log)
+            assertFalse("fixture-" in log)
+        }
+    }
+    @Test fun portalLandingAvoidsTicketsAndUsesFinalPathGrant() = runBlocking {
+        val host = "http://jwxt.ujs.edu.cn"
+        var landing = "$host/xtgl/index_initMenu.html"
+        Fixture { req -> if (req.url.encodedPath == "/sso/jziotlogin") respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, landing))
+            else respond("ok") }.use { f ->
+            f.jar.addCookie(Url(landing), Cookie("fixture", "sample", path = "/xtgl"))
+            val plan = f.portal.open("jwxt")
+            assertEquals(landing, plan.resolvedUrl)
+            assertTrue(plan.syncedCookies.any { it.name == "fixture" })
+            landing += "?ticket=ST-example"
+            assertEquals("$host/sso/jziotlogin", f.portal.open("jwxt").resolvedUrl)
+        }
+    }
     @Test fun atomicCacheSurvivesPartialFetchAndOfflineReconstruction() = runBlocking {
         var offline = false
         var rejectExams = false
         Fixture { req ->
             if (offline) throw IOException("synthetic offline")
+            if (req.url.encodedPath == "/sso/jziotlogin") {
+                assertEquals(HttpMethod.Get, req.method)
+                return@Fixture respond("ok")
+            }
+            assertEquals("XMLHttpRequest", req.headers["X-Requested-With"])
+            assertTrue(req.headers[HttpHeaders.Accept].orEmpty().contains("application/json"))
             assertEquals(HttpMethod.Post, req.method)
             val form = parseQueryString(req.body.toByteArray().decodeToString())
             assertEquals("2026", form["xnm"]); assertEquals("3", form["xqm"])
@@ -87,7 +201,7 @@ class Phase3SchoolRepositoryTest {
     @Test fun curatedLinksAndHostPathCookieSelectionInAllModes() = runBlocking {
         Fixture { respond("ok") }.use { f ->
             val target = "https://lib.ujs.edu.cn/"
-            assertEquals(listOf("ehall", "jwc", "lib", "card", "cas"), f.portal.catalog.map { it.serviceId })
+            assertEquals(listOf("jwxt", "ehall", "jwc", "lib", "cas"), f.portal.catalog.map { it.serviceId })
             f.jar.addCookie(Url(target), Cookie("lib", "fixture", path = "/", secure = true, httpOnly = true))
             f.jar.addCookie(Url(target), Cookie("nested", "fixture", path = "/private"))
             f.jar.addCookie(Url(target), Cookie("shared", "fixture", domain = ".ujs.edu.cn", path = "/"))
@@ -100,8 +214,9 @@ class Phase3SchoolRepositoryTest {
                 assertEquals(url, f.session.resolveTargetUrl(target))
                 val plan = f.portal.open("lib")
                 assertEquals(url, plan.resolvedUrl); assertEquals(via, plan.viaWebVpn)
-                assertEquals(setOf("shared", if (via) "gateway" else "lib"), plan.syncedCookies.map { it.name }.toSet())
-                assertTrue(plan.syncedCookies.all { it.domain == Url(url).host })
+                assertEquals(if (via) setOf("shared", "gateway") else setOf("shared", "cas", "lib"), plan.syncedCookies.map { it.name }.toSet())
+                assertEquals(if (via) setOf(Url(url).host) else setOf("lib.ujs.edu.cn", "pass.ujs.edu.cn"), plan.syncedCookies.map { it.domain }.toSet())
+                assertEquals(plan.syncedCookies.distinctBy { Triple(it.domain, it.path, it.name) }, plan.syncedCookies)
                 if (!via) assertTrue(plan.syncedCookies.single { it.name == "lib" }.let { it.secure && it.httpOnly })
                 assertEquals("lib", f.cache.read(StorageNamespace.PORTAL, "lastService.v1"))
             }

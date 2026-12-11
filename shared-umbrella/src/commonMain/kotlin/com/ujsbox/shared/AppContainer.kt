@@ -35,6 +35,7 @@ class PlatformDependencies(
 internal expect fun createPlatformBleClient(network: NetworkPlatformContext): BleClient
 
 class AppContainer(platformDependencies: PlatformDependencies) {
+    val diagnosticLogStore = DiagnosticLogStore()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val schoolCookies = SecureCookiesStorage(platformDependencies.secureStorage, StorageNamespace.SCHOOL_AUTH,
         sharedCookieDomains = setOf("ujs.edu.cn"))
@@ -56,11 +57,11 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     }
     private val rewriter = WrdWebVpnUrlRewriter()
     private val campusHttp = CampusHttpExecutor(clients.getValue(NetworkNamespace.SCHOOL_AUTH),
-        platformDependencies.networkSignalProvider, VpnConflictProbe(), rewriter)
-    val campusAuthRepository: CampusAuthRepository = DefaultCampusAuthRepository(campusHttp, schoolCookies, platformDependencies.secureStorage)
+        platformDependencies.networkSignalProvider, VpnConflictProbe(), rewriter, diagnosticLogStore)
+    val campusAuthRepository: CampusAuthRepository = DefaultCampusAuthRepository(campusHttp, schoolCookies, platformDependencies.secureStorage, diagnosticLogStore)
     val campusSessionClient: CampusSessionClient = DefaultCampusSessionClient(campusHttp, schoolCookies, campusAuthRepository, rewriter)
-    private val academicRepository = DefaultAcademicRepository(campusSessionClient, platformDependencies.cache)
-    private val portalRepository = DefaultPortalRepository(campusSessionClient, platformDependencies.cache)
+    private val academicRepository = DefaultAcademicRepository(campusSessionClient, platformDependencies.cache, diagnostics = diagnosticLogStore)
+    private val portalRepository = DefaultPortalRepository(campusSessionClient, platformDependencies.cache, diagnostics = diagnosticLogStore)
     fun makeCampusAuthViewModel(): CampusAuthViewModel = CampusAuthViewModel(campusAuthRepository)
     val remoteConfigDataSource: RemoteConfigDataSource = PublicConfigDataSource(clients.getValue(NetworkNamespace.REMOTE_CONFIG))
     val remoteConfigStore = RemoteConfigStore()
@@ -76,7 +77,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         platformDependencies.settlementPort?.let { WaterSettlementOutbox(platformDependencies.cache, it) })
     private val laundryRepository = PangguaiRepository(QiekjApiClient(clients.getValue(NetworkNamespace.PANGGUAI), platformDependencies.laundrySigner),
         platformDependencies.secureStorage, platformDependencies.cache)
-    private val busRepository = DefaultBusRepository(clients.getValue(NetworkNamespace.BUS), platformDependencies.cache, platformDependencies.busEndpoint)
+    private val busRepository = DefaultBusRepository(clients.getValue(NetworkNamespace.BUS), platformDependencies.cache, platformDependencies.busEndpoint, diagnosticLogStore)
     private val waterController = WaterSessionController(platformDependencies.cache, water,
         platformDependencies.bleClient, gateway, scope, quzhiAccounts)
     fun makeAcademicViewModel(): AcademicViewModel = AcademicViewModel(academicRepository)

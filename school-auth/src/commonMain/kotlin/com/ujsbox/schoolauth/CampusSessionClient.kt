@@ -30,7 +30,8 @@ interface CampusSessionClient {
 // Check the literal authority as well as the parsed URL. Native WebViews and Ktor must agree.
 private val campusAddress = Regex("""https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ujs\.edu\.cn(?::443)?(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
 private val ehallHttpAddress = Regex("""http://ehall\.ujs\.edu\.cn(?::80)?(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
-internal fun allowedCampusAddress(value: String) = (campusAddress.matches(value) || ehallHttpAddress.matches(value)) &&
+private val jwxtHttpAddress = Regex("""http://jwxt\.ujs\.edu\.cn(?::80)?(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
+internal fun allowedCampusAddress(value: String) = (campusAddress.matches(value) || ehallHttpAddress.matches(value) || jwxtHttpAddress.matches(value)) &&
     value.none { it == '\\' || it.isWhitespace() || it.isISOControl() }
 internal fun validateCampusTarget(value: String, rewriter: WrdWebVpnUrlRewriter): Url {
     require(allowedCampusAddress(value)) { "Invalid campus address" }
@@ -72,7 +73,8 @@ class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private v
     }
 
     override suspend fun exportCookiesForUrl(targetUrl: String): List<SyncedWebCookie> {
-        val target = validateCampusTarget(targetUrl, urlRewriter)
+        // Root is an export-only origin. It is never a routable upstream target.
+        val target = if (targetUrl == "https://webvpn.ujs.edu.cn/") Url(targetUrl) else validateCampusTarget(targetUrl, urlRewriter)
         // Match the actual browser request including its path. Never transplant upstream cookies to the gateway.
         return cookies.get(target).filter { target.protocol == URLProtocol.HTTPS || !it.secure }.map { cookie ->
             val value = encodeCookieValue(cookie.value, cookie.encoding)

@@ -1,6 +1,6 @@
 package com.ujsbox.schoolauth
 
-import com.ujsbox.core.common.DomainError
+import com.ujsbox.core.common.*
 import com.ujsbox.core.network.*
 import io.ktor.client.plugins.*
 import io.ktor.client.request.*
@@ -31,7 +31,8 @@ internal fun resolveUrl(base: String, relative: String): String {
 }
 
 class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val signalProvider: PlatformNetworkSignalProvider,
-    private val vpnProbe: VpnConflictProbe, internal val urlRewriter: WrdWebVpnUrlRewriter) {
+    private val vpnProbe: VpnConflictProbe, internal val urlRewriter: WrdWebVpnUrlRewriter,
+    private val diagnostics: DiagnosticLogStore? = null) {
     init { require(httpClient.namespace == NetworkNamespace.SCHOOL_AUTH) }
     internal fun usesCookieJar(jar: SecureCookiesStorage) = httpClient.cookies === jar
     private fun trusted(value: String): Url {
@@ -97,7 +98,10 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
         execute(url, form, mode, ignore, strictTargets = true)
 
     private suspend fun execute(campusUrl: String, form: Map<String, String>?, mode: CampusNetworkMode, ignore: Boolean, strictTargets: Boolean = false): CampusResponse {
-        trusted(campusUrl)
+        if (!allowedCampusAddress(campusUrl)) {
+            diagnostics?.record("CampusHttp", "invalid start ProtocolFailure", DiagnosticLogLevel.ERROR)
+            protocolFailure()
+        }
         val routes = when (mode) {
             CampusNetworkMode.AUTO -> listOf(false, true)
             CampusNetworkMode.CAMPUS_DIRECT -> listOf(false)
@@ -107,8 +111,10 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
             try { return request(if (vpn) urlRewriter.rewrite(campusUrl) else campusUrl, form, vpn, strictTargets) }
             catch (failure: TransportFailure) {
                 if (vpn != routes.last()) continue
-                if (vpnProbe.assess(CampusReachabilityResult.UNREACHABLE, signalProvider.currentSignal(), ignore) == VpnConflictVerdict.POSSIBLE_CONFLICT)
+                if (vpnProbe.assess(CampusReachabilityResult.UNREACHABLE, signalProvider.currentSignal(), ignore) == VpnConflictVerdict.POSSIBLE_CONFLICT) {
+                    diagnostics?.record("CampusHttp", "${if (form == null) "GET" else "POST"} ${if (vpn) "WEBVPN" else "DIRECT"} ${sanitizeUrlForLog(campusUrl)} VpnConflict", DiagnosticLogLevel.WARN)
                     throw VpnConflictException(true)
+                }
                 throw CampusFailure(if (failure.timeout) DomainError.Timeout else DomainError.NetworkUnavailable)
             }
         }
@@ -117,36 +123,61 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
     private suspend fun request(start: String, form: Map<String, String>?, vpn: Boolean, strictTargets: Boolean): CampusResponse {
         var address = start
         var submit = form != null
-        repeat(12) {
-            val dest = if (strictTargets) validateCampusTarget(address, urlRewriter) else trusted(address)
-            if (vpn && dest.host != "webvpn.ujs.edu.cn") protocolFailure()
-            // A gateway URL can itself encode a foreign upstream host.
-            if (dest.host == "webvpn.ujs.edu.cn" && Regex("^/https?(?:-|/)").containsMatchIn(dest.encodedPath))
-                trusted(urlRewriter.restore(address) ?: protocolFailure())
-            try {
-                val response = if (submit) httpClient.client.submitForm(dest.toString(), parameters {
-                    form!!.forEach { (name, value) -> append(name, value) }
-                }) { header(HttpHeaders.Origin, "${dest.protocol.name}://${dest.authority}"); header(HttpHeaders.Referrer, address) }
-                else httpClient.client.get(dest)
-                val status = response.status.value
-                if (status !in listOf(301, 302, 303, 307, 308)) {
-                    val body = response.bodyAsText()
-                    val upstream = urlRewriter.restore(address)?.let(::Url) ?: dest
-                    val login = upstream.host == "pass.ujs.edu.cn" && upstream.encodedPath.trimEnd('/') == "/cas/login" &&
-                        (CasLoginFormParser.hasPasswordInput(body) || CasLoginFormParser.parse(body) != null)
-                    return CampusResponse(status, address, body, vpn, start, login)
-                }
-                if (submit && status in listOf(307, 308)) protocolFailure()
-                val location = response.headers[HttpHeaders.Location] ?: protocolFailure()
-                response.bodyAsChannel().cancel(null)
-                address = resolveUrl(address, location)
-                submit = false
-            } catch (cancel: CancellationException) { throw cancel }
-            catch (e: HttpRequestTimeoutException) { throw TransportFailure(true) }
-            catch (e: io.ktor.client.network.sockets.ConnectTimeoutException) { throw TransportFailure(true) }
-            catch (e: io.ktor.client.network.sockets.SocketTimeoutException) { throw TransportFailure(true) }
-            catch (e: IOException) { throw TransportFailure(false) }
+        var hops = 0
+        fun trace(outcome: String, level: DiagnosticLogLevel) {
+            diagnostics?.record("CampusHttp", "${if (form == null) "GET" else "POST"} ${if (vpn) "WEBVPN" else "DIRECT"} start=${sanitizeUrlForLog(start)} final=${if (allowedCampusAddress(address)) sanitizeUrlForLog(address) else "[INVALID_URL]"} hops=$hops $outcome", level)
         }
-        protocolFailure()
+        try {
+            repeat(12) {
+                val dest = if (strictTargets) validateCampusTarget(address, urlRewriter) else trusted(address)
+                if (vpn && dest.host != "webvpn.ujs.edu.cn") protocolFailure()
+                // A gateway URL can itself encode a foreign upstream host.
+                if (dest.host == "webvpn.ujs.edu.cn" && Regex("^/https?(?:-|/)").containsMatchIn(dest.encodedPath))
+                    trusted(urlRewriter.restore(address) ?: protocolFailure())
+                try {
+                    val response = if (submit) httpClient.client.submitForm(dest.toString(), parameters {
+                        form!!.forEach { (name, value) -> append(name, value) }
+                    }) {
+                        header(HttpHeaders.Origin, "${dest.protocol.name}://${dest.authority}")
+                        header(HttpHeaders.Referrer, address)
+                        if (strictTargets) {
+                            header("X-Requested-With", "XMLHttpRequest")
+                            header(HttpHeaders.Accept, "application/json, text/javascript, */*; q=0.01")
+                        }
+                    }
+                    else httpClient.client.get(dest)
+                    val status = response.status.value
+                    if (status !in listOf(301, 302, 303, 307, 308)) {
+                        val body = response.bodyAsText()
+                        val upstream = urlRewriter.restore(address)?.let(::Url) ?: dest
+                        val login = upstream.host == "pass.ujs.edu.cn" && upstream.encodedPath.trimEnd('/') == "/cas/login" &&
+                            (CasLoginFormParser.hasPasswordInput(body) || CasLoginFormParser.parse(body) != null) ||
+                            (upstream.host == "jwxt.ujs.edu.cn" && upstream.encodedPath.contains("/xtgl/login_slogin", true))
+                        trace("status=$status requiresLogin=$login", DiagnosticLogLevel.INFO)
+                        return CampusResponse(status, address, body, vpn, start, login)
+                    }
+                    if (submit && status in listOf(307, 308)) protocolFailure()
+                    val location = response.headers[HttpHeaders.Location] ?: protocolFailure()
+                    response.bodyAsChannel().cancel(null)
+                    hops++
+                    address = resolveUrl(address, location)
+                    submit = false
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (e: HttpRequestTimeoutException) { throw TransportFailure(true) }
+                catch (e: io.ktor.client.network.sockets.ConnectTimeoutException) { throw TransportFailure(true) }
+                catch (e: io.ktor.client.network.sockets.SocketTimeoutException) { throw TransportFailure(true) }
+                catch (e: IOException) { throw TransportFailure(false) }
+            }
+            protocolFailure()
+        } catch (e: TransportFailure) {
+            trace(if (e.timeout) "Timeout" else "IOException", DiagnosticLogLevel.WARN)
+            throw e
+        } catch (e: CampusFailure) {
+            trace("ProtocolFailure", DiagnosticLogLevel.ERROR)
+            throw e
+        } catch (e: IllegalArgumentException) {
+            trace("ProtocolFailure", DiagnosticLogLevel.ERROR)
+            throw e
+        }
     }
 }

@@ -44,6 +44,13 @@
 				<key>NSIncludesSubdomains</key>
 				<false/>
 			</dict>
+			<key>jwxt.ujs.edu.cn</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+				<key>NSIncludesSubdomains</key>
+				<false/>
+			</dict>
 		</dict>
 	</dict>
 	<key>NSSupportsLiveActivities</key>

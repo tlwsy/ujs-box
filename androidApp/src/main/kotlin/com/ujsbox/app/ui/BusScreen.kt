@@ -157,6 +157,7 @@ fun BusScreen(
         else -> when {
             contentState.isLiveTelemetry -> "OSM 校内底图 · 校车实时位置"
             contentState.isOfflineCached -> "OSM 校内底图 · 上次缓存位置"
+            contentState.isCustomCatalog -> "OSM 校内底图 · 自定义标注线路"
             else -> "OSM 校内底图 · 博学线 / 求是线 / 明德线"
         }
     }
@@ -259,7 +260,7 @@ fun BusScreen(
                                 .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
                         )
 
-                        if (current.isOfflineCached || !current.inlineNotice.isNullOrBlank()) {
+                        if (current.isCustomCatalog || current.isOfflineCached || !current.inlineNotice.isNullOrBlank()) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 shape = UjsRadius.cardShape,
@@ -274,6 +275,19 @@ fun BusScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
                                 ) {
+                                    if (current.isCustomCatalog) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            shape = UjsRadius.smallShape,
+                                        ) {
+                                            Text(
+                                                text = "自定义标注",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
+                                            )
+                                        }
+                                    }
                                     if (current.isOfflineCached) {
                                         Surface(
                                             color = MaterialTheme.colorScheme.secondaryContainer,
@@ -728,10 +742,11 @@ private fun ensureCampusOverlayLayers(
 }
 
 private fun buildRouteFeatureCollection(line: BusLineSummary?): FeatureCollection {
-    val points = line?.stops
-        ?.mapNotNull { stop -> toWgs84GeoPoint(stop.location) }
-        ?.map { point -> Point.fromLngLat(point.longitude, point.latitude) }
-        .orEmpty()
+    val sourcePoints = line?.routePath?.takeIf { it.size >= 2 }
+        ?: line?.stops?.mapNotNull { it.location }.orEmpty()
+    val points = sourcePoints
+        .mapNotNull { toWgs84GeoPoint(it) }
+        .map { point -> Point.fromLngLat(point.longitude, point.latitude) }
     if (points.size < 2) {
         return FeatureCollection.fromFeatures(emptyList())
     }

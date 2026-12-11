@@ -1,0 +1,1190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UJS Box · 江苏大学校内公交站点与线路编辑器</title>
+  <link id="maplibre-css" rel="stylesheet" href="https://s4.zstatic.net/ajax/libs/maplibre-gl/5.2.0/maplibre-gl.min.css" onerror="this.onerror=null;this.href='https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.css';" />
+  <style>
+    :root {
+      --bg: #f4f6fa;
+      --panel: #ffffff;
+      --surface-alt: #f0f3f8;
+      --border: #d9e0ea;
+      --text: #18212f;
+      --text-muted: #5a677d;
+      --primary: #1a56db;
+      --primary-soft: #e8f0fe;
+      --accent: #0f766e;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --danger: #b91c1c;
+      --danger-bg: #fee2e2;
+      --radius: 10px;
+      --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      font-family: var(--sans); color: var(--text); background: var(--bg);
+      overflow: hidden;
+    }
+    .app {
+      display: grid;
+      grid-template-columns: 420px 1fr;
+      grid-template-rows: 56px 1fr;
+      width: 100vw; height: 100vh;
+    }
+    header {
+      grid-column: 1 / -1;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 16px;
+      background: var(--panel); border-bottom: 1px solid var(--border);
+      gap: 12px;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px; white-space: nowrap;
+    }
+    .brand h1 {
+      margin: 0; font-size: 16px; font-weight: 700;
+    }
+    .brand .badge {
+      font-size: 12px; font-weight: 600; padding: 2px 8px;
+      border-radius: 999px; background: var(--primary-soft); color: var(--primary);
+    }
+    .header-actions {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .btn {
+      appearance: none; border: 1px solid var(--border); background: var(--panel);
+      color: var(--text); border-radius: 8px; padding: 6px 12px;
+      font-size: 13px; font-weight: 500; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .btn:hover { background: var(--surface-alt); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn.primary:hover { background: #1649bd; }
+    .btn.danger { color: var(--danger); border-color: #fecaca; background: #fff5f5; }
+    .btn.danger:hover { background: var(--danger-bg); }
+    .btn.active { background: var(--primary-soft); color: var(--primary); border-color: #93c5fd; font-weight: 600; }
+    .btn.sm { padding: 4px 8px; font-size: 12px; border-radius: 6px; }
+
+    aside {
+      background: var(--panel); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+    }
+    .section {
+      padding: 12px 14px; border-bottom: 1px solid var(--border);
+    }
+    .line-tabs {
+      display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px;
+    }
+    .line-tab {
+      border: 1px solid var(--border); background: var(--surface-alt); color: var(--text);
+      padding: 6px 10px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .line-tab.active {
+      background: var(--primary); color: #fff; border-color: var(--primary);
+    }
+    .grid-2 {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+    }
+    label.field {
+      display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted);
+    }
+    label.field input, textarea.code-box {
+      font-family: var(--sans); font-size: 13px; color: var(--text);
+      padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px;
+      background: #fff; outline: none;
+    }
+    label.field input:focus, textarea.code-box:focus {
+      border-color: var(--primary);
+    }
+    .mode-bar {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+    }
+    .scroll-body {
+      flex: 1; overflow-y: auto; padding: 12px 14px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .card {
+      border: 1px solid var(--border); border-radius: var(--radius); padding: 10px;
+      background: #fff;
+    }
+    .card.focused {
+      border-color: var(--primary); box-shadow: 0 0 0 2px rgba(26, 86, 219, 0.14);
+    }
+    .stop-row {
+      display: flex; align-items: center; gap: 6px; margin-bottom: 6px;
+    }
+    .stop-idx {
+      width: 24px; height: 24px; border-radius: 50%; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+      background: var(--primary-soft); color: var(--primary);
+    }
+    .stop-idx.missing { background: var(--warn-bg); color: var(--warn); }
+    .stop-name {
+      flex: 1; min-width: 0; padding: 4px 7px; border: 1px solid var(--border);
+      border-radius: 6px; font-size: 13px; font-weight: 600;
+    }
+    .coord-line {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 12px; font-family: var(--mono); color: var(--text-muted);
+    }
+    .tag-missing {
+      font-family: var(--sans); font-weight: 600; color: var(--warn);
+      background: var(--warn-bg); padding: 2px 6px; border-radius: 5px; font-size: 11px;
+    }
+    .vertex-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px;
+      font-size: 12px; font-family: var(--mono); background: var(--surface-alt);
+    }
+
+    main {
+      position: relative; width: 100%; height: 100%; overflow: hidden;
+    }
+    #map { width: 100%; height: 100%; background: #e8edf2; }
+    .map-floating-top {
+      position: absolute; top: 12px; left: 12px; right: 12px; z-index: 10;
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+      pointer-events: none;
+    }
+    .map-pill {
+      pointer-events: auto; background: rgba(255,255,255,0.95);
+      backdrop-filter: blur(8px); border: 1px solid var(--border);
+      border-radius: 10px; padding: 8px 12px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px;
+    }
+    .map-floating-bottom {
+      position: absolute; bottom: 12px; left: 12px; z-index: 10;
+      background: rgba(24, 33, 47, 0.86); color: #f8fafc;
+      padding: 6px 10px; border-radius: 8px; font-size: 12px; font-family: var(--mono);
+    }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 50;
+      background: #18212f; color: #fff; padding: 10px 14px; border-radius: 8px;
+      font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,0.2);
+      display: none;
+    }
+    dialog {
+      border: 1px solid var(--border); border-radius: 12px; padding: 0;
+      width: min(760px, 92vw); max-height: 85vh;
+      box-shadow: 0 20px 50px rgba(15,23,42,0.25);
+    }
+    dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
+    .modal-body {
+      padding: 16px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .modal-head {
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .modal-head h2 { margin: 0; font-size: 15px; }
+    textarea.code-box {
+      width: 100%; height: 340px; font-family: var(--mono); font-size: 12px; line-height: 1.45;
+      resize: vertical;
+    }
+    .stop-marker {
+      display: flex; align-items: center; gap: 4px; cursor: grab;
+      user-select: none; transform: translateY(-2px);
+    }
+    .stop-marker-dot {
+      min-width: 24px; height: 24px; padding: 0 6px; border-radius: 999px;
+      background: #1a56db; color: #fff; border: 2px solid #fff;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+      font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+    }
+    .stop-marker.focused .stop-marker-dot { background: #dc2626; transform: scale(1.1); }
+    .stop-marker-label {
+      background: rgba(255,255,255,0.95); color: #18212f;
+      border: 1px solid #cbd5e1; border-radius: 6px; padding: 1px 6px;
+      font-size: 11px; font-weight: 600; white-space: nowrap;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.14);
+    }
+    .vertex-marker {
+      width: 14px; height: 14px; border-radius: 50%;
+      background: #0f766e; border: 2px solid #fff;
+      box-shadow: 0 1px 5px rgba(0,0,0,0.35); cursor: grab;
+    }
+    .midpoint-marker {
+      width: 14px; height: 14px; border-radius: 50%;
+      background: rgba(255,255,255,0.9); border: 1.5px dashed #0f766e;
+      color: #0f766e; font-size: 11px; font-weight: 700; line-height: 11px;
+      display: flex; align-items: center; justify-content: center; cursor: pointer;
+    }
+    .switch-row {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; color: var(--text-muted); gap: 8px;
+    }
+    .muted { color: var(--text-muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <h1>UJS Box 校内公交线路编辑器</h1>
+      <span class="badge">WGS-84 · 对接 App 开发者模式</span>
+    </div>
+    <div class="header-actions">
+      <button class="btn" id="btn-undo" title="撤销 (Ctrl+Z)">撤销</button>
+      <button class="btn" id="btn-reverse-copy" title="复制并反转当前线路作为对向环线">反转生成对向路径</button>
+      <button class="btn" id="btn-import-open">导入 JSON</button>
+      <button class="btn" id="btn-download">下载 JSON</button>
+      <button class="btn primary" id="btn-copy-json">一键复制 JSON（粘贴进 App）</button>
+      <button class="btn danger" id="btn-reset-default">重置内置默认</button>
+    </div>
+  </header>
+
+  <aside>
+    <div class="section">
+      <div class="line-tabs" id="line-tabs"></div>
+      <div style="display:flex; gap:6px; margin-bottom:10px;">
+        <button class="btn sm" id="btn-add-line">+ 新建线路</button>
+        <button class="btn sm danger" id="btn-delete-line">删除当前线路</button>
+      </div>
+      <div class="grid-2" style="margin-bottom:8px;">
+        <label class="field">线路名称 (`lineNumber`)
+          <input id="input-lineNumber" type="text" />
+        </label>
+        <label class="field">线路 ID (`lineId`)
+          <input id="input-lineId" type="text" />
+        </label>
+      </div>
+      <label class="field" style="margin-bottom:8px;">描述/票价 (`directionLabel`)
+        <input id="input-directionLabel" type="text" />
+      </label>
+      <label class="field">运营时间 (`serviceHours`)
+        <input id="input-serviceHours" type="text" />
+      </label>
+    </div>
+
+    <div class="section">
+      <div style="font-size:12px; color:var(--text-muted); margin-bottom:6px;">地图点击模式</div>
+      <div class="mode-bar">
+        <button class="btn sm" id="mode-stop">📍 标定站点</button>
+        <button class="btn sm" id="mode-path">〰️ 绘制轨迹</button>
+        <button class="btn sm" id="mode-preview">👀 仅浏览</button>
+      </div>
+      <div class="switch-row" style="margin-top:8px;">
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+          <input type="checkbox" id="chk-sync-same-name" checked />
+          <span>拖动/定位时同步更新其他线路的同名站点坐标</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="scroll-body" id="sidebar-body"></div>
+  </aside>
+
+  <main>
+    <div id="map"></div>
+    <div class="map-floating-top">
+      <div class="map-pill" id="mode-hint">加载地图中...</div>
+      <div class="map-pill">
+        <span class="muted">底图</span>
+        <button class="btn sm active" id="basemap-liberty">OpenFreeMap 矢量</button>
+        <button class="btn sm" id="basemap-osm">OSM 标准</button>
+        <button class="btn sm" id="basemap-esri">卫星影像</button>
+        <button class="btn sm" id="btn-recenter">回到江大</button>
+      </div>
+    </div>
+    <div class="map-floating-bottom" id="cursor-coords">WGS-84: 32.202822, 119.509550</div>
+  </main>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<dialog id="json-dialog">
+  <div class="modal-head">
+    <h2 id="dialog-title">JSON 数据</h2>
+    <button class="btn sm" id="btn-close-dialog">关闭</button>
+  </div>
+  <div class="modal-body">
+    <div class="muted" id="dialog-desc"></div>
+    <textarea class="code-box" id="dialog-textarea" spellcheck="false"></textarea>
+    <div style="display:flex; justify-content:flex-end; gap:8px;">
+      <input type="file" id="file-import" accept=".json,application/json" style="display:none;" />
+      <button class="btn" id="btn-pick-file">从本地文件读取 .json</button>
+      <button class="btn primary" id="btn-apply-import">应用导入</button>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  const UJS_CENTER = [119.509550, 32.202822];
+  const UJS_BOUNDS = [[119.490, 32.185], [119.535, 32.220]];
+  const STORAGE_KEY = "ujsbox_bus_editor_catalog_v2";
+
+  const INITIAL_STOP_LOCS = {
+    "六食堂": [32.208544, 119.506708],
+    "京江楼": [32.207292, 119.505329],
+    "G区": [32.205506, 119.505741],
+    "耒耜大楼": [32.203554, 119.505534],
+    "研究生院": [32.199824, 119.503914],
+    "图书馆": [32.199517, 119.505699],
+    "医学院": [32.198564, 119.508346],
+    "材料学院": [32.198165, 119.50937],
+    "三山楼": [32.197503, 119.510107],
+    "五棵松": [32.197246, 119.513329],
+    "流体中心": [32.197921, 119.511398],
+    "三岔口": [32.200822, 119.510585],
+    "C区8栋": [32.202966, 119.508879],
+    "新1区": [32.205678, 119.510375],
+    "D区9栋": [32.206961, 119.50916]
+  };
+  const BOXUE_ROUTE_PATH = [{"lat":32.208519,"lon":119.506685},{"lat":32.20823,"lon":119.50665},{"lat":32.208165,"lon":119.506619},{"lat":32.208073,"lon":119.506539},{"lat":32.207953,"lon":119.50638},{"lat":32.207779,"lon":119.506052},{"lat":32.207423,"lon":119.505463},{"lat":32.207369,"lon":119.505388},{"lat":32.207269,"lon":119.505297},{"lat":32.207158,"lon":119.505255},{"lat":32.206725,"lon":119.505222},{"lat":32.206574,"lon":119.505226},{"lat":32.206281,"lon":119.505274},{"lat":32.206073,"lon":119.505361},{"lat":32.205294,"lon":119.505877},{"lat":32.205121,"lon":119.505951},{"lat":32.204924,"lon":119.505994},{"lat":32.204717,"lon":119.505998},{"lat":32.204601,"lon":119.505977},{"lat":32.204129,"lon":119.505855},{"lat":32.203865,"lon":119.505742},{"lat":32.203596,"lon":119.505575},{"lat":32.203311,"lon":119.505306},{"lat":32.201922,"lon":119.503402},{"lat":32.201673,"lon":119.503157},{"lat":32.201253,"lon":119.502874},{"lat":32.201086,"lon":119.502792},{"lat":32.200908,"lon":119.502736},{"lat":32.200778,"lon":119.502718},{"lat":32.200587,"lon":119.502731},{"lat":32.200303,"lon":119.502846},{"lat":32.20016,"lon":119.502958},{"lat":32.200021,"lon":119.503123},{"lat":32.199957,"lon":119.503225},{"lat":32.199869,"lon":119.503466},{"lat":32.199843,"lon":119.503645},{"lat":32.19981,"lon":119.504162},{"lat":32.199719,"lon":119.504795},{"lat":32.199672,"lon":119.505079},{"lat":32.199468,"lon":119.50585},{"lat":32.199418,"lon":119.506186},{"lat":32.199409,"lon":119.506592},{"lat":32.199431,"lon":119.506989},{"lat":32.199635,"lon":119.508231},{"lat":32.199606,"lon":119.508251},{"lat":32.198207,"lon":119.508231},{"lat":32.198193,"lon":119.508245},{"lat":32.198177,"lon":119.50839},{"lat":32.198166,"lon":119.509488},{"lat":32.198153,"lon":119.509522},{"lat":32.19811,"lon":119.509548},{"lat":32.19803,"lon":119.509555},{"lat":32.197593,"lon":119.509555},{"lat":32.197562,"lon":119.50962},{"lat":32.197411,"lon":119.510876},{"lat":32.197213,"lon":119.512731},{"lat":32.197212,"lon":119.512937},{"lat":32.197239,"lon":119.513287},{"lat":32.197212,"lon":119.512937},{"lat":32.197213,"lon":119.512731},{"lat":32.197344,"lon":119.511488},{"lat":32.197357,"lon":119.511395},{"lat":32.197387,"lon":119.51133},{"lat":32.198179,"lon":119.511339},{"lat":32.198928,"lon":119.51132},{"lat":32.199229,"lon":119.511278},{"lat":32.20041,"lon":119.510966},{"lat":32.20056,"lon":119.510878},{"lat":32.200634,"lon":119.510807},{"lat":32.200781,"lon":119.510609},{"lat":32.200834,"lon":119.510515},{"lat":32.200945,"lon":119.510182},{"lat":32.201048,"lon":119.51002},{"lat":32.201228,"lon":119.509883},{"lat":32.201566,"lon":119.509734},{"lat":32.201927,"lon":119.509526},{"lat":32.201962,"lon":119.509474},{"lat":32.202098,"lon":119.509126},{"lat":32.202151,"lon":119.509064},{"lat":32.202262,"lon":119.509015},{"lat":32.203097,"lon":119.508815},{"lat":32.203481,"lon":119.508752},{"lat":32.203755,"lon":119.508746},{"lat":32.203991,"lon":119.508793},{"lat":32.204142,"lon":119.508868},{"lat":32.204464,"lon":119.509124},{"lat":32.20577,"lon":119.510413},{"lat":32.205846,"lon":119.510551},{"lat":32.205902,"lon":119.510933},{"lat":32.206562,"lon":119.510782},{"lat":32.206656,"lon":119.510747},{"lat":32.206719,"lon":119.510706},{"lat":32.207055,"lon":119.510341},{"lat":32.207098,"lon":119.510288},{"lat":32.207132,"lon":119.510203},{"lat":32.206832,"lon":119.50843},{"lat":32.206839,"lon":119.50839},{"lat":32.206893,"lon":119.508347},{"lat":32.207975,"lon":119.506977},{"lat":32.208117,"lon":119.506784},{"lat":32.20817,"lon":119.506646},{"lat":32.208191,"lon":119.506634},{"lat":32.208316,"lon":119.506671},{"lat":32.20852,"lon":119.506685}];
+  const MINGDE_ROUTE_PATH = [{"lat":32.208545,"lon":119.506687},{"lat":32.208264,"lon":119.506661},{"lat":32.208178,"lon":119.506625},{"lat":32.208073,"lon":119.506539},{"lat":32.207953,"lon":119.50638},{"lat":32.207779,"lon":119.506052},{"lat":32.207369,"lon":119.505388},{"lat":32.207234,"lon":119.505278},{"lat":32.20709,"lon":119.505242},{"lat":32.206563,"lon":119.505226},{"lat":32.206281,"lon":119.505274},{"lat":32.206177,"lon":119.505309},{"lat":32.205849,"lon":119.505502},{"lat":32.205274,"lon":119.505888},{"lat":32.205017,"lon":119.505978},{"lat":32.204717,"lon":119.505998},{"lat":32.204197,"lon":119.505873},{"lat":32.204145,"lon":119.505877},{"lat":32.204084,"lon":119.506024},{"lat":32.20393,"lon":119.506576},{"lat":32.20388,"lon":119.50682},{"lat":32.203872,"lon":119.507481},{"lat":32.203887,"lon":119.507534},{"lat":32.2044,"lon":119.507869},{"lat":32.205821,"lon":119.508517},{"lat":32.205959,"lon":119.508554},{"lat":32.206151,"lon":119.508555},{"lat":32.206807,"lon":119.508405},{"lat":32.206831,"lon":119.50843},{"lat":32.207131,"lon":119.510197},{"lat":32.207097,"lon":119.510279},{"lat":32.206752,"lon":119.510672},{"lat":32.206663,"lon":119.510744},{"lat":32.206562,"lon":119.510782},{"lat":32.205903,"lon":119.510932},{"lat":32.205853,"lon":119.510569},{"lat":32.205823,"lon":119.51049},{"lat":32.205757,"lon":119.5104},{"lat":32.204464,"lon":119.509124},{"lat":32.204142,"lon":119.508868},{"lat":32.203991,"lon":119.508793},{"lat":32.203755,"lon":119.508746},{"lat":32.203481,"lon":119.508752},{"lat":32.203097,"lon":119.508815},{"lat":32.202279,"lon":119.509011},{"lat":32.202191,"lon":119.509041},{"lat":32.202123,"lon":119.509089},{"lat":32.202067,"lon":119.50919},{"lat":32.201971,"lon":119.50945},{"lat":32.201914,"lon":119.509535},{"lat":32.201566,"lon":119.509734},{"lat":32.201228,"lon":119.509883},{"lat":32.201029,"lon":119.510038},{"lat":32.200934,"lon":119.510204},{"lat":32.200833,"lon":119.510516},{"lat":32.200797,"lon":119.510587},{"lat":32.200634,"lon":119.510807},{"lat":32.20056,"lon":119.510878},{"lat":32.20041,"lon":119.510966},{"lat":32.199229,"lon":119.511278},{"lat":32.198928,"lon":119.51132},{"lat":32.198179,"lon":119.511339},{"lat":32.197387,"lon":119.51133},{"lat":32.197357,"lon":119.511395},{"lat":32.197344,"lon":119.511488},{"lat":32.197213,"lon":119.512731},{"lat":32.197212,"lon":119.512937},{"lat":32.197242,"lon":119.513329}];
+  const DAY_LOOP = ["京江楼", "G区", "耒耜大楼", "研究生院", "图书馆", "医学院", "材料学院", "三山楼", "五棵松", "流体中心", "三岔口", "C区8栋", "新1区", "D区9栋"];
+  function makeStops(id, names) {
+    return names.map((name, i) => {
+      const coord = INITIAL_STOP_LOCS[name.replace(/（终点）$/, "")] || null;
+      return { stopId: `${id}-${i}`, name, lat: coord ? coord[0] : null, lon: coord ? coord[1] : null };
+    });
+  }
+  function createDefaultCatalog() {
+    return {
+      version: 1,
+      coordinateSystem: "WGS84",
+      lines: [
+        {
+          lineId: "campus-boxue",
+          lineNumber: "博学线",
+          directionLabel: "原1号线 · 教学楼与图书馆方向环线 · 0.5元",
+          serviceHours: "07:00 - 18:00",
+          stops: makeStops("campus-boxue", ["六食堂", ...DAY_LOOP, "六食堂（终点）"]),
+          routePath: BOXUE_ROUTE_PATH.map(p => ({ ...p }))
+        },
+        {
+          lineId: "campus-qiushi",
+          lineNumber: "求是线",
+          directionLabel: "原2号线 · 宿舍区往五棵松与教学楼环线 · 0.5元",
+          serviceHours: "07:00 - 18:00",
+          stops: makeStops("campus-qiushi", ["六食堂", ...[...DAY_LOOP].reverse(), "六食堂（终点）"]),
+          routePath: [...BOXUE_ROUTE_PATH].reverse().map(p => ({ ...p }))
+        },
+        {
+          lineId: "campus-mingde",
+          lineNumber: "明德线",
+          directionLabel: "原3号线 · 夜间往返线（六食堂↔五棵松）· 0.5元",
+          serviceHours: "18:00 - 22:00",
+          stops: makeStops("campus-mingde", ["六食堂", "G区", "D区9栋", "新1区", "C区8栋", "三岔口", "流体中心", "五棵松"]),
+          routePath: MINGDE_ROUTE_PATH.map(p => ({ ...p }))
+        }
+      ]
+    };
+  }
+
+  let catalog = loadSavedCatalog();
+  let activeLineIndex = 0;
+  let editorMode = "stop"; // "stop" | "path" | "preview"
+  let focusedStopIndex = null;
+  let addStopOnMap = false;
+  let basemap = "liberty"; // "liberty" | "osm" | "esri"
+  let undoStack = [];
+  let map = null;
+  let stopMarkers = [];
+  let vertexMarkers = [];
+  let midpointMarkers = [];
+  let fallbackTriggered = false;
+
+  function loadSavedCatalog() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.lines) && parsed.lines.length > 0) return parsed;
+      }
+    } catch {}
+    return createDefaultCatalog();
+  }
+
+  function saveCatalog() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(catalog)); } catch {}
+  }
+
+  function pushUndo() {
+    undoStack.push(JSON.stringify({ catalog, activeLineIndex, focusedStopIndex }));
+    if (undoStack.length > 50) undoStack.shift();
+    updateUndoButton();
+  }
+
+  function undo() {
+    if (!undoStack.length) return;
+    const prev = JSON.parse(undoStack.pop());
+    catalog = prev.catalog;
+    activeLineIndex = Math.min(prev.activeLineIndex, catalog.lines.length - 1);
+    focusedStopIndex = prev.focusedStopIndex;
+    saveCatalog();
+    renderAll();
+    updateUndoButton();
+    showToast("已撤销上一步操作");
+  }
+
+  function updateUndoButton() {
+    document.getElementById("btn-undo").disabled = undoStack.length === 0;
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.style.display = "block";
+    clearTimeout(el._timer);
+    el._timer = setTimeout(() => { el.style.display = "none"; }, 2600);
+  }
+
+  function activeLine() {
+    return catalog.lines[activeLineIndex] || catalog.lines[0];
+  }
+
+  function canonicalStopName(name) {
+    return (name || "").replace(/（终点）$/, "").trim();
+  }
+
+  function maybeSyncSameNameStops(line, stopIndex, lat, lon) {
+    if (!document.getElementById("chk-sync-same-name").checked) return;
+    const key = canonicalStopName(line.stops[stopIndex]?.name);
+    if (!key) return;
+    catalog.lines.forEach(l => {
+      l.stops.forEach(s => {
+        if (canonicalStopName(s.name) === key) {
+          s.lat = round6(lat);
+          s.lon = round6(lon);
+        }
+      });
+    });
+  }
+
+  function round6(n) {
+    return Math.round(n * 1e6) / 1e6;
+  }
+
+  function exportableCatalog() {
+    return {
+      version: 1,
+      coordinateSystem: "WGS84",
+      lines: catalog.lines.map(l => ({
+        lineId: (l.lineId || "").trim() || "campus-custom",
+        lineNumber: (l.lineNumber || "").trim() || "未命名线路",
+        directionLabel: (l.directionLabel || "").trim(),
+        serviceHours: (l.serviceHours || "").trim(),
+        stops: l.stops.map((s, idx) => {
+          const item = {
+            stopId: (s.stopId || `${l.lineId}-${idx}`).trim(),
+            name: (s.name || `站点${idx + 1}`).trim()
+          };
+          if (typeof s.lat === "number" && typeof s.lon === "number") {
+            item.lat = round6(s.lat);
+            item.lon = round6(s.lon);
+          }
+          return item;
+        }),
+        routePath: (l.routePath || []).map(p => ({ lat: round6(p.lat), lon: round6(p.lon) }))
+      }))
+    };
+  }
+
+  function styleSpecFor(kind) {
+    if (kind === "liberty") return "https://tiles.openfreemap.org/styles/liberty";
+    const tileUrl = kind === "esri"
+      ? "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+      : "https://tile.openstreetmap.de/{z}/{x}/{y}.png";
+    const attr = kind === "esri" ? "© Esri World Imagery" : "© OpenStreetMap contributors";
+    return {
+      version: 8,
+      sources: {
+        raster: { type: "raster", tiles: [tileUrl], tileSize: 256, attribution: attr, maxzoom: 19 }
+      },
+      layers: [
+        { id: "bg", type: "background", paint: { "background-color": "#e8edf2" } },
+        { id: "tiles", type: "raster", source: "raster", minzoom: 0, maxzoom: 22 }
+      ]
+    };
+  }
+
+  function syncMapOverlays() {
+    if (!map || !map.isStyleLoaded()) return;
+    const line = activeLine();
+    const pathCoords = (line.routePath && line.routePath.length >= 2)
+      ? line.routePath.map(p => [p.lon, p.lat])
+      : line.stops.filter(s => typeof s.lat === "number" && typeof s.lon === "number").map(s => [s.lon, s.lat]);
+
+    const lineGeo = {
+      type: "FeatureCollection",
+      features: pathCoords.length >= 2 ? [{
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: pathCoords }
+      }] : []
+    };
+
+    const src = map.getSource("ujs-bus-line");
+    if (src) {
+      src.setData(lineGeo);
+    } else {
+      map.addSource("ujs-bus-line", { type: "geojson", data: lineGeo });
+      map.addLayer({
+        id: "ujs-bus-line-casing",
+        type: "line",
+        source: "ujs-bus-line",
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#ffffff", "line-width": 7, "line-opacity": 0.9 }
+      });
+      map.addLayer({
+        id: "ujs-bus-line-layer",
+        type: "line",
+        source: "ujs-bus-line",
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: {
+          "line-color": (line.routePath && line.routePath.length >= 2) ? "#1a56db" : "#64748b",
+          "line-width": 4,
+          "line-dasharray": (line.routePath && line.routePath.length >= 2) ? [1, 0] : [2, 1.5]
+        }
+      });
+    }
+    if (map.getLayer("ujs-bus-line-layer")) {
+      const hasCustomPath = line.routePath && line.routePath.length >= 2;
+      map.setPaintProperty("ujs-bus-line-layer", "line-color", hasCustomPath ? "#1a56db" : "#64748b");
+      map.setPaintProperty("ujs-bus-line-layer", "line-dasharray", hasCustomPath ? [1, 0] : [2, 1.5]);
+    }
+    rebuildMarkers();
+  }
+
+  function clearMarkers(arr) {
+    while (arr.length) arr.pop().remove();
+  }
+
+  function rebuildMarkers() {
+    clearMarkers(stopMarkers);
+    clearMarkers(vertexMarkers);
+    clearMarkers(midpointMarkers);
+    if (!map) return;
+    const line = activeLine();
+
+    line.stops.forEach((stop, idx) => {
+      if (typeof stop.lat !== "number" || typeof stop.lon !== "number") return;
+      const root = document.createElement("div");
+      root.className = "stop-marker" + (focusedStopIndex === idx ? " focused" : "");
+      const dot = document.createElement("div");
+      dot.className = "stop-marker-dot";
+      dot.textContent = String(idx + 1);
+      const label = document.createElement("div");
+      label.className = "stop-marker-label";
+      label.textContent = stop.name;
+      root.appendChild(dot);
+      root.appendChild(label);
+
+      const marker = new maplibregl.Marker({ element: root, draggable: editorMode !== "preview", anchor: "center" })
+        .setLngLat([stop.lon, stop.lat])
+        .addTo(map);
+      root.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        focusedStopIndex = idx;
+        addStopOnMap = false;
+        renderSidebar();
+        rebuildMarkers();
+      });
+      marker.on("dragstart", () => pushUndo());
+      marker.on("dragend", () => {
+        const ll = marker.getLngLat();
+        stop.lat = round6(ll.lat);
+        stop.lon = round6(ll.lng);
+        maybeSyncSameNameStops(line, idx, ll.lat, ll.lng);
+        saveCatalog();
+        renderSidebar();
+        syncMapOverlays();
+      });
+      stopMarkers.push(marker);
+    });
+
+    if (editorMode === "path") {
+      const pts = line.routePath || [];
+      pts.forEach((pt, idx) => {
+        const vEl = document.createElement("div");
+        vEl.className = "vertex-marker";
+        vEl.title = `路径点 #${idx + 1}（拖动调整，右键删除）`;
+        const m = new maplibregl.Marker({ element: vEl, draggable: true, anchor: "center" })
+          .setLngLat([pt.lon, pt.lat])
+          .addTo(map);
+        m.on("dragstart", () => pushUndo());
+        m.on("dragend", () => {
+          const ll = m.getLngLat();
+          pt.lat = round6(ll.lat);
+          pt.lon = round6(ll.lng);
+          saveCatalog();
+          renderSidebar();
+          syncMapOverlays();
+        });
+        vEl.addEventListener("click", (ev) => ev.stopPropagation());
+        vEl.addEventListener("contextmenu", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          pushUndo();
+          pts.splice(idx, 1);
+          saveCatalog();
+          renderSidebar();
+          syncMapOverlays();
+        });
+        vertexMarkers.push(m);
+
+        if (idx < pts.length - 1) {
+          const next = pts[idx + 1];
+          const midLat = (pt.lat + next.lat) / 2;
+          const midLon = (pt.lon + next.lon) / 2;
+          const mEl = document.createElement("div");
+          mEl.className = "midpoint-marker";
+          mEl.textContent = "+";
+          mEl.title = "点击在此插入中间拐点";
+          mEl.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            pushUndo();
+            pts.splice(idx + 1, 0, { lat: round6(midLat), lon: round6(midLon) });
+            saveCatalog();
+            renderSidebar();
+            syncMapOverlays();
+          });
+          const midMarker = new maplibregl.Marker({ element: mEl, anchor: "center" })
+            .setLngLat([midLon, midLat])
+            .addTo(map);
+          midpointMarkers.push(midMarker);
+        }
+      });
+    }
+  }
+
+  function renderHeaderInputs() {
+    const line = activeLine();
+    document.getElementById("input-lineNumber").value = line.lineNumber || "";
+    document.getElementById("input-lineId").value = line.lineId || "";
+    document.getElementById("input-directionLabel").value = line.directionLabel || "";
+    document.getElementById("input-serviceHours").value = line.serviceHours || "";
+
+    const tabs = document.getElementById("line-tabs");
+    tabs.innerHTML = "";
+    catalog.lines.forEach((item, idx) => {
+      const btn = document.createElement("button");
+      btn.className = "line-tab" + (idx === activeLineIndex ? " active" : "");
+      btn.textContent = `${item.lineNumber} (${item.stops.length}站 · ${(item.routePath || []).length}点)`;
+      btn.onclick = () => {
+        activeLineIndex = idx;
+        focusedStopIndex = null;
+        addStopOnMap = false;
+        renderAll();
+      };
+      tabs.appendChild(btn);
+    });
+    document.getElementById("btn-delete-line").disabled = catalog.lines.length <= 1;
+  }
+
+  function renderModes() {
+    ["stop", "path", "preview"].forEach(m => {
+      document.getElementById(`mode-${m}`).classList.toggle("active", editorMode === m);
+    });
+    const line = activeLine();
+    const hint = document.getElementById("mode-hint");
+    if (editorMode === "stop") {
+      if (addStopOnMap) {
+        hint.innerHTML = "<strong>➕ 新增站点：</strong>点击地图任意位置添加一个新站点";
+      } else if (focusedStopIndex != null && line.stops[focusedStopIndex]) {
+        hint.innerHTML = `<strong>🎯 定位站点 #${focusedStopIndex + 1} (${escapeHtml(line.stops[focusedStopIndex].name)})：</strong>点击地图设置坐标，或直接拖动已有标点`;
+      } else {
+        hint.innerHTML = "<strong>📍 标定站点模式：</strong>在左侧点选“待定位/重设”，或直接在地图上拖动圆形站标";
+      }
+    } else if (editorMode === "path") {
+      hint.innerHTML = "<strong>〰️ 轨迹折线模式：</strong>点击校园道路依次添加拐点；拖动绿点微调；点击 <code>+</code> 插入；右键绿点删除";
+    } else {
+      hint.innerHTML = "<strong>👀 仅浏览模式：</strong>已锁定拖动与点击，方便观察整条路线";
+    }
+    if (map) {
+      map.getCanvas().style.cursor = (editorMode === "path" || (editorMode === "stop" && (addStopOnMap || focusedStopIndex != null)))
+        ? "crosshair" : "";
+    }
+  }
+
+  function renderSidebar() {
+    const body = document.getElementById("sidebar-body");
+    body.innerHTML = "";
+    const line = activeLine();
+
+    if (editorMode === "path") {
+      const tools = document.createElement("div");
+      tools.className = "card";
+      tools.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
+          <strong style="font-size:13px;">道路折线顶点 (${(line.routePath || []).length})</strong>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="btn sm" id="btn-smooth-path">✨ 平滑当前轨迹</button>
+            <button class="btn sm" id="btn-seed-stops">从已定位站点填入</button>
+            <button class="btn sm danger" id="btn-clear-path">清空路径</button>
+          </div>
+        </div>
+        <div class="muted" style="margin-bottom:8px;">已内置 OSM 道路吸附与平滑后的全校轨线；可继续拖动绿点微调或点击“平滑当前轨迹”。</div>
+      `;
+      body.appendChild(tools);
+      tools.querySelector("#btn-smooth-path").onclick = () => {
+        const pts = line.routePath || [];
+        if (pts.length < 3) { showToast("至少需要 3 个轨迹点才能执行平滑"); return; }
+        pushUndo();
+        line.routePath = smoothPolylineClient(pts);
+        saveCatalog();
+        renderAll();
+        showToast("已对当前轨迹完成弯角平滑与抽稀");
+      };
+      tools.querySelector("#btn-seed-stops").onclick = () => {
+        const pts = line.stops.filter(s => typeof s.lat === "number" && typeof s.lon === "number")
+          .map(s => ({ lat: round6(s.lat), lon: round6(s.lon) }));
+        if (pts.length < 2) { showToast("该线路已定位站点不足 2 个"); return; }
+        pushUndo();
+        line.routePath = pts;
+        saveCatalog();
+        renderAll();
+      };
+      tools.querySelector("#btn-clear-path").onclick = () => {
+        pushUndo();
+        line.routePath = [];
+        saveCatalog();
+        renderAll();
+      };
+
+      (line.routePath || []).forEach((pt, idx) => {
+        const row = document.createElement("div");
+        row.className = "vertex-row";
+        row.innerHTML = `<span>#${idx + 1} · ${pt.lat.toFixed(6)}, ${pt.lon.toFixed(6)}</span>`;
+        const right = document.createElement("div");
+        right.style.display = "flex"; right.style.gap = "4px";
+        const btnFocus = document.createElement("button");
+        btnFocus.className = "btn sm"; btnFocus.textContent = "定位";
+        btnFocus.onclick = () => map?.flyTo({ center: [pt.lon, pt.lat], zoom: 17 });
+        const btnDel = document.createElement("button");
+        btnDel.className = "btn sm danger"; btnDel.textContent = "删";
+        btnDel.onclick = () => { pushUndo(); line.routePath.splice(idx, 1); saveCatalog(); renderAll(); };
+        right.append(btnFocus, btnDel);
+        row.appendChild(right);
+        body.appendChild(row);
+      });
+      return;
+    }
+
+    const head = document.createElement("div");
+    head.style.display = "flex"; head.style.justifyContent = "space-between"; head.style.alignItems = "center";
+    const missingCount = line.stops.filter(s => typeof s.lat !== "number" || typeof s.lon !== "number").length;
+    head.innerHTML = `<strong style="font-size:13px;">沿途站点 (${line.stops.length} 站${missingCount ? ` · <span style="color:var(--warn)">${missingCount} 站待定位</span>` : ""})</strong>`;
+    const btnAddStop = document.createElement("button");
+    btnAddStop.className = "btn sm" + (addStopOnMap ? " active" : "");
+    btnAddStop.textContent = addStopOnMap ? "请在地图点击位置..." : "+ 在地图新增站点";
+    btnAddStop.onclick = () => {
+      editorMode = "stop";
+      addStopOnMap = !addStopOnMap;
+      focusedStopIndex = null;
+      renderModes(); renderSidebar(); rebuildMarkers();
+    };
+    head.appendChild(btnAddStop);
+    body.appendChild(head);
+
+    line.stops.forEach((stop, idx) => {
+      const hasCoord = typeof stop.lat === "number" && typeof stop.lon === "number";
+      const card = document.createElement("div");
+      card.className = "card" + (focusedStopIndex === idx ? " focused" : "");
+
+      const top = document.createElement("div");
+      top.className = "stop-row";
+      const badge = document.createElement("div");
+      badge.className = "stop-idx" + (hasCoord ? "" : " missing");
+      badge.textContent = String(idx + 1);
+      const focusSnapshot = { timer: null };
+      const nameInput = document.createElement("input");
+      nameInput.className = "stop-name";
+      nameInput.value = stop.name;
+      nameInput.onfocus = () => { focusSnapshot.pre = JSON.stringify(catalog); };
+      nameInput.oninput = () => {
+        stop.name = nameInput.value;
+        saveCatalog();
+        rebuildMarkers();
+      };
+      nameInput.onchange = () => {
+        if (focusSnapshot.pre) {
+          undoStack.push(JSON.stringify({ catalog: JSON.parse(focusSnapshot.pre), activeLineIndex, focusedStopIndex }));
+          if (undoStack.length > 50) undoStack.shift();
+          updateUndoButton();
+          focusSnapshot.pre = null;
+        }
+        stop.name = nameInput.value.trim() || `站点${idx + 1}`;
+        nameInput.value = stop.name;
+        saveCatalog();
+        renderHeaderInputs();
+        rebuildMarkers();
+      };
+      const btnUp = document.createElement("button");
+      btnUp.className = "btn sm"; btnUp.textContent = "↑"; btnUp.disabled = idx === 0;
+      btnUp.onclick = () => {
+        pushUndo();
+        const [moved] = line.stops.splice(idx, 1);
+        line.stops.splice(idx - 1, 0, moved);
+        focusedStopIndex = idx - 1;
+        saveCatalog(); renderAll();
+      };
+      const btnDown = document.createElement("button");
+      btnDown.className = "btn sm"; btnDown.textContent = "↓"; btnDown.disabled = idx === line.stops.length - 1;
+      btnDown.onclick = () => {
+        pushUndo();
+        const [moved] = line.stops.splice(idx, 1);
+        line.stops.splice(idx + 1, 0, moved);
+        focusedStopIndex = idx + 1;
+        saveCatalog(); renderAll();
+      };
+      const btnDel = document.createElement("button");
+      btnDel.className = "btn sm danger"; btnDel.textContent = "✕"; btnDel.disabled = line.stops.length <= 1;
+      btnDel.onclick = () => {
+        pushUndo();
+        line.stops.splice(idx, 1);
+        if (focusedStopIndex === idx) focusedStopIndex = null;
+        saveCatalog(); renderAll();
+      };
+      top.append(badge, nameInput, btnUp, btnDown, btnDel);
+
+      const bottom = document.createElement("div");
+      bottom.className = "coord-line";
+      const coordSpan = document.createElement("span");
+      coordSpan.innerHTML = hasCoord
+        ? `${stop.lat.toFixed(6)}, ${stop.lon.toFixed(6)}`
+        : `<span class="tag-missing">待定位</span>`;
+
+      const btns = document.createElement("div");
+      btns.style.display = "flex"; btns.style.gap = "4px";
+      const btnLocate = document.createElement("button");
+      btnLocate.className = "btn sm" + (focusedStopIndex === idx ? " active" : "");
+      btnLocate.textContent = hasCoord ? "点地图重设" : "点地图定位";
+      btnLocate.onclick = () => {
+        editorMode = "stop";
+        addStopOnMap = false;
+        focusedStopIndex = (focusedStopIndex === idx) ? null : idx;
+        renderModes(); renderSidebar(); rebuildMarkers();
+      };
+      btns.appendChild(btnLocate);
+      if (hasCoord) {
+        const btnFly = document.createElement("button");
+        btnFly.className = "btn sm"; btnFly.textContent = "查看";
+        btnFly.onclick = () => map?.flyTo({ center: [stop.lon, stop.lat], zoom: 17.2 });
+        btns.appendChild(btnFly);
+      }
+      bottom.append(coordSpan, btns);
+      card.append(top, bottom);
+      body.appendChild(card);
+    });
+  }
+
+  function renderAll() {
+    renderHeaderInputs();
+    renderModes();
+    renderSidebar();
+    syncMapOverlays();
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  }
+
+  function smoothPolylineClient(pts) {
+    const mLat = 110890, mLon = 111320 * Math.cos(32.202822 * Math.PI / 180);
+    const xy = p => ({ x: p.lon * mLon, y: p.lat * mLat });
+    const distM = (a, b) => Math.hypot((b.lon - a.lon) * mLon, (b.lat - a.lat) * mLat);
+    const chaikinPass = (list, cut) => {
+      if (list.length < 3) return list;
+      const out = [list[0]];
+      for (let i = 1; i < list.length - 1; i++) {
+        const p = list[i - 1], c = list[i], n = list[i + 1];
+        const d1 = distM(p, c), d2 = distM(c, n);
+        const A = xy(p), B = xy(c), C = xy(n);
+        const v1x = B.x - A.x, v1y = B.y - A.y, v2x = C.x - B.x, v2y = C.y - B.y;
+        const m1 = Math.hypot(v1x, v1y), m2 = Math.hypot(v2x, v2y);
+        const ang = (m1 > 0.2 && m2 > 0.2) ? Math.acos(Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (m1 * m2)))) * 180 / Math.PI : 0;
+        if (ang >= 10 && ang <= 148 && d1 >= 4 && d2 >= 4) {
+          const r1 = Math.min(cut, 7.5 / d1), r2 = Math.min(cut, 7.5 / d2);
+          out.push({ lat: c.lat + (p.lat - c.lat) * r1, lon: c.lon + (p.lon - c.lon) * r1 });
+          out.push({ lat: c.lat + (n.lat - c.lat) * r2, lon: c.lon + (n.lon - c.lon) * r2 });
+        } else {
+          out.push(c);
+        }
+      }
+      out.push(list[list.length - 1]);
+      return out;
+    };
+    const rdpSeg = (list, eps) => {
+      if (list.length <= 2) return list;
+      const A = xy(list[0]), B = xy(list[list.length - 1]);
+      const dx = B.x - A.x, dy = B.y - A.y, len2 = dx * dx + dy * dy;
+      let maxD = 0, idx = 0;
+      for (let i = 1; i < list.length - 1; i++) {
+        const P = xy(list[i]);
+        const t = len2 < 1e-6 ? 0 : Math.max(0, Math.min(1, ((P.x - A.x) * dx + (P.y - A.y) * dy) / len2));
+        const d = Math.hypot(P.x - (A.x + t * dx), P.y - (A.y + t * dy));
+        if (d > maxD) { maxD = d; idx = i; }
+      }
+      if (maxD > eps) return rdpSeg(list.slice(0, idx + 1), eps).slice(0, -1).concat(rdpSeg(list.slice(idx), eps));
+      return [list[0], list[list.length - 1]];
+    };
+    const c1 = chaikinPass(pts, 0.22);
+    const c2 = chaikinPass(c1, 0.18);
+    return rdpSeg(c2, 1.1).map(p => ({ lat: round6(p.lat), lon: round6(p.lon) }));
+  }
+
+  function initEvents() {
+    ["lineNumber", "lineId", "directionLabel", "serviceHours"].forEach(field => {
+      const el = document.getElementById(`input-${field}`);
+      let preEditCatalog = null;
+      el.addEventListener("focus", () => { preEditCatalog = JSON.stringify(catalog); });
+      el.addEventListener("input", e => {
+        activeLine()[field] = e.target.value;
+        saveCatalog();
+      });
+      el.addEventListener("change", e => {
+        if (preEditCatalog) {
+          undoStack.push(JSON.stringify({ catalog: JSON.parse(preEditCatalog), activeLineIndex, focusedStopIndex }));
+          if (undoStack.length > 50) undoStack.shift();
+          updateUndoButton();
+          preEditCatalog = null;
+        }
+        activeLine()[field] = e.target.value.trim();
+        e.target.value = activeLine()[field];
+        saveCatalog();
+        renderHeaderInputs();
+      });
+    });
+
+    document.getElementById("mode-stop").onclick = () => { editorMode = "stop"; renderModes(); renderSidebar(); rebuildMarkers(); };
+    document.getElementById("mode-path").onclick = () => { editorMode = "path"; addStopOnMap = false; renderModes(); renderSidebar(); rebuildMarkers(); };
+    document.getElementById("mode-preview").onclick = () => { editorMode = "preview"; addStopOnMap = false; renderModes(); renderSidebar(); rebuildMarkers(); };
+
+    document.getElementById("btn-undo").onclick = undo;
+    window.addEventListener("keydown", e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !["INPUT","TEXTAREA"].includes(document.activeElement?.tagName)) {
+        e.preventDefault(); undo();
+      }
+    });
+
+    document.getElementById("btn-add-line").onclick = () => {
+      pushUndo();
+      const idx = catalog.lines.length + 1;
+      catalog.lines.push({
+        lineId: `campus-custom-${idx}`,
+        lineNumber: `自定义线 ${idx}`,
+        directionLabel: "校内专线 · 0.5元",
+        serviceHours: "07:00 - 21:00",
+        stops: [{ stopId: `campus-custom-${idx}-0`, name: "起点站", lat: 32.202822, lon: 119.509550 }],
+        routePath: []
+      });
+      activeLineIndex = catalog.lines.length - 1;
+      focusedStopIndex = null;
+      saveCatalog(); renderAll();
+    };
+
+    document.getElementById("btn-delete-line").onclick = () => {
+      if (catalog.lines.length <= 1) return;
+      pushUndo();
+      catalog.lines.splice(activeLineIndex, 1);
+      activeLineIndex = Math.max(0, activeLineIndex - 1);
+      focusedStopIndex = null;
+      saveCatalog(); renderAll();
+    };
+
+    document.getElementById("btn-reverse-copy").onclick = () => {
+      const src = activeLine();
+      if (!src.routePath || src.routePath.length < 2) {
+        showToast("当前线路暂无至少 2 点的轨迹，无法反转复制");
+        return;
+      }
+      const nextIdx = (activeLineIndex + 1) % catalog.lines.length;
+      if (catalog.lines.length >= 2) {
+        const target = catalog.lines[nextIdx];
+        if (!confirm(`是否将「${src.lineNumber}」的路径点反转后写入「${target.lineNumber}」？`)) return;
+        pushUndo();
+        target.routePath = [...src.routePath].reverse().map(p => ({ ...p }));
+        activeLineIndex = nextIdx;
+        saveCatalog(); renderAll();
+        showToast(`已将反转轨迹写入「${target.lineNumber}」`);
+      }
+    };
+
+    document.getElementById("btn-recenter").onclick = () => {
+      map?.flyTo({ center: UJS_CENTER, zoom: 15.1 });
+    };
+
+    ["liberty", "osm", "esri"].forEach(kind => {
+      document.getElementById(`basemap-${kind}`).onclick = () => {
+        basemap = kind;
+        ["liberty", "osm", "esri"].forEach(k => document.getElementById(`basemap-${k}`).classList.toggle("active", k === kind));
+        map?.setStyle(styleSpecFor(kind));
+      };
+    });
+
+    document.getElementById("btn-copy-json").onclick = async () => {
+      const payload = JSON.stringify(exportableCatalog(), null, 2);
+      try {
+        await navigator.clipboard.writeText(payload);
+        showToast("已复制 JSON，请切到 App 开发者模式粘贴导入");
+      } catch {
+        openJsonDialog("复制导出 JSON", "浏览器剪贴板权限受限，请全选复制下方 JSON：", payload, false);
+      }
+    };
+
+    document.getElementById("btn-download").onclick = () => {
+      const blob = new Blob([JSON.stringify(exportableCatalog(), null, 2)], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "ujs-campus-bus-catalog.json";
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("已下载 ujs-campus-bus-catalog.json");
+    };
+
+    document.getElementById("btn-import-open").onclick = () => {
+      openJsonDialog("导入 JSON", "粘贴从 App 复制或此前保存的 JSON：", "", true);
+    };
+
+    document.getElementById("btn-reset-default").onclick = () => {
+      if (!confirm("确认恢复到默认校内公交线路目录？当前未导出的标注将进入撤销栈。")) return;
+      pushUndo();
+      catalog = createDefaultCatalog();
+      activeLineIndex = 0;
+      focusedStopIndex = null;
+      saveCatalog(); renderAll();
+      showToast("已恢复默认目录");
+    };
+
+    document.getElementById("btn-close-dialog").onclick = () => document.getElementById("json-dialog").close();
+    document.getElementById("btn-pick-file").onclick = () => document.getElementById("file-import").click();
+    document.getElementById("file-import").onchange = e => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => { document.getElementById("dialog-textarea").value = reader.result || ""; };
+      reader.readAsText(f);
+      e.target.value = "";
+    };
+    document.getElementById("btn-apply-import").onclick = () => {
+      try {
+        const parsed = JSON.parse(document.getElementById("dialog-textarea").value);
+        if (!parsed || !Array.isArray(parsed.lines) || !parsed.lines.length) throw new Error("缺少有效的 lines 数组");
+        pushUndo();
+        catalog = parsed;
+        activeLineIndex = 0;
+        focusedStopIndex = null;
+        saveCatalog(); renderAll();
+        document.getElementById("json-dialog").close();
+        showToast("已导入并加载 JSON 线路数据");
+      } catch (err) {
+        alert("JSON 解析或格式无效：" + (err.message || err));
+      }
+    };
+  }
+
+  function openJsonDialog(title, desc, value, showImportControls) {
+    document.getElementById("dialog-title").textContent = title;
+    document.getElementById("dialog-desc").textContent = desc;
+    document.getElementById("dialog-textarea").value = value;
+    document.getElementById("btn-pick-file").style.display = showImportControls ? "inline-flex" : "none";
+    document.getElementById("btn-apply-import").style.display = showImportControls ? "inline-flex" : "none";
+    document.getElementById("json-dialog").showModal();
+  }
+
+  function initMap() {
+    if (!window.maplibregl) {
+      document.getElementById("mode-hint").textContent = "未能加载 MapLibre 脚本，请检查网络或刷新重试。";
+      return;
+    }
+    map = new maplibregl.Map({
+      container: "map",
+      style: styleSpecFor(basemap),
+      center: UJS_CENTER,
+      zoom: 15.1,
+      minZoom: 13.8,
+      maxZoom: 19.2,
+      maxBounds: UJS_BOUNDS
+    });
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
+
+    map.on("error", () => {
+      if (!fallbackTriggered && basemap === "liberty") {
+        fallbackTriggered = true;
+        basemap = "osm";
+        ["liberty", "osm", "esri"].forEach(k => document.getElementById(`basemap-${k}`).classList.toggle("active", k === "osm"));
+        map.setStyle(styleSpecFor("osm"));
+      }
+    });
+
+    map.on("style.load", syncMapOverlays);
+
+    map.on("mousemove", e => {
+      document.getElementById("cursor-coords").textContent =
+        `WGS-84: ${e.lngLat.lat.toFixed(6)}, ${e.lngLat.lng.toFixed(6)}`;
+    });
+
+    map.on("click", e => {
+      const lat = round6(e.lngLat.lat);
+      const lon = round6(e.lngLat.lng);
+      const line = activeLine();
+      if (editorMode === "path") {
+        pushUndo();
+        line.routePath = line.routePath || [];
+        line.routePath.push({ lat, lon });
+        saveCatalog();
+        renderSidebar();
+        syncMapOverlays();
+      } else if (editorMode === "stop") {
+        if (addStopOnMap) {
+          const name = prompt("请输入新站点名称：", `新站点${line.stops.length + 1}`);
+          if (name && name.trim()) {
+            pushUndo();
+            line.stops.push({
+              stopId: `${line.lineId}-${Date.now()}`,
+              name: name.trim(),
+              lat, lon
+            });
+            addStopOnMap = false;
+            focusedStopIndex = line.stops.length - 1;
+            saveCatalog();
+            renderAll();
+          }
+        } else if (focusedStopIndex != null && line.stops[focusedStopIndex]) {
+          pushUndo();
+          line.stops[focusedStopIndex].lat = lat;
+          line.stops[focusedStopIndex].lon = lon;
+          maybeSyncSameNameStops(line, focusedStopIndex, lat, lon);
+          const nextMissing = line.stops.findIndex((s, i) => i > focusedStopIndex && (typeof s.lat !== "number" || typeof s.lon !== "number"));
+          focusedStopIndex = nextMissing >= 0 ? nextMissing : null;
+          saveCatalog();
+          renderAll();
+        }
+      }
+    });
+
+    renderAll();
+  }
+
+  function loadScript(src, onOk, onErr) {
+    const s = document.createElement("script");
+    s.src = src; s.async = true;
+    s.onload = onOk; s.onerror = onErr;
+    document.head.appendChild(s);
+  }
+
+  initEvents();
+  updateUndoButton();
+  renderAll();
+
+  loadScript("https://s4.zstatic.net/ajax/libs/maplibre-gl/5.2.0/maplibre-gl.min.js", initMap, () => {
+    document.getElementById("maplibre-css").href = "https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.css";
+    loadScript("https://unpkg.com/maplibre-gl@5.2.0/dist/maplibre-gl.js", initMap, () => {
+      document.getElementById("mode-hint").textContent = "地图库加载失败，请检查网络连接。";
+    });
+  });
+})();
+</script>
+</body>
+</html>

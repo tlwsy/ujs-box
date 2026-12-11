@@ -94,6 +94,13 @@ fun AcademicScreen(
                     actionLabel = "刷新教务数据",
                     onAction = { viewModel.onEvent(AcademicUiEvent.Refresh) },
                 )
+                OutlinedButton(
+                    onClick = { showTermPicker = true },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("切换学年学期")
+                }
                 if (BuildConfig.DEBUG) {
                     OutlinedButton(
                         onClick = { viewModel.onEvent(AcademicUiEvent.DebugSetState(AcademicPreset.CONTENT)) },

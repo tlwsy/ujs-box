@@ -84,6 +84,12 @@ struct PortalTabView: View {
                         } footer: {
                             Text("点击服务将在校内非持久隔离 WebView 会话中同步 Cookie 后打开，退出或登出时自动清理。")
                         }
+
+                        Section("校园卡充值说明") {
+                            Text("校内一卡通充值与付款码主要通过微信小程序办理，请在微信内打开学校校园卡小程序使用。")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .refreshable {
                         session.portalViewModel.onEvent(event: PortalUiEventRefresh.shared)
@@ -235,8 +241,9 @@ private struct CampusPortalWebViewRepresentable: UIViewRepresentable {
                 await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
 
                 for cookie in plan.syncedCookies {
+                    let origin = cookieOriginURL(for: cookie, fallback: url)
                     let header = formatHostOnlySetCookieHeader(cookie)
-                    let parsed = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: url)
+                    let parsed = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: origin)
                     for item in parsed {
                         await store.httpCookieStore.setCookie(item)
                     }
@@ -258,9 +265,20 @@ private struct CampusPortalWebViewRepresentable: UIViewRepresentable {
                 onBlockedChange(nil)
                 return .allow
             } else {
-                onBlockedChange("已拦截非校内目标链接，仅允许校内 HTTPS 服务、直连 ehall.ujs.edu.cn 或有效 WebVPN 网关地址")
+                onBlockedChange("已拦截非校内目标链接，仅允许校内 HTTPS 服务、直连 ehall/jwxt.ujs.edu.cn 或有效 WebVPN 网关地址")
                 return .cancel
             }
+        }
+
+        private func cookieOriginURL(for cookie: SyncedWebCookie, fallback: URL) -> URL {
+            let host = cookie.domain
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !host.isEmpty else { return fallback }
+            let scheme = cookie.secure ? "https" : "http"
+            let rawPath = cookie.path.isEmpty ? "/" : cookie.path
+            let path = rawPath.hasPrefix("/") ? rawPath : "/\(rawPath)"
+            return URL(string: "\(scheme)://\(host)\(path)") ?? fallback
         }
 
         private func formatHostOnlySetCookieHeader(_ cookie: SyncedWebCookie) -> String {

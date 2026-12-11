@@ -12,6 +12,8 @@ class BusViewModelTest {
         val viewModel = BusViewModel(entry)
 
         assertIs<BusUiState.Empty>(viewModel.state.value)
+        assertEquals("""{"version":1,"coordinateSystem":"WGS84","lines":[]}""", viewModel.exportActiveCatalogJson())
+        assertNull(viewModel.catalogFeedback.value)
 
         viewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.LOADING))
         assertIs<BusUiState.Loading>(viewModel.state.value)

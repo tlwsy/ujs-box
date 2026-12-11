@@ -14,6 +14,44 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.*
 
 class BusRepositoryTest {
+    @Test fun customCatalogPersistenceTelemetryAndViewModel() = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also { UjsBoxCache.Schema.create(it) }
+        val cache = NamespacedCacheStore(driver)
+        val http = HttpClient(MockEngine { respond("""{"lines":[{"lineId":"local","lineNumber":"test","directionLabel":"","etaMinutes":3}]}""") })
+        val transport = IsolatedHttpClient(NetworkNamespace.BUS, http, ConstantCookiesStorage())
+        val config = BusRealtimeEndpointConfig("https://bus.invalid/feed")
+        val raw = """{"version":1,"coordinateSystem":"gcj02","lines":[{"lineId":"local","lineNumber":"校内","stops":[{"name":"站","lat":32.201,"lon":119.511}],"routePath":[{"lat":32.201,"lon":119.511},{"lat":32.202,"lon":119.512},{"lat":32.203,"lon":119.513}]}]}"""
+        try {
+            val repo = DefaultBusRepository(transport, cache, config)
+            val builtIn = repo.exportActiveCatalogJson()
+            val vm = BusViewModel(BusModuleEntry(RemoteConfigStore()), repo)
+            vm.onEvent(BusUiEvent.ImportCustomCatalog(raw))
+            val result = withTimeout(3000) { vm.state.first { it is BusUiState.Content && it.isCustomCatalog } as BusUiState.Content }
+            val line = result.lines.single()
+            val firstPoint = CoordinateConverter.gcj02ToWgs84(GeoPoint(32.201, 119.511, CoordinateSystem.GCJ02))
+            assertEquals(firstPoint, line.stops.single().location)
+            assertEquals(firstPoint, line.routePath.first())
+            assertEquals(3, line.routePath.size)
+            assertEquals(3, line.etaMinutes)
+            assertTrue(line.isLiveTelemetry)
+            val exported = vm.exportActiveCatalogJson()
+            val reopened = DefaultBusRepository(transport, cache, config)
+            assertEquals(exported, reopened.exportActiveCatalogJson())
+            assertEquals(line.routePath, reopened.importCustomCatalog(exported).getOrThrow().single().routePath)
+            for (invalid in listOf(raw.replace("32.203", "33.0"), raw.replace("gcj02", "unknown"), raw.replace("\"lon\":119.511", "\"lon\":null"), raw.replace("\"version\":1", "\"version\":2"))) {
+                assertTrue(repo.importCustomCatalog(invalid).isFailure)
+                assertEquals(exported, repo.exportActiveCatalogJson())
+            }
+            vm.onEvent(BusUiEvent.ImportCustomCatalog("{}"))
+            withTimeout(3000) { vm.catalogFeedback.first { it?.contains("格式错误") == true } }
+            vm.onEvent(BusUiEvent.ResetCustomCatalog)
+            withTimeout(3000) { vm.catalogFeedback.first { it?.contains("已恢复") == true } }
+            withTimeout(3000) { vm.state.first { it is BusUiState.Content && !it.isCustomCatalog } }
+            assertEquals(builtIn, repo.exportActiveCatalogJson())
+            vm.onEvent(BusUiEvent.ClearCatalogFeedback)
+            assertNull(vm.catalogFeedback.value)
+        } finally { http.close(); cache.close() }
+    }
     @Test fun feedFilteringAndOfflineSnapshot() = runBlocking {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY); UjsBoxCache.Schema.create(driver)
         var online = true
@@ -31,11 +69,17 @@ class BusRepositoryTest {
             val catalog = DefaultBusRepository(transport,cache).refresh()
             assertEquals(setOf("博学线","求是线","明德线"),catalog.lines.map { it.lineNumber }.toSet())
             assertFalse(catalog.isLiveTelemetry); assertNotNull(catalog.inlineNotice)
+            assertFalse(catalog.isCustomCatalog)
             for (line in catalog.lines) {
                 assertEquals(line.stops.size, line.stops.distinctBy { it.stopId }.size)
-                assertTrue(line.stops.mapNotNull { it.location }.all(catalog.campusBounds::containsWgs84))
+                for (stop in line.stops) assertTrue(catalog.campusBounds.containsWgs84(assertNotNull(stop.location, stop.name)))
+                assertTrue(line.routePath.all(catalog.campusBounds::containsWgs84), line.lineId)
             }
-            assertNull(catalog.lines.first().stops.single { it.name == "材料学院" }.location)
+            val linesById = catalog.lines.associateBy { it.lineId }
+            val boxuePath = linesById.getValue("campus-boxue").routePath
+            assertEquals(104, boxuePath.size)
+            assertEquals(68, linesById.getValue("campus-mingde").routePath.size)
+            assertEquals(boxuePath.reversed(), linesById.getValue("campus-qiushi").routePath)
             val config = BusRealtimeEndpointConfig("https://bus.invalid/feed")
             val repo = DefaultBusRepository(transport,cache,config)
             val live = repo.refresh(); assertTrue(live.isLiveTelemetry)

@@ -65,7 +65,7 @@ class PortalViewModel(private val repository: PortalRepository?) : ViewModel() {
                     PortalPreset.EMPTY -> PortalUiState.Empty
                     PortalPreset.LOADING -> PortalUiState.Loading
                     PortalPreset.ERROR -> PortalUiState.Error(DomainError.NetworkUnavailable)
-                    PortalPreset.CONTENT -> PortalUiState.Content(repository?.catalog ?: listOf(PortalServiceEntry("preview", "图书馆", "校园服务")))
+                    PortalPreset.CONTENT -> PortalUiState.Content(repository?.catalog ?: curated.toList())
                     PortalPreset.VPN_CONFLICT -> PortalUiState.VpnConflict(DomainError.VpnConflict("校园服务暂不可达", true))
                 }
             }

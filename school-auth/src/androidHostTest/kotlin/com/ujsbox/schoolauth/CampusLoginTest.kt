@@ -26,6 +26,16 @@ class CampusLoginTest {
         val repo = DefaultCampusAuthRepository(http, cookies, storage)
         override fun close() = client.close()
     }
+    @Test fun zhengfangCleartextBoundaryAndLoginLanding() = runBlocking {
+        assertTrue(allowedCampusAddress("http://jwxt.ujs.edu.cn/"))
+        assertTrue(allowedCampusAddress("http://jwxt.ujs.edu.cn:80/"))
+        assertFalse(allowedCampusAddress("http://jwxt.ujs.edu.cn:81/"))
+        assertFalse(allowedCampusAddress("http://sub.jwxt.ujs.edu.cn/"))
+        val login = "http://jwxt.ujs.edu.cn/xtgl/login_slogin.html"
+        Fixture { respond("login") }.use { f ->
+            for (mode in CampusNetworkMode.entries) assertTrue(f.http.get(login, mode, false).requiresLogin)
+        }
+    }
     @Test fun sliderHandsOffWithoutRequestingOrPostingChallenge(): Unit = runBlocking {
         val html = """<input type="hidden" id="isSliderCaptcha" value="true"/>"""
         assertFalse(CasLoginFormParser.parse(html)!!.captchaRequired)

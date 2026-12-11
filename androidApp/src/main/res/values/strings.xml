@@ -4,7 +4,7 @@
     <string name="tab_portal">门户</string>
     <string name="tab_life">生活</string>
     <string name="tab_bus">公交</string>
-    <string name="cd_debug_panel">打开调试状态面板</string>
+    <string name="cd_debug_panel">打开开发者模式面板</string>
     <string name="cd_refresh">刷新</string>
     <string name="cd_previous_week">上一周</string>
     <string name="cd_next_week">下一周</string>

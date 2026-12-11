@@ -191,6 +191,30 @@ fun PortalScreen(
                                 }
                             }
                         }
+
+                        item(key = "campus-card-wechat-note") {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = UjsRadius.cardShape,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(UjsSpacing.lg),
+                                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                                ) {
+                                    Text(
+                                        text = "校园卡充值说明",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "校内一卡通充值与付款码目前主要通过微信小程序办理，请在微信内打开校园卡小程序使用。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -233,7 +257,11 @@ private fun CampusPortalWebViewDialog(
         cookieManager.setAcceptCookie(true)
         removeAllCookiesSuspending(cookieManager)
         for (cookie in plan.syncedCookies) {
-            setCookieSuspending(cookieManager, plan.resolvedUrl, formatHostOnlyCookieHeader(cookie))
+            setCookieSuspending(
+                cookieManager,
+                cookieOriginUrl(cookie, plan.resolvedUrl),
+                formatHostOnlyCookieHeader(cookie),
+            )
         }
         cookieManager.flush()
         cookiesReady = true
@@ -326,6 +354,11 @@ private fun CampusPortalWebViewDialog(
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.setSupportZoom(true)
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -338,7 +371,7 @@ private fun CampusPortalWebViewDialog(
                                     val candidate = request?.url?.toString().orEmpty()
                                     val valid = runCatching { campusSessionClient.resolveTargetUrl(candidate) }.isSuccess
                                     if (!valid) {
-                                        blockedNotice = "已拦截非校内目标链接，仅允许校内 HTTPS 服务、直连 ehall.ujs.edu.cn 或有效 WebVPN 地址"
+                                        blockedNotice = "已拦截非校内目标链接，仅允许校内 HTTPS 服务、直连 ehall/jwxt.ujs.edu.cn 或有效 WebVPN 地址"
                                         return true
                                     }
                                     blockedNotice = null
@@ -367,6 +400,14 @@ private fun CampusPortalWebViewDialog(
             }
         }
     }
+}
+
+private fun cookieOriginUrl(cookie: SyncedWebCookie, fallbackUrl: String): String {
+    val host = cookie.domain.removePrefix(".").trim()
+    if (host.isEmpty()) return fallbackUrl
+    val scheme = if (cookie.secure) "https" else "http"
+    val path = cookie.path.ifBlank { "/" }.let { if (it.startsWith("/")) it else "/$it" }
+    return "$scheme://$host$path"
 }
 
 private fun formatHostOnlyCookieHeader(cookie: SyncedWebCookie): String = buildString {
