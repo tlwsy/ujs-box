@@ -24,6 +24,7 @@ class UjsBoxApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        MapLibre.getInstance(this)
         val tileHttpClient = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val request = chain.request().newBuilder()
@@ -33,7 +34,6 @@ class UjsBoxApplication : Application() {
             }
             .build()
         HttpRequestUtil.setOkHttpClient(tileHttpClient)
-        MapLibre.getInstance(this)
     }
 
     override fun onTerminate() {
