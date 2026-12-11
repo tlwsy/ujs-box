@@ -15,4 +15,5 @@
     <string name="cd_search">搜索</string>
     <string name="cd_clear_search">清空搜索</string>
     <string name="cd_delete_device">删除已保存设备</string>
+    <string name="cd_recenter_campus">回到江苏大学校园区域</string>
 </resources>

@@ -26,6 +26,70 @@ class CampusLoginTest {
         val repo = DefaultCampusAuthRepository(http, cookies, storage)
         override fun close() = client.close()
     }
+    @Test fun sliderHandsOffWithoutRequestingOrPostingChallenge(): Unit = runBlocking {
+        val html = """<input type="hidden" id="isSliderCaptcha" value="true"/>"""
+        assertFalse(CasLoginFormParser.parse(html)!!.captchaRequired)
+        Fixture { req -> assertEquals(HttpMethod.Get, req.method); respond(html) }.use { f ->
+            f.repo.login("fixture", "example", false, null)
+            val handoff = assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value)
+            assertEquals(url, handoff.loginUrl); assertFalse(handoff.viaWebVpn)
+            f.repo.cancelWebLogin(); assertIs<CampusAuthUiState.SignedOut>(f.repo.authUiState.value)
+        }
+    }
+
+    @Test fun webLoginValidatesBatchBeforeImportAndRequiresServerConfirmation() = runBlocking {
+        val grant = SyncedWebCookie("CASTGC", "fixture", ".pass.ujs.edu.cn", "/cas", true, true)
+        var requests = 0
+        Fixture { req ->
+            requests++
+            if (requests == 1) {
+                assertNull(req.headers[HttpHeaders.Cookie]); respond(form)
+            } else {
+                assertContains(req.headers[HttpHeaders.Cookie].orEmpty(), "CASTGC=fixture")
+                respond("登录成功")
+            }
+        }.use { f ->
+            f.cookies.addCookie(Url(url), Cookie("old", "fixture"))
+            f.repo.openWebLogin("  fixture  ", true)
+            assertEquals("fixture", assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value).studentId)
+            for (invalid in listOf(grant.copy(domain = "ujs.edu.cn.foreign.invalid"), grant.copy(name = "bad name"),
+                grant.copy(value = "bad;value"), grant.copy(path = "/a\nb"))) {
+                f.repo.completeWebLogin("fixture", true, false, url, listOf(grant, invalid))
+                assertIs<DomainError.ParseFailure>(assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error)
+                assertTrue(f.cookies.get(Url(url)).isEmpty()); assertEquals(1, requests)
+            }
+            f.repo.completeWebLogin("  fixture  ", true, false, url, listOf(grant))
+            assertEquals("fixture", assertIs<CampusAuthUiState.Authenticated>(f.repo.authUiState.value).studentId)
+            assertEquals("fixture", f.repo.savedStudentId()); assertNotNull(f.repo.cacheScope.value); assertEquals(2, requests)
+        }
+    }
+
+    @Test fun rejectedOrUnrecognizedPageWipesEvenCapturedGrant() = runBlocking {
+        for (body in listOf(form, "unknown response")) Fixture { respond(body) }.use { f ->
+            f.repo.completeWebLogin("", false, false, "", listOf(SyncedWebCookie("CASTGC", "fixture", "pass.ujs.edu.cn", "/", true, true)))
+            assertIs<DomainError.AuthExpired>(assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error)
+            assertEquals(CampusAuthSessionState.SignedOut, f.repo.state.value); assertNull(f.repo.cacheScope.value)
+            assertNull(f.storage.read(StorageNamespace.SCHOOL_AUTH, "sessionStudentId")); assertTrue(f.cookies.get(Url(url)).isEmpty())
+        }
+    }
+
+    @Test fun onlyEhallCanRedirectToCleartextAndSecureCookiesStayOnTls() = runBlocking {
+        val tls = "https://ehall.ujs.edu.cn/"
+        val plain = "http://ehall.ujs.edu.cn/"
+        Fixture { req -> if (req.url.protocol == URLProtocol.HTTPS) respond("", HttpStatusCode.MovedPermanently, headersOf(HttpHeaders.Location, plain))
+            else { assertFalse(req.headers[HttpHeaders.Cookie].orEmpty().contains("secret")); respond("ehall") }
+        }.use { f ->
+            val client = DefaultCampusSessionClient(f.http, f.cookies, f.repo, WrdWebVpnUrlRewriter())
+            f.cookies.addCookie(Url(tls), Cookie("secret", "fixture", secure = true, path = "/"))
+            f.cookies.addCookie(Url(tls), Cookie("ordinary", "fixture", path = "/"))
+            assertEquals(plain, client.get(tls).finalUrl)
+            assertEquals(listOf("ordinary"), client.exportCookiesForUrl(plain).map { it.name })
+            assertEquals("http://ehall.ujs.edu.cn:80/", client.resolveTargetUrl("http://ehall.ujs.edu.cn:80/"))
+            for (invalid in listOf("http://pass.ujs.edu.cn/", "http://foreign.invalid/", "http://ehall.ujs.edu.cn:81/", "http://webvpn.ujs.edu.cn/")) {
+                assertFailsWith<IllegalArgumentException> { client.get(invalid) }
+            }
+        }
+    }
     @Test fun autoFallsBackOnlyOnTransportFailure() = runBlocking {
         val hosts = mutableListOf<String>()
         Fixture { req ->
@@ -112,7 +176,7 @@ class CampusLoginTest {
             else respond("""{"isNeed":true}""")
         }.use { f ->
             f.repo.login("fixture", "example", false, null)
-            assertIs<CampusAuthUiState.CaptchaRequired>(f.repo.authUiState.value)
+            assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value)
             assertEquals(listOf("/cas/login", "/cas/checkNeedCaptcha.htl"), paths)
         }
     }
@@ -176,6 +240,7 @@ class CampusLoginTest {
                     CampusAuthPreset.SIGNED_OUT -> it is CampusAuthUiState.SignedOut
                     CampusAuthPreset.SIGNING_IN -> it is CampusAuthUiState.SigningIn
                     CampusAuthPreset.CAPTCHA_REQUIRED -> it is CampusAuthUiState.CaptchaRequired
+                    CampusAuthPreset.WEB_LOGIN_REQUIRED -> it is CampusAuthUiState.WebLoginRequired
                     CampusAuthPreset.AUTHENTICATED -> it is CampusAuthUiState.Authenticated
                     CampusAuthPreset.VPN_CONFLICT -> it is CampusAuthUiState.VpnConflict
                     CampusAuthPreset.ERROR -> it is CampusAuthUiState.Error
@@ -185,6 +250,8 @@ class CampusLoginTest {
             vm.onEvent(CampusAuthUiEvent.SubmitLogin("fixture", "example", false, null)); await { it is CampusAuthUiState.VpnConflict }
             vm.onEvent(CampusAuthUiEvent.IgnoreVpnConflictAndRetry); await { it is CampusAuthUiState.Error }
             vm.onEvent(CampusAuthUiEvent.SignOut); await { it is CampusAuthUiState.SignedOut }
+            vm.onEvent(CampusAuthUiEvent.OpenWebLogin("", false)); await { it is CampusAuthUiState.VpnConflict }
+            vm.onEvent(CampusAuthUiEvent.IgnoreVpnConflictAndRetry); await { it is CampusAuthUiState.Error }
             Unit
         }
     }

@@ -437,9 +437,18 @@ private struct QuzhiWaterSection: View {
             }
         }
         .sheet(isPresented: $showLoginSheet) {
-            QuzhiLoginSheetView(accountState: accountState) { phone, password in
-                session.quzhiViewModel.onEvent(event: WaterSessionUiEventLogin(phone: phone, password: password))
-            }
+            QuzhiLoginSheetView(
+                accountState: accountState,
+                onRequestSmsCode: { phone in
+                    session.quzhiViewModel.onEvent(event: WaterSessionUiEventRequestSmsCode(phone: phone))
+                },
+                onLoginWithSms: { phone, smsCode in
+                    session.quzhiViewModel.onEvent(event: WaterSessionUiEventLoginWithSms(phone: phone, smsCode: smsCode))
+                },
+                onLoginWithPassword: { phone, password in
+                    session.quzhiViewModel.onEvent(event: WaterSessionUiEventLogin(phone: phone, password: password))
+                }
+            )
         }
         .sensoryFeedback(.impact(weight: .medium), trigger: hapticCount)
     }
@@ -454,17 +463,41 @@ private struct QuzhiWaterSection: View {
 }
 
 private struct QuzhiAccountSummaryCard: View {
+    @Environment(\.openURL) private var openURL
     let accountState: QuzhiAccountState?
     let onOpenLogin: () -> Void
     let onRefreshAccount: () -> Void
     let onSignOut: () -> Void
 
+    @State private var alipayNotice: String?
+
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
             if let current = accountState {
                 switch onEnum(of: current) {
                 case .signedOut:
                     signedOutRow
+                    openAlipayButton
+                case .smsCodeSent(let sent):
+                    HStack {
+                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                            Text("短信验证码已发送")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.tint)
+                            Text("已发送至 \(sent.maskedPhone)，请输入验证码完成登录。")
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(action: onOpenLogin) {
+                            Text("继续登录")
+                                .frame(minHeight: UjsTouchTarget.minimum)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                    }
+                    openAlipayButton
                 case .signedIn(let signedIn):
                     HStack {
                         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
@@ -489,6 +522,7 @@ private struct QuzhiAccountSummaryCard: View {
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
                     }
+                    openAlipayButton
                 case .error(let err):
                     VStack(alignment: .leading, spacing: UjsSpacing.sm) {
                         Text(domainErrorMessage(err.error))
@@ -513,6 +547,13 @@ private struct QuzhiAccountSummaryCard: View {
                 }
             } else {
                 signedOutRow
+                openAlipayButton
+            }
+
+            if let alipayNotice {
+                Text(alipayNotice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(UjsSpacing.lg)
@@ -527,7 +568,7 @@ private struct QuzhiAccountSummaryCard: View {
             VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                 Text("趣智账号未登录")
                     .font(.subheadline.weight(.semibold))
-                Text("凭据与校园身份彻底隔离，直连趣智官方服务。")
+                Text("支持短信验证码免密登录（兼容支付宝小程序注册账号），凭据与校内身份隔离。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -540,51 +581,178 @@ private struct QuzhiAccountSummaryCard: View {
             .buttonBorderShape(.capsule)
         }
     }
+
+    private var openAlipayButton: some View {
+        Button {
+            guard let url = URL(string: WaterContractsKt.QUZHI_ALIPAY_MINIPROGRAM_URI) else {
+                alipayNotice = "支付宝小程序地址无效"
+                return
+            }
+            openURL(url) { accepted in
+                Task { @MainActor in
+                    alipayNotice = accepted ? nil : "未检测到支付宝客户端，请在支付宝内搜索「趣智校园」。"
+                }
+            }
+        } label: {
+            Label("打开支付宝「趣智校园」小程序", systemImage: "arrow.up.right.square")
+                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+    }
 }
 
 private struct QuzhiLoginSheetView: View {
-    @Environment(\.dismiss) private var dismiss
-    let accountState: QuzhiAccountState?
-    let onSubmit: (String, String) -> Void
+    enum LoginMethod: Int, CaseIterable {
+        case sms
+        case password
 
+        var title: String {
+            switch self {
+            case .sms: return "短信登录（推荐）"
+            case .password: return "密码登录"
+            }
+        }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    let accountState: QuzhiAccountState?
+    let onRequestSmsCode: (String) -> Void
+    let onLoginWithSms: (String, String) -> Void
+    let onLoginWithPassword: (String, String) -> Void
+
+    @State private var method: LoginMethod = .sms
     @State private var phone = ""
+    @State private var smsCode = ""
     @State private var password = ""
+    @State private var cooldownSeconds = 0
+    @State private var alipayNotice: String?
 
     var body: some View {
         NavigationStack {
             Form {
-                if let accountState, case .error(let err) = onEnum(of: accountState) {
-                    Section {
-                        Text(domainErrorMessage(err.error))
-                            .foregroundStyle(UjsSemanticColors.dangerTint)
+                Section {
+                    Picker("登录方式", selection: $method) {
+                        ForEach(LoginMethod.allCases, id: \.self) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Section {
+                    Text("支付宝授权受开放平台应用签名限制，无法由第三方 App 直接拉起；支付宝「趣智校园」小程序用户可直接用绑定手机号通过短信验证码免密登录同一账号。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                if let accountState {
+                    switch onEnum(of: accountState) {
+                    case .smsCodeSent(let sent):
+                        Section {
+                            Label("验证码已发送至 \(sent.maskedPhone)", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(UjsSemanticColors.successTint)
+                                .monospacedDigit()
+                        }
+                    case .error(let err):
+                        Section {
+                            Text(domainErrorMessage(err.error))
+                                .foregroundStyle(UjsSemanticColors.dangerTint)
+                        }
+                    default:
+                        EmptyView()
                     }
                 }
 
                 Section("趣智账号") {
-                    TextField("手机号", text: $phone)
+                    TextField("11 位绑定手机号", text: $phone)
                         .keyboardType(.phonePad)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .monospacedDigit()
+                        .onChange(of: phone) { _, next in
+                            let filtered = String(next.filter(\.isNumber).prefix(11))
+                            if filtered != next {
+                                phone = filtered
+                            }
+                        }
 
-                    SecureField("趣智密码", text: $password)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    if method == .sms {
+                        HStack(spacing: UjsSpacing.sm) {
+                            TextField("6 位短信验证码", text: $smsCode)
+                                .keyboardType(.numberPad)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .monospacedDigit()
+                                .onChange(of: smsCode) { _, next in
+                                    let filtered = String(next.filter(\.isNumber).prefix(6))
+                                    if filtered != next {
+                                        smsCode = filtered
+                                    }
+                                }
+
+                            Button {
+                                cooldownSeconds = 60
+                                onRequestSmsCode(trimmedPhone)
+                            } label: {
+                                Text(cooldownSeconds > 0 ? "\(cooldownSeconds)s" : "获取验证码")
+                                    .monospacedDigit()
+                                    .frame(minHeight: UjsTouchTarget.minimum)
+                            }
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .disabled(!isPhoneValid || cooldownSeconds > 0)
+                        }
+                    } else {
+                        SecureField("趣智密码", text: $password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
                 }
 
                 Section {
+                    if method == .sms {
+                        Button {
+                            onLoginWithSms(trimmedPhone, smsCode.trimmingCharacters(in: .whitespacesAndNewlines))
+                        } label: {
+                            Text("验证码登录")
+                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                        }
+                        .disabled(!isPhoneValid || smsCode.trimmingCharacters(in: .whitespacesAndNewlines).count < 4)
+                    } else {
+                        Button {
+                            let submittedPassword = password
+                            password = ""
+                            onLoginWithPassword(trimmedPhone, submittedPassword)
+                        } label: {
+                            Text("登录趣智")
+                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                        }
+                        .disabled(!isPhoneValid || password.isEmpty)
+                    }
+
                     Button {
-                        let submittedPhone = phone.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let submittedPassword = password
-                        password = ""
-                        onSubmit(submittedPhone, submittedPassword)
+                        guard let url = URL(string: WaterContractsKt.QUZHI_ALIPAY_MINIPROGRAM_URI) else {
+                            alipayNotice = "支付宝小程序地址无效"
+                            return
+                        }
+                        openURL(url) { accepted in
+                            Task { @MainActor in
+                                alipayNotice = accepted ? nil : "未检测到支付宝客户端，请在支付宝内搜索「趣智校园」。"
+                            }
+                        }
                     } label: {
-                        Text("登录趣智")
+                        Label("打开支付宝「趣智校园」小程序", systemImage: "arrow.up.right.square")
                             .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                     }
-                    .disabled(phone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
                 } footer: {
-                    Text("凭据仅经由系统 Keychain 加密保存在 QUZHI 命名空间，与校内认证及胖乖洗衣完全隔离。")
+                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                        if let alipayNotice {
+                            Text(alipayNotice)
+                        }
+                        Text("凭据仅经由系统 Keychain 加密保存在 QUZHI 命名空间，与校内认证及胖乖洗衣完全隔离。")
+                    }
                 }
             }
             .navigationTitle("登录趣智校园")
@@ -594,7 +762,22 @@ private struct QuzhiLoginSheetView: View {
                     Button("取消") { dismiss() }
                 }
             }
+            .task(id: cooldownSeconds) {
+                guard cooldownSeconds > 0 else { return }
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled && cooldownSeconds > 0 {
+                    cooldownSeconds -= 1
+                }
+            }
         }
+    }
+
+    private var trimmedPhone: String {
+        phone.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isPhoneValid: Bool {
+        trimmedPhone.count == 11 && trimmedPhone.allSatisfy(\.isNumber)
     }
 }
 

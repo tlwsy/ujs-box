@@ -12,8 +12,15 @@ object QzxyPasswordHasher {
         -198630844, 1126891415, -1416354905, -57434055, 1700485571, -1894986606, -1051523, -2054922799,
         1873313359, -30611744, -1560198380, 1309151649, -145523070, -1120210379, 718787259, -343485551)
     private val shifts = intArrayOf(7,12,17,22, 5,9,14,20, 4,11,16,23, 6,10,15,21)
-    fun hash(password: String): String {
-        val bytes = password.encodeToByteArray()
+    fun hash(password: String): String = md5Hex(password).takeLast(10).uppercase()
+
+    fun smsSecret(phone: String): String {
+        require(phone.matches(Regex("""[0-9]{11}"""))) { "请输入 11 位手机号" }
+        return md5Hex(phone.take(3) + phone.takeLast(4) + "klcx")
+    }
+
+    private fun md5Hex(input: String): String {
+        val bytes = input.encodeToByteArray()
         val padded = bytes.copyOf(((bytes.size + 72) / 64) * 64)
         padded[bytes.size] = 0x80.toByte()
         for (i in 0..7) padded[padded.size - 8 + i] = ((bytes.size.toLong() * 8) ushr (8*i)).toByte()
@@ -30,6 +37,6 @@ object QzxyPasswordHasher {
             }
             state[0]+=a; state[1]+=b; state[2]+=c; state[3]+=d
         }
-        return ByteArray(16) { (state[it/4] ushr (8*(it%4))).toByte() }.toHexString().takeLast(10).uppercase()
+        return ByteArray(16) { (state[it/4] ushr (8*(it%4))).toByte() }.toHexString()
     }
 }

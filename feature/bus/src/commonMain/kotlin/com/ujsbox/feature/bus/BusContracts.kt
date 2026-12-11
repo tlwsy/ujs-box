@@ -6,6 +6,16 @@ import com.ujsbox.core.common.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.*
 
+data class CampusMapBounds(val southLat: Double, val northLat: Double, val westLon: Double, val eastLon: Double,
+    val center: GeoPoint) {
+    fun containsWgs84(point: GeoPoint): Boolean = point.coordinateSystem == CoordinateSystem.WGS84 &&
+        point.latitude in southLat..northLat && point.longitude in westLon..eastLon
+}
+object UjsCampusMap {
+    val bounds = CampusMapBounds(32.1945, 32.2112, 119.5005, 119.5218,
+        GeoPoint(32.202822, 119.509550, CoordinateSystem.WGS84))
+}
+
 data class BusStopSummary(val stopId: String, val name: String, val location: GeoPoint?)
 data class BusLineSummary(val lineId: String, val lineNumber: String, val directionLabel: String, val stopsAway: Int?, val etaMinutes: Int?, val nearestVehicleLocation: GeoPoint?,
     val stops: List<BusStopSummary> = emptyList(), val serviceHours: String = "", val isLiveTelemetry: Boolean = false)
@@ -19,7 +29,8 @@ sealed interface BusUiState {
     data class Error(val error: DomainError) : BusUiState
     data class Maintenance(val notice: MaintenanceNotice) : BusUiState
     data class Content(val lines: List<BusLineSummary>, val query: String = "", val selectedLineId: String? = null,
-        val isLiveTelemetry: Boolean = false, val isOfflineCached: Boolean = false, val inlineNotice: String? = null) : BusUiState
+        val isLiveTelemetry: Boolean = false, val isOfflineCached: Boolean = false, val inlineNotice: String? = null,
+        val campusBounds: CampusMapBounds = UjsCampusMap.bounds) : BusUiState
 }
 enum class BusPreset { LOADING, EMPTY, ERROR, MAINTENANCE, CONTENT }
 sealed interface BusUiEvent {
@@ -62,7 +73,7 @@ class BusViewModel(private val entry: BusModuleEntry, private val repository: De
                 BusPreset.EMPTY -> BusUiState.Empty
                 BusPreset.LOADING -> BusUiState.Loading
                 BusPreset.ERROR -> BusUiState.Error(DomainError.NetworkUnavailable)
-                BusPreset.CONTENT -> BusUiState.Content(listOf(BusLineSummary("preview", "1", "东门", 2, 5, null)))
+                BusPreset.CONTENT -> BusUiState.Content(listOf(campusCatalog.first().copy(directionLabel = "原1号线 · 校内环线 · 0.5元")))
                 BusPreset.MAINTENANCE -> BusUiState.Maintenance(MaintenanceNotice("维护中", "服务暂不可用", null))
             }
         }

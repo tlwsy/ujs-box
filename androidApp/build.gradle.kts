@@ -36,4 +36,6 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.activity.compose)
+    implementation(libs.maplibre.android)
+    implementation(libs.okhttp)
 }

@@ -25,6 +25,77 @@ class QuzhiIntegrationTest {
         for (invalid in listOf(frame.replace("60","61"),frame.replace("0004","0005"),frame.replace("a3","a4"),frame.dropLast(2)+"17"))
             assertNull(QzxyBtProtocol.unwrap("#$invalid\n".encodeToByteArray()))
     }
+    @Test fun smsSecretVectors() {
+        assertEquals("18cd336d35b00ab76974f7052d6732a6", QzxyPasswordHasher.smsSecret("13800000000"))
+        assertEquals("f000554d9cb90c44bd0ae2ded9a847aa", QzxyPasswordHasher.smsSecret("13800138000"))
+        assertFailsWith<IllegalArgumentException> { QzxyPasswordHasher.smsSecret("invalid") }
+    }
+
+    @Test fun smsLoginVerifiesCodeAndPreservesUnsettledOrderAccount() = runBlocking {
+        val phone = "13800000000"
+        var requests = 0
+        var accountId = "fixture-account"
+        var sendSuccess = false
+        val client = HttpClient(MockEngine { req ->
+            requests++
+            when (req.url.encodedPath) {
+                "/user/verification/code/get" -> {
+                    assertEquals(HttpMethod.Get, req.method)
+                    assertEquals(setOf("telephone", "secret", "platform", "typeId"), req.url.parameters.names())
+                    assertEquals(phone, req.url.parameters["telephone"])
+                    assertEquals("3", req.url.parameters["typeId"]); assertEquals("1", req.url.parameters["platform"])
+                    assertEquals(QzxyPasswordHasher.smsSecret(phone), req.url.parameters["secret"])
+                    respond(if (sendSuccess) """{"success":true}""" else """{"success":false,"errorCode":401}""")
+                }
+                "/user/registerAndLogin" -> {
+                    assertEquals(HttpMethod.Post, req.method)
+                    val fields = parseQueryString(req.body.toByteArray().decodeToString())
+                    assertEquals(setOf("telephone", "smsCode", "type", "phoneSystem", "version"), fields.names())
+                    assertEquals(phone, fields["telephone"]); assertEquals("123456", fields["smsCode"])
+                    assertEquals("5", fields["type"]); assertEquals("android", fields["phoneSystem"]); assertEquals("6.5.28", fields["version"])
+                    respond("""{"success":true,"data":{"userId":"u","loginCode":"fixture","userAccount":{"accountId":"$accountId","projectId":"p"}}}""")
+                }
+                "/account/wallet" -> {
+                    assertEquals(phone, req.url.parameters["telPhone"]); assertEquals(phone, req.url.parameters["telephone"])
+                    respond("""{"success":true,"data":{"money":"1.00"}}""")
+                }
+                else -> error("Unexpected fixture route")
+            }
+        })
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY); UjsBoxCache.Schema.create(driver)
+        val cache = NamespacedCacheStore(driver)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val api = QzxyCloudClient(IsolatedHttpClient(NetworkNamespace.QUZHI, client, ConstantCookiesStorage()))
+            val accounts = QuzhiAccountRepository(api, InMemorySecureStorage(), cache)
+            val ble = object : BleClient {
+                override val state = MutableStateFlow<BleState>(BleState.PermissionRequired)
+                override suspend fun refreshState(): BleState = error("Unexpected Bluetooth operation")
+            }
+            val controller = WaterSessionController(cache, QuzhiModuleEntry(RemoteConfigStore()), ble,
+                QuzhiWaterGateway(api, accounts, cache), scope, accounts)
+            val request = WaterSessionUiEvent.RequestSmsCode(phone)
+            val login = WaterSessionUiEvent.LoginWithSms(phone, "123456")
+            assertFalse(request.toString().contains(phone)); assertFalse(login.toString().contains("123456"))
+            controller.dispatch(request)
+            val error = withTimeout(3000) { controller.accountState.filterIsInstance<QuzhiAccountState.Error>().first() }
+            assertIs<DomainError.Unknown>(error.error)
+            sendSuccess = true
+            controller.dispatch(request)
+            val sent = withTimeout(3000) { controller.accountState.filterIsInstance<QuzhiAccountState.SmsCodeSent>().first() }
+            assertEquals("138****0000", sent.maskedPhone)
+            controller.dispatch(login)
+            withTimeout(3000) { controller.accountState.filterIsInstance<QuzhiAccountState.SignedIn>().first() }
+            assertEquals("1.00", accounts.balance())
+            val before = requests
+            assertFailsWith<VendorError> { accounts.loginWithSms("13800138000", "123456", true) }
+            assertEquals(before, requests)
+            accountId = "different-account"
+            assertFailsWith<VendorError> { accounts.loginWithSms(phone, "123456", true) }
+            assertEquals("fixture-account", accounts.requiredSession().accountId)
+        } finally { scope.cancel(); client.close(); cache.close() }
+    }
+
     @Test fun moneyScaleAndMissingFields() {
         assertEquals(MoneyProbe.Found(4),probeMoney("40",false))
         assertEquals(MoneyProbe.Found(4),probeMoney("0.04",true))

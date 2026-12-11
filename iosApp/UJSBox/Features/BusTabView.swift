@@ -42,32 +42,40 @@ struct BusTabView: View {
     @State private var previousContentQuery = ""
     @State private var refreshTrigger = 0
     @State private var cameraPosition: MapCameraPosition = .region(
-        MKCoordinateRegion(
-            center: CLLocationCoordinate2D(latitude: 32.193382, longitude: 119.518824),
-            span: MKCoordinateSpan(latitudeDelta: 0.025, longitudeDelta: 0.025)
-        )
+        Self.campusRegion(for: UjsCampusMap.shared.bounds)
     )
 
     var body: some View {
+        let bounds = activeBounds
+        let region = Self.campusRegion(for: bounds)
+        let cameraBounds = MapCameraBounds(
+            centerCoordinateBounds: region,
+            minimumDistance: 350,
+            maximumDistance: 3200
+        )
+
         GeometryReader { proxy in
             ZStack(alignment: .bottom) {
-                Map(position: $cameraPosition) {
-                    Marker("江苏大学中门", coordinate: CLLocationCoordinate2D(latitude: 32.193382, longitude: 119.518824))
-                    ForEach(vehicleMarkers, id: \.lineId) { line in
-                        if let coord = mapKitCoordinate(from: line.nearestVehicleLocation) {
-                            Marker("\(line.lineNumber)路", systemImage: "bus", coordinate: coord)
+                Map(position: $cameraPosition, bounds: cameraBounds) {
+                    if activeRouteCoordinates.count >= 2 {
+                        MapPolyline(coordinates: activeRouteCoordinates)
+                            .stroke(.tint, lineWidth: 5)
+                    }
+                    ForEach(focusedStops, id: \.stopId) { stop in
+                        if let coord = mapKitCoordinate(from: stop.location) {
+                            Marker(stop.name, systemImage: "mappin.circle.fill", coordinate: coord)
                         }
                     }
-                    ForEach(selectedLineStops, id: \.stopId) { stop in
-                        if let coord = mapKitCoordinate(from: stop.location) {
-                            Marker(stop.name, systemImage: "mappin", coordinate: coord)
+                    ForEach(vehicleMarkers, id: \.lineId) { line in
+                        if let coord = mapKitCoordinate(from: line.nearestVehicleLocation) {
+                            Marker(line.lineNumber, systemImage: "bus.fill", coordinate: coord)
                         }
                     }
                 }
                 .ignoresSafeArea(edges: .top)
 
                 VStack {
-                    UjsGlassContainer(spacing: UjsSpacing.md) {
+                    UjsGlassContainer(spacing: UjsSpacing.sm) {
                         HStack {
                             Label(topStatusText, systemImage: "bus")
                                 .font(.subheadline.weight(.medium))
@@ -79,12 +87,22 @@ struct BusTabView: View {
 
                             Button {
                                 refreshTrigger += 1
+                                recenterCamera(to: region)
+                            } label: {
+                                Image(systemName: "location")
+                                    .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                            }
+                            .accessibilityLabel("回到江苏大学校园区域")
+                            .ujsGlassButton(prominent: false)
+
+                            Button {
+                                refreshTrigger += 1
                                 session.busViewModel.onEvent(event: BusUiEventRefresh.shared)
                             } label: {
                                 Image(systemName: "arrow.clockwise")
                                     .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
                             }
-                            .accessibilityLabel("刷新实时公交")
+                            .accessibilityLabel("刷新校内公交")
                             .ujsGlassButton(prominent: false)
                         }
                     }
@@ -132,46 +150,87 @@ struct BusTabView: View {
         .sensoryFeedback(.selection, trigger: refreshTrigger)
     }
 
+    private var activeBounds: CampusMapBounds {
+        if let current = uiState, case .content(let content) = onEnum(of: current) {
+            return content.campusBounds
+        }
+        return UjsCampusMap.shared.bounds
+    }
+
     private var topStatusText: String {
-        guard let current = uiState else { return "Apple MapKit · 只读公交出行" }
+        guard let current = uiState else { return "Apple MapKit · 江苏大学校内公交" }
         if case .content(let content) = onEnum(of: current) {
             if content.isLiveTelemetry {
-                return "Apple MapKit · 实时车辆位置"
+                return "Apple MapKit · 校车实时位置"
             }
             if content.isOfflineCached {
                 return "Apple MapKit · 上次缓存位置"
             }
-            return "Apple MapKit · 镇江/江大参考线路目录"
+            return "Apple MapKit · 博学线 / 求是线 / 明德线"
         }
-        return "Apple MapKit · 只读公交出行"
+        return "Apple MapKit · 江苏大学校内公交"
+    }
+
+    private var focusedLine: BusLineSummary? {
+        guard let current = uiState,
+              case .content(let content) = onEnum(of: current) else {
+            return nil
+        }
+        if let selectedId = content.selectedLineId,
+           let matched = content.lines.first(where: { $0.lineId == selectedId }) {
+            return matched
+        }
+        return content.lines.first
+    }
+
+    private var focusedStops: [BusStopSummary] {
+        focusedLine?.stops ?? []
+    }
+
+    private var activeRouteCoordinates: [CLLocationCoordinate2D] {
+        focusedStops.compactMap { mapKitCoordinate(from: $0.location) }
     }
 
     private var vehicleMarkers: [BusLineSummary] {
-        guard let current = uiState else { return [] }
-        if case .content(let content) = onEnum(of: current) {
-            return content.lines
-        }
-        return []
-    }
-
-    private var selectedLineStops: [BusStopSummary] {
         guard let current = uiState,
-              case .content(let content) = onEnum(of: current),
-              let selectedId = content.selectedLineId,
-              let line = content.lines.first(where: { $0.lineId == selectedId }) else {
+              case .content(let content) = onEnum(of: current) else {
             return []
         }
-        return line.stops
+        return content.lines
+    }
+
+    private func recenterCamera(to region: MKCoordinateRegion) {
+        if reduceMotion {
+            cameraPosition = .region(region)
+        } else {
+            withAnimation(.snappy) {
+                cameraPosition = .region(region)
+            }
+        }
+    }
+
+    private static func campusRegion(for bounds: CampusMapBounds) -> MKCoordinateRegion {
+        let gcjCenter = toGcj02(bounds.center)
+        let southWest = toGcj02(GeoPoint(latitude: bounds.southLat, longitude: bounds.westLon, coordinateSystem: .wgs84))
+        let northEast = toGcj02(GeoPoint(latitude: bounds.northLat, longitude: bounds.eastLon, coordinateSystem: .wgs84))
+        let latDelta = max(0.012, abs(northEast.latitude - southWest.latitude) * 1.08)
+        let lonDelta = max(0.012, abs(northEast.longitude - southWest.longitude) * 1.08)
+        return MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: gcjCenter.latitude, longitude: gcjCenter.longitude),
+            span: MKCoordinateSpan(latitudeDelta: latDelta, longitudeDelta: lonDelta)
+        )
+    }
+
+    private static func toGcj02(_ point: GeoPoint) -> GeoPoint {
+        if point.coordinateSystem.name == "WGS84" {
+            return CoordinateConverter.shared.wgs84ToGcj02(point: point)
+        }
+        return point
     }
 
     private func mapKitCoordinate(from point: GeoPoint?) -> CLLocationCoordinate2D? {
         guard let point else { return nil }
-        let gcjPoint: GeoPoint
-        if point.coordinateSystem.name == "WGS84" {
-            gcjPoint = CoordinateConverter.shared.wgs84ToGcj02(point: point)
-        } else {
-            gcjPoint = point
-        }
+        let gcjPoint = Self.toGcj02(point)
         return CLLocationCoordinate2D(latitude: gcjPoint.latitude, longitude: gcjPoint.longitude)
     }
 }
@@ -195,7 +254,7 @@ private struct BusDrawerSheet: View {
                 .padding(.top, UjsSpacing.sm)
 
             HStack {
-                Text("只读实时公交")
+                Text("江大校内公交（只读）")
                     .font(.headline)
                 Spacer()
                 Button {
@@ -222,14 +281,14 @@ private struct BusDrawerSheet: View {
                         VStack(spacing: UjsSpacing.md) {
                             UjsEmptyStateView(
                                 systemImage: "bus",
-                                title: "暂无线路实时数据",
-                                description: "仅展示线路实时位置与到站信息（不含乘车码与支付），可刷新加载镇江/江大线路目录。",
-                                actionTitle: "刷新公交数据",
+                                title: "暂无校内公交数据",
+                                description: "仅展示江苏大学校内专线（博学线、求是线、明德线），可刷新加载校内线路目录。",
+                                actionTitle: "刷新校内公交",
                                 onAction: onRefresh
                             )
                             #if DEBUG
                             Button(action: onLoadSample) {
-                                Text("加载示例线路")
+                                Text("加载校内示例线路")
                                     .frame(minHeight: UjsTouchTarget.minimum)
                             }
                             .buttonStyle(.bordered)
@@ -245,7 +304,7 @@ private struct BusDrawerSheet: View {
                             HStack(spacing: UjsSpacing.sm) {
                                 Image(systemName: "magnifyingglass")
                                     .foregroundStyle(.secondary)
-                                TextField("搜索线路号、方向或站点", text: $searchText)
+                                TextField("搜索博学线、求是线、明德线或校内站点", text: $searchText)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                 if !searchText.isEmpty {
@@ -271,7 +330,7 @@ private struct BusDrawerSheet: View {
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(UjsSemanticColors.warningTint)
                                     }
-                                    Text(content.inlineNotice.flatMap { $0.isEmpty ? nil : $0 } ?? "正在显示参考公交线路。")
+                                    Text(content.inlineNotice.flatMap { $0.isEmpty ? nil : $0 } ?? "正在显示江苏大学校内公交线路。")
                                         .font(.footnote)
                                         .foregroundStyle(.secondary)
                                     Spacer()
@@ -282,8 +341,8 @@ private struct BusDrawerSheet: View {
                             if content.lines.isEmpty {
                                 UjsEmptyStateView(
                                     systemImage: "bus",
-                                    title: content.query.isEmpty ? "暂无可用线路" : "未找到匹配「\(content.query)」的线路",
-                                    description: "可尝试搜索 201、202、D1 或“江苏大学中门”“汝山”。",
+                                    title: content.query.isEmpty ? "暂无可用校内线路" : "未找到匹配「\(content.query)」的校内线路",
+                                    description: "可尝试搜索博学线、求是线、明德线或“六食堂”“图书馆”“三山楼”。",
                                     actionTitle: content.query.isEmpty ? "刷新" : "清空搜索",
                                     onAction: content.query.isEmpty ? onRefresh : onClearSearch
                                 )
@@ -345,7 +404,7 @@ private struct BusLineRowCard: View {
             VStack(alignment: .leading, spacing: UjsSpacing.sm) {
                 HStack {
                     VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                        Text("\(line.lineNumber) 路")
+                        Text(line.lineNumber)
                             .font(.headline)
                             .monospacedDigit()
                             .foregroundStyle(.primary)
@@ -395,7 +454,7 @@ private struct BusLineRowCard: View {
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("尚未收到实时车辆坐标，当前显示参考站点")
+                        Text("尚未接入实时校车坐标，地图仅展示江苏大学校园区域与站点")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

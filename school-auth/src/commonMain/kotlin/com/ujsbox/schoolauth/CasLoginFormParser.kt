@@ -2,7 +2,7 @@ package com.ujsbox.schoolauth
 
 internal data class CasLoginForm(val execution: String, val pwdEncryptSalt: String, val lt: String, val dllt: String,
     val cllt: String, val eventId: String, val rmShown: String, val captchaRequired: Boolean,
-    val captchaImagePath: String?, val errorMessage: String?) {
+    val sliderCaptchaRequired: Boolean, val captchaImagePath: String?, val errorMessage: String?) {
     override fun toString() = "CasLoginForm([REDACTED])"
 }
 
@@ -18,23 +18,32 @@ internal object CasLoginFormParser {
     fun errorMessage(html: String): String? = banner.findAll(html).map {
         decode(it.groupValues[3].replace(Regex("<[^>]*>"), "")).trim()
     }.firstOrNull(String::isNotEmpty)
+    // The flag's value is authoritative; other slider scripts and elements request interactive login.
+    private val sliderMarker = Regex("""(?<!is)slidercaptcha|openSliderCaptcha|login-sliderCaptchaCreate""", RegexOption.IGNORE_CASE)
     fun parse(html: String): CasLoginForm? {
         val fields = mutableMapOf<String, String>()
         var captcha = false
+        var slider = sliderMarker.containsMatchIn(html)
         var image: String? = null
         for (tag in tags.findAll(html)) {
             val a = attributes(tag.groupValues[2])
             val names = listOfNotNull(a["name"], a["id"]).map(String::lowercase)
-            if (names.any { "captcha" in it } || (tag.groupValues[1].equals("img", true) && a["src"].orEmpty().contains("captcha", true))) {
+            val isImage = tag.groupValues[1].equals("img", true)
+            val namedCaptcha = names.any { "captcha" in it }
+            if (!isImage && "isslidercaptcha" in names && a["value"].equals("true", true)) slider = true
+            if (isImage && (namedCaptcha || a["src"].orEmpty().contains("captcha", true))) {
                 captcha = true
-                if (tag.groupValues[1].equals("img", true)) image = a["src"]
+                image = a["src"]?.takeIf(String::isNotBlank)
+            } else if (!isImage && !a["type"].equals("hidden", true) && namedCaptcha && names.none { "slider" in it }) {
+                captcha = true
             }
             if (tag.groupValues[1].equals("input", true)) for (name in names) fields[name] = a["value"].orEmpty()
         }
-        val execution = fields["execution"]?.takeIf(String::isNotBlank) ?: return null
-        val salt = fields["pwdencryptsalt"] ?: fields["pwddefaultencryptsalt"] ?: return null
-        return CasLoginForm(execution, salt, fields["lt"].orEmpty(), fields["dllt"] ?: "userNamePasswordLogin",
+        val execution = fields["execution"].orEmpty()
+        val salt = fields["pwdencryptsalt"] ?: fields["pwddefaultencryptsalt"]
+        if (!slider && (execution.isBlank() || salt == null)) return null
+        return CasLoginForm(execution, salt.orEmpty(), fields["lt"].orEmpty(), fields["dllt"] ?: "userNamePasswordLogin",
             fields["cllt"] ?: "userNameLogin", fields["_eventid"] ?: "submit", fields["rmshown"] ?: "1",
-            captcha, image, errorMessage(html))
+            captcha, slider, image, errorMessage(html))
     }
 }

@@ -44,13 +44,21 @@ class WaterSessionController(
             val previous = session
             val active = previous?.takeUnless { it.phase == WaterPhase.SETTLED }
             when (event) {
+                is WaterSessionUiEvent.RequestSmsCode, is WaterSessionUiEvent.LoginWithSms,
                 is WaterSessionUiEvent.Login, WaterSessionUiEvent.SignOut, WaterSessionUiEvent.RefreshAccount,
                 is WaterSessionUiEvent.LookupDeviceByMac, is WaterSessionUiEvent.RemoveSavedDevice -> {
                     if (accounts == null) return@withLock
                     try {
                         when (event) {
-                            is WaterSessionUiEvent.Login -> {
-                                accounts.login(event.phone,event.password,active != null)
+                            is WaterSessionUiEvent.RequestSmsCode -> {
+                                if (active != null && accounts.session()?.telephone != event.phone)
+                                    throw VendorError(DomainError.Unknown("订单尚未结算，请使用原账号核对"))
+                                accounts.requestSmsCode(event.phone)
+                                account.value = QuzhiAccountState.SmsCodeSent(event.phone.take(3) + "****" + event.phone.takeLast(4))
+                            }
+                            is WaterSessionUiEvent.Login, is WaterSessionUiEvent.LoginWithSms -> {
+                                if (event is WaterSessionUiEvent.Login) accounts.login(event.phone, event.password, active != null)
+                                else if (event is WaterSessionUiEvent.LoginWithSms) accounts.loginWithSms(event.phone, event.smsCode, active != null)
                                 if (previous?.phase == WaterPhase.SETTLED && cache.read(StorageNamespace.QUZHI,"water-session") == null) session = null
                                 account.value = QuzhiAccountState.SignedIn()
                             }

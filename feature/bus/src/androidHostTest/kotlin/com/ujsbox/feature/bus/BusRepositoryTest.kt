@@ -17,30 +17,43 @@ class BusRepositoryTest {
     @Test fun feedFilteringAndOfflineSnapshot() = runBlocking {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY); UjsBoxCache.Schema.create(driver)
         var online = true
+        var municipalOnly = false
         val http = HttpClient(MockEngine {
             if (!online) error("offline")
-            respond("""{"lines":[{"lineId":"inbound","lineNumber":"202","directionLabel":"江大","stopsAway":3,"etaMinutes":5,"nearestVehicleLocation":{"latitude":32.19,"longitude":119.52,"coordinateSystem":"WGS84"}}]}""")
+            val city = listOf("201", "202", "D1", "1").map { """{"lineId":"$it","lineNumber":"$it","directionLabel":"校内"}""" }
+            val campus = """{"lineId":"inbound","lineNumber":"校内1号线","directionLabel":"江大","stopsAway":3,"etaMinutes":5,"nearestVehicleLocation":{"latitude":32.20,"longitude":119.51,"coordinateSystem":"WGS84"}}"""
+            val rows = if (municipalOnly) city else city + campus
+            respond("""{"lines":[${rows.joinToString(",")}]}""")
         })
         val transport = IsolatedHttpClient(NetworkNamespace.BUS,http,ConstantCookiesStorage())
         val cache = NamespacedCacheStore(driver)
         try {
             val catalog = DefaultBusRepository(transport,cache).refresh()
-            assertEquals(setOf("D1","201","202","208","218"),catalog.lines.map { it.lineNumber }.toSet())
+            assertEquals(setOf("博学线","求是线","明德线"),catalog.lines.map { it.lineNumber }.toSet())
             assertFalse(catalog.isLiveTelemetry); assertNotNull(catalog.inlineNotice)
-            assertTrue(catalog.lines.flatMap { it.stops }.all { it.location?.coordinateSystem == CoordinateSystem.GCJ02 })
+            for (line in catalog.lines) {
+                assertEquals(line.stops.size, line.stops.distinctBy { it.stopId }.size)
+                assertTrue(line.stops.mapNotNull { it.location }.all(catalog.campusBounds::containsWgs84))
+            }
+            assertNull(catalog.lines.first().stops.single { it.name == "材料学院" }.location)
             val config = BusRealtimeEndpointConfig("https://bus.invalid/feed")
             val repo = DefaultBusRepository(transport,cache,config)
             val live = repo.refresh(); assertTrue(live.isLiveTelemetry)
             assertEquals(5,live.lines.single().etaMinutes); assertEquals(CoordinateSystem.WGS84,live.lines.single().nearestVehicleLocation?.coordinateSystem)
+            val snapshot = assertNotNull(cache.read(StorageNamespace.BUS, "feed:${config.url}"))
+            assertFalse(snapshot.contains("D1")); assertFalse(snapshot.contains("201"))
             online = false
             val restored = DefaultBusRepository(transport,cache,config).refresh()
             assertFalse(restored.isLiveTelemetry); assertTrue(restored.isOfflineCached); assertNull(restored.lines.single().etaMinutes)
+            online = true; municipalOnly = true
+            val fallback = repo.refresh(); assertEquals(catalog.lines, fallback.lines)
+            assertEquals("实时源暂未返回校内公交车辆，当前显示校内线路目录。", fallback.inlineNotice)
             assertNull(cache.read(StorageNamespace.PANGGUAI,"feed:${config.url}"))
         } finally { http.close(); cache.close() }
     }
     @Test fun queryAndSelection() {
         val vm = BusViewModel(BusModuleEntry(RemoteConfigStore())); vm.onEvent(BusUiEvent.DebugSetState(BusPreset.CONTENT))
-        vm.onEvent(BusUiEvent.SelectLine("preview")); assertEquals("preview",assertIs<BusUiState.Content>(vm.state.value).selectedLineId)
+        vm.onEvent(BusUiEvent.SelectLine("campus-boxue")); assertEquals("campus-boxue",assertIs<BusUiState.Content>(vm.state.value).selectedLineId)
         vm.onEvent(BusUiEvent.UpdateQuery("不存在")); val result = assertIs<BusUiState.Content>(vm.state.value)
         assertTrue(result.lines.isEmpty()); assertEquals("不存在",result.query); assertNull(result.selectedLineId)
         vm.onEvent(BusUiEvent.UpdateQuery("")); val restored = assertIs<BusUiState.Content>(vm.state.value)
@@ -52,7 +65,7 @@ class BusRepositoryTest {
         var online = true
         val http = HttpClient(MockEngine {
             if (!online) error("offline")
-            respond("""{"lines":[{"lineId":"l201","lineNumber":"201","directionLabel":"镇江火车站","stopsAway":1,"etaMinutes":3,"nearestVehicleLocation":{"latitude":32.19,"longitude":119.51,"coordinateSystem":"WGS84"}},{"lineId":"l202","lineNumber":"202","directionLabel":"京口区","stopsAway":4,"etaMinutes":9,"nearestVehicleLocation":{"latitude":32.20,"longitude":119.52,"coordinateSystem":"WGS84"}}]}""")
+            respond("""{"lines":[{"lineId":"campus-boxue","lineNumber":"博学线","directionLabel":"校内","stopsAway":1,"etaMinutes":3,"nearestVehicleLocation":{"latitude":32.19,"longitude":119.51,"coordinateSystem":"WGS84"}},{"lineId":"campus-qiushi","lineNumber":"求是线","directionLabel":"校内","stopsAway":4,"etaMinutes":9,"nearestVehicleLocation":{"latitude":32.20,"longitude":119.52,"coordinateSystem":"GCJ02"}}]}""")
         })
         val transport = IsolatedHttpClient(NetworkNamespace.BUS,http,ConstantCookiesStorage())
         val cache = NamespacedCacheStore(driver)
@@ -65,14 +78,16 @@ class BusRepositoryTest {
                 assertIs<BusUiState.Content>(vm.state.first { it is BusUiState.Content })
             }
             assertEquals(2,live.lines.size); assertTrue(live.isLiveTelemetry)
+            assertNull(live.lines.first().nearestVehicleLocation)
+            assertTrue(live.campusBounds.containsWgs84(assertNotNull(live.lines.last().nearestVehicleLocation)))
 
-            vm.onEvent(BusUiEvent.SelectLine("l201"))
-            assertEquals("l201",assertIs<BusUiState.Content>(vm.state.value).selectedLineId)
+            vm.onEvent(BusUiEvent.SelectLine("campus-boxue"))
+            assertEquals("campus-boxue",assertIs<BusUiState.Content>(vm.state.value).selectedLineId)
 
-            vm.onEvent(BusUiEvent.UpdateQuery("202"))
-            val only202 = assertIs<BusUiState.Content>(vm.state.value)
-            assertEquals(listOf("l202"),only202.lines.map { it.lineId })
-            assertNull(only202.selectedLineId)
+            vm.onEvent(BusUiEvent.UpdateQuery("求是线"))
+            val onlyQiushi = assertIs<BusUiState.Content>(vm.state.value)
+            assertEquals(listOf("campus-qiushi"),onlyQiushi.lines.map { it.lineId })
+            assertNull(onlyQiushi.selectedLineId)
 
             vm.onEvent(BusUiEvent.UpdateQuery("无匹配"))
             val zero = assertIs<BusUiState.Content>(vm.state.value)

@@ -3,6 +3,7 @@ package com.ujsbox.schoolauth
 import com.ujsbox.core.common.DomainError
 import com.ujsbox.core.network.SecureCookiesStorage
 import com.ujsbox.core.storage.StorageNamespace
+import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 import io.ktor.http.encodeCookieValue
 import kotlinx.coroutines.flow.StateFlow
@@ -28,12 +29,15 @@ interface CampusSessionClient {
 
 // Check the literal authority as well as the parsed URL. Native WebViews and Ktor must agree.
 private val campusAddress = Regex("""https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ujs\.edu\.cn(?::443)?(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
+private val ehallHttpAddress = Regex("""http://ehall\.ujs\.edu\.cn(?::80)?(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
+internal fun allowedCampusAddress(value: String) = (campusAddress.matches(value) || ehallHttpAddress.matches(value)) &&
+    value.none { it == '\\' || it.isWhitespace() || it.isISOControl() }
 internal fun validateCampusTarget(value: String, rewriter: WrdWebVpnUrlRewriter): Url {
-    require(campusAddress.matches(value) && value.none { it == '\\' || it.isWhitespace() || it.isISOControl() }) { "Invalid campus address" }
+    require(allowedCampusAddress(value)) { "Invalid campus address" }
     val target = Url(value)
     if (target.host.equals("webvpn.ujs.edu.cn", true)) {
         val upstream = rewriter.restore(value)
-        require(upstream != null && campusAddress.matches(upstream) && !Url(upstream).host.equals(target.host, true)) { "Invalid campus gateway target" }
+        require(upstream != null && allowedCampusAddress(upstream) && !Url(upstream).host.equals(target.host, true)) { "Invalid campus gateway target" }
         // A gateway path must keep its encoded upstream after browser path normalization.
         require(target.encodedPath.split('/').none { it.replace("%2e", ".", true) in setOf(".", "..") }) { "Invalid gateway path" }
     }
@@ -70,7 +74,7 @@ class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private v
     override suspend fun exportCookiesForUrl(targetUrl: String): List<SyncedWebCookie> {
         val target = validateCampusTarget(targetUrl, urlRewriter)
         // Match the actual browser request including its path. Never transplant upstream cookies to the gateway.
-        return cookies.get(target).map { cookie ->
+        return cookies.get(target).filter { target.protocol == URLProtocol.HTTPS || !it.secure }.map { cookie ->
             val value = encodeCookieValue(cookie.value, cookie.encoding)
             val path = cookie.path ?: "/"
             require(cookie.name.matches(Regex("""[!#$%&'*+.^_`|~0-9a-zA-Z-]+""")) &&

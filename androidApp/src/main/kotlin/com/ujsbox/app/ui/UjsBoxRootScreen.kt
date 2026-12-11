@@ -217,7 +217,10 @@ fun UjsBoxRootScreen(
             shape = UjsRadius.sheetShape,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
-            CampusAuthSheet(viewModel = campusAuthViewModel)
+            CampusAuthSheet(
+                viewModel = campusAuthViewModel,
+                campusSessionClient = campusSessionClient,
+            )
         }
     }
 
@@ -374,6 +377,7 @@ private fun authBadgeText(state: CampusAuthUiState): String = when (state) {
     is CampusAuthUiState.SignedOut -> "登录"
     is CampusAuthUiState.SigningIn -> "登录中"
     is CampusAuthUiState.CaptchaRequired -> "验证"
+    is CampusAuthUiState.WebLoginRequired -> "验证"
     is CampusAuthUiState.Authenticated -> state.studentId
     is CampusAuthUiState.VpnConflict -> "冲突"
     is CampusAuthUiState.Error -> "重连"

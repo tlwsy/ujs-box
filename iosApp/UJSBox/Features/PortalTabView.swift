@@ -258,7 +258,7 @@ private struct CampusPortalWebViewRepresentable: UIViewRepresentable {
                 onBlockedChange(nil)
                 return .allow
             } else {
-                onBlockedChange("已拦截非校内目标链接，仅允许 HTTPS *.ujs.edu.cn 或有效 WebVPN 网关地址")
+                onBlockedChange("已拦截非校内目标链接，仅允许校内 HTTPS 服务、直连 ehall.ujs.edu.cn 或有效 WebVPN 网关地址")
                 return .cancel
             }
         }

@@ -30,6 +30,10 @@ interface CampusAuthRepository {
     fun setNetworkMode(mode: CampusNetworkMode)
     fun savedStudentId(): String
     suspend fun login(studentId: String, password: String, rememberAccount: Boolean, captchaCode: String?, ignoreVpnConflict: Boolean = false)
+    suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean = false)
+    suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean, landingUrl: String,
+        capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean = false)
+    fun cancelWebLogin()
     suspend fun restoreSession()
     suspend fun restoreSessionIgnoringVpnConflict()
     suspend fun loadCaptchaImage(): ByteArray?
@@ -48,6 +52,12 @@ class StubCampusAuthRepository : CampusAuthRepository {
     override suspend fun login(studentId: String, password: String, rememberAccount: Boolean, captchaCode: String?, ignoreVpnConflict: Boolean) {
         ui.value = CampusAuthUiState.Error(com.ujsbox.core.common.DomainError.NetworkUnavailable, mode.value)
     }
+    override suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean) {
+        ui.value = CampusAuthUiState.Error(com.ujsbox.core.common.DomainError.NetworkUnavailable, mode.value)
+    }
+    override suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean, landingUrl: String,
+        capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean) = openWebLogin(studentId, rememberAccount, ignoreVpnConflict)
+    override fun cancelWebLogin() = signOut()
     override suspend fun restoreSessionIgnoringVpnConflict() = restoreSession()
     override suspend fun restoreSession() = signOut()
     override suspend fun loadCaptchaImage(): ByteArray? = null

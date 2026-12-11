@@ -31,14 +31,12 @@ internal fun resolveUrl(base: String, relative: String): String {
 }
 
 class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val signalProvider: PlatformNetworkSignalProvider,
-    private val vpnProbe: VpnConflictProbe, private val urlRewriter: WrdWebVpnUrlRewriter) {
+    private val vpnProbe: VpnConflictProbe, internal val urlRewriter: WrdWebVpnUrlRewriter) {
     init { require(httpClient.namespace == NetworkNamespace.SCHOOL_AUTH) }
     internal fun usesCookieJar(jar: SecureCookiesStorage) = httpClient.cookies === jar
     private fun trusted(value: String): Url {
-        val u = Url(value)
-        if (u.protocol != URLProtocol.HTTPS || u.user != null || u.password != null ||
-            !(u.host == "ujs.edu.cn" || u.host.endsWith(".ujs.edu.cn"))) protocolFailure()
-        return u
+        if (!allowedCampusAddress(value)) protocolFailure()
+        return Url(value)
     }
     internal fun imageUrl(base: String, reference: String, vpn: Boolean): String {
         if (vpn) {

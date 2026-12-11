@@ -27,7 +27,8 @@ class BusViewModelTest {
 
         viewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.CONTENT))
         val content = assertIs<BusUiState.Content>(viewModel.state.value)
-        assertTrue(content.lines.isNotEmpty())
+        assertEquals("博学线", content.lines.single().lineNumber)
+        assertEquals(UjsCampusMap.bounds, content.campusBounds)
 
         // Override for PANGGUAI does not affect Bus
         val pangguaiNotice = MaintenanceNotice("洗衣维护", "仅洗衣维护", "https://pangguai.example.edu.cn")
@@ -54,8 +55,8 @@ class BusViewModelTest {
         val viewModel = BusViewModel(BusModuleEntry(config))
         viewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.CONTENT))
 
-        viewModel.onEvent(BusUiEvent.SelectLine("preview"))
-        assertEquals("preview", assertIs<BusUiState.Content>(viewModel.state.value).selectedLineId)
+        viewModel.onEvent(BusUiEvent.SelectLine("campus-boxue"))
+        assertEquals("campus-boxue", assertIs<BusUiState.Content>(viewModel.state.value).selectedLineId)
 
         viewModel.onEvent(BusUiEvent.UpdateQuery("不存在的站点"))
         val emptyMatch = assertIs<BusUiState.Content>(viewModel.state.value)
@@ -67,6 +68,6 @@ class BusViewModelTest {
         val restored = assertIs<BusUiState.Content>(viewModel.state.value)
         assertEquals(1, restored.lines.size)
         assertEquals("", restored.query)
-        assertEquals("preview", restored.selectedLineId)
+        assertEquals("campus-boxue", restored.selectedLineId)
     }
 }

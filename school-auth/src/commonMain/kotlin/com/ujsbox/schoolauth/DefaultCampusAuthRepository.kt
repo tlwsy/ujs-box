@@ -13,6 +13,7 @@ import kotlinx.serialization.json.*
 class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private val cookies: SecureCookiesStorage,
     private val storage: SecureStorage) : CampusAuthRepository {
     private val ns = StorageNamespace.SCHOOL_AUTH
+    init { require(cookies.storageNamespace == ns && http.usesCookieJar(cookies)) }
     private val mutex = Mutex()
     private val session = MutableStateFlow<CampusAuthSessionState>(CampusAuthSessionState.SignedOut)
     private val mode = MutableStateFlow(CampusNetworkMode.AUTO)
@@ -55,15 +56,11 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         val form: CasLoginForm
         if (pending == null) {
             // A new account must never inherit a previous account's SSO session.
-            session.value = CampusAuthSessionState.SignedOut
-            forgetScope()
-            cookies.clear()
-            storage.delete(ns, "sessionStudentId")
-            if (!rememberAccount) storage.delete(ns, "savedStudentId")
+            clearSession(rememberAccount)
             page = http.get(loginUrl, mode.value, ignoreVpnConflict).checked()
             http.casPage(page)
             form = CasLoginFormParser.parse(page.body) ?: protocolFailure()
-            val needs = form.captchaRequired || needsCaptcha(page, id, ignoreVpnConflict)
+            val needs = form.sliderCaptchaRequired || form.captchaRequired || needsCaptcha(page, id, ignoreVpnConflict)
             if (needs) { showChallenge(id, page, form); return@action }
         } else { page = pending.page; form = pending.form }
         val route = route(page)
@@ -78,7 +75,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         val result = http.postForm(original, params, route, ignoreVpnConflict)
         val message = CasLoginFormParser.errorMessage(result.body).orEmpty()
         val newForm = CasLoginFormParser.parse(result.body)
-        if (message.contains("验证码") || message.contains("captcha", true) || (newForm?.captchaRequired == true && message.isEmpty())) {
+        if (newForm?.sliderCaptchaRequired == true || message.contains("验证码") || message.contains("captcha", true) || (newForm?.captchaRequired == true && message.isEmpty())) {
             showChallenge(id, result.checked(), newForm ?: protocolFailure()); return@action
         }
         if (message.contains("锁") || message.contains("lock", true)) throw CampusFailure(DomainError.AuthExpired("账户已锁定，请联系学校统一认证服务"))
@@ -89,6 +86,79 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         storage.write(ns, "sessionStudentId", id)
         if (rememberAccount) storage.write(ns, "savedStudentId", id) else storage.delete(ns, "savedStudentId")
         authenticated(id)
+    }
+    private suspend fun clearSession(rememberAccount: Boolean) {
+        challenge = null
+        session.value = CampusAuthSessionState.SignedOut
+        forgetScope()
+        storage.delete(ns, "sessionStudentId")
+        cookies.clear()
+        if (!rememberAccount) storage.delete(ns, "savedStudentId")
+    }
+
+    override suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean) = action {
+        clearSession(rememberAccount)
+        val id = studentId.trim()
+        ui.value = CampusAuthUiState.SigningIn(id, mode.value)
+        val page = http.get(loginUrl, mode.value, ignoreVpnConflict).checked()
+        http.casPage(page)
+        ui.value = CampusAuthUiState.WebLoginRequired(id, mode.value, page.finalUrl, page.viaWebVpn,
+            "请在江苏大学官方统一身份认证页面完成登录与滑动验证。")
+    }
+
+    private fun validateCookie(input: SyncedWebCookie): Pair<Url, Cookie> {
+        val domain = input.domain.removePrefix(".").lowercase()
+        val path = input.path.ifEmpty { "/" }
+        if (!cookieToken.matches(input.name) || input.value.isBlank() || !cookieDomain.matches(domain) ||
+            !path.startsWith('/') || listOf(input.value, path).any { field -> field.any { it.isISOControl() || it == ';' } }) {
+            throw CampusFailure(DomainError.ParseFailure("网页认证 Cookie 无效"))
+        }
+        return Url("https://$domain$path") to Cookie(input.name, input.value, CookieEncoding.RAW, domain = domain,
+            path = path, secure = input.secure, httpOnly = input.httpOnly)
+    }
+
+    override suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean,
+        landingUrl: String, capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean) = action {
+        clearSession(rememberAccount)
+        val id = studentId.trim()
+        ui.value = CampusAuthUiState.SigningIn(id, mode.value)
+        var verified = false
+        try {
+            if (landingUrl.isNotBlank()) try { validateCampusTarget(landingUrl, http.urlRewriter) }
+            catch (_: IllegalArgumentException) { throw CampusFailure(DomainError.ParseFailure("网页认证地址无效")) }
+            val imported = capturedCookies.map(::validateCookie)
+            imported.forEach { (url, cookie) -> cookies.addCookie(url, cookie) }
+            val page = http.get(loginUrl, if (viaWebVpn) CampusNetworkMode.WEBVPN else mode.value, ignoreVpnConflict).checked()
+            // An imported CASTGC alone says nothing about server acceptance. Only count a new server grant.
+            val freshGrant = cookies.get(Url(page.finalUrl)).any { stored ->
+                stored.name.equals("CASTGC", true) && stored.value.isNotBlank() && imported.none { it.second.value == stored.value }
+            }
+            if (imported.isEmpty() || page.requiresLogin || CasLoginFormParser.parse(page.body) != null ||
+                CasLoginFormParser.errorMessage(page.body) != null ||
+                !(freshGrant || http.isCasSuccessPage(page) || http.isServiceLanding(page, loginUrl))) {
+                throw CampusFailure(DomainError.AuthExpired("未检测到有效的校内认证会话，请在网页完成滑动验证并登录后重试"))
+            }
+            val resolvedId = id.ifEmpty { "校内已认证账号" }
+            storage.write(ns, "sessionStudentId", resolvedId)
+            if (rememberAccount && id.isNotEmpty()) storage.write(ns, "savedStudentId", id)
+            authenticated(resolvedId)
+            verified = true
+        } finally {
+            if (!verified) withContext(NonCancellable) { clearSession(rememberAccount) }
+        }
+    }
+
+    override fun cancelWebLogin() = runBlocking { action {
+        if (session.value != CampusAuthSessionState.Authenticated) {
+            challenge = null
+            cookies.clear()
+            ui.value = CampusAuthUiState.SignedOut(savedStudentId(), mode.value, null)
+        }
+    } }
+
+    private companion object {
+        val cookieToken = Regex("""[!#$%&'*+.^_`|~0-9a-zA-Z-]+""")
+        val cookieDomain = Regex("""(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*ujs\.edu\.cn""")
     }
     private suspend fun needsCaptcha(page: CampusResponse, id: String, ignore: Boolean): Boolean {
         if (!page.body.contains("checkNeedCaptcha", true)) return false
@@ -109,7 +179,13 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     }
     private fun route(page: CampusResponse) = if (page.viaWebVpn) CampusNetworkMode.WEBVPN else CampusNetworkMode.CAMPUS_DIRECT
     private fun showChallenge(id: String, page: CampusResponse, form: CasLoginForm) {
-        val image = http.imageUrl(page.finalUrl, form.captchaImagePath ?: "captcha.html", page.viaWebVpn)
+        if (form.sliderCaptchaRequired || form.captchaImagePath == null) {
+            http.casPage(page)
+            ui.value = CampusAuthUiState.WebLoginRequired(id, mode.value, page.finalUrl, page.viaWebVpn,
+                "学校统一身份认证已启用滑动验证，请在下方官方页面中拖动滑块完成登录。")
+            return
+        }
+        val image = http.imageUrl(page.finalUrl, form.captchaImagePath, page.viaWebVpn)
         challenge = Challenge(id, page, form, image)
         ui.value = CampusAuthUiState.CaptchaRequired(id, mode.value, image, "请输入学校统一认证页面中的验证码")
     }

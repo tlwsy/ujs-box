@@ -323,6 +323,7 @@ private fun CampusPortalWebViewDialog(
                         .fillMaxWidth(),
                     factory = { context ->
                         WebView(context).apply {
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.allowFileAccess = false
@@ -337,7 +338,7 @@ private fun CampusPortalWebViewDialog(
                                     val candidate = request?.url?.toString().orEmpty()
                                     val valid = runCatching { campusSessionClient.resolveTargetUrl(candidate) }.isSuccess
                                     if (!valid) {
-                                        blockedNotice = "已拦截非校内目标链接，仅允许 HTTPS 校内服务或有效 WebVPN 地址"
+                                        blockedNotice = "已拦截非校内目标链接，仅允许校内 HTTPS 服务、直连 ehall.ujs.edu.cn 或有效 WebVPN 地址"
                                         return true
                                     }
                                     blockedNotice = null

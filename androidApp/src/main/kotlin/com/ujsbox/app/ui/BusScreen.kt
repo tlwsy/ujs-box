@@ -1,6 +1,5 @@
 package com.ujsbox.app.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,17 +26,24 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetScaffoldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.R
@@ -58,9 +64,58 @@ import com.ujsbox.feature.bus.BusPreset
 import com.ujsbox.feature.bus.BusUiEvent
 import com.ujsbox.feature.bus.BusUiState
 import com.ujsbox.feature.bus.BusViewModel
+import com.ujsbox.feature.bus.CampusMapBounds
+import com.ujsbox.feature.bus.UjsCampusMap
 import java.util.Locale
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
+import org.maplibre.geojson.Point
 
 private val BusDrawerPeekHeight = UjsSpacing.xxxl * 6
+private const val ROUTE_SOURCE_ID = "ujs-campus-route-source"
+private const val STOPS_SOURCE_ID = "ujs-campus-stops-source"
+private const val VEHICLES_SOURCE_ID = "ujs-campus-vehicles-source"
+private const val ROUTE_LAYER_ID = "ujs-campus-route-layer"
+private const val STOPS_LAYER_ID = "ujs-campus-stops-layer"
+private const val VEHICLES_LAYER_ID = "ujs-campus-vehicles-layer"
+
+private val OsmCampusStyleJson = """
+{
+  "version": 8,
+  "sources": {
+    "osm": {
+      "type": "raster",
+      "tiles": ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+      "tileSize": 256,
+      "attribution": "© OpenStreetMap contributors",
+      "minzoom": 13,
+      "maxzoom": 19
+    }
+  },
+  "layers": [
+    {
+      "id": "osm-tiles",
+      "type": "raster",
+      "source": "osm",
+      "minzoom": 0,
+      "maxzoom": 22
+    }
+  ]
+}
+""".trimIndent()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,8 +127,10 @@ fun BusScreen(
     val scaffoldState = rememberBottomSheetScaffoldState()
     var searchText by rememberSaveable { mutableStateOf("") }
     var previousContentQuery by rememberSaveable { mutableStateOf("") }
+    var recenterTrigger by remember { mutableIntStateOf(0) }
 
-    val contentQuery = (state as? BusUiState.Content)?.query
+    val contentState = state as? BusUiState.Content
+    val contentQuery = contentState?.query
     LaunchedEffect(contentQuery) {
         if (contentQuery != null) {
             if (previousContentQuery.isNotEmpty() && contentQuery.isEmpty() && searchText.isNotEmpty()) {
@@ -83,13 +140,19 @@ fun BusScreen(
         }
     }
 
-    val statusBadgeText = when (val current = state) {
-        is BusUiState.Content -> when {
-            current.isLiveTelemetry -> "MapLibre + OSM · 实时车辆位置"
-            current.isOfflineCached -> "MapLibre + OSM · 上次缓存位置"
-            else -> "MapLibre + OSM · 镇江/江大参考线路目录"
+    val statusBadgeText = when (contentState) {
+        null -> "OSM 校内底图 · 江苏大学校内公交"
+        else -> when {
+            contentState.isLiveTelemetry -> "OSM 校内底图 · 校车实时位置"
+            contentState.isOfflineCached -> "OSM 校内底图 · 上次缓存位置"
+            else -> "OSM 校内底图 · 博学线 / 求是线 / 明德线"
         }
-        else -> "MapLibre + OSM · 只读公交出行"
+    }
+
+    val activeBounds = contentState?.campusBounds ?: UjsCampusMap.bounds
+    val displayedLines = contentState?.lines.orEmpty()
+    val focusedLine = contentState?.let { content ->
+        content.lines.firstOrNull { it.lineId == content.selectedLineId } ?: content.lines.firstOrNull()
     }
 
     BottomSheetScaffold(
@@ -105,7 +168,7 @@ fun BusScreen(
                     .padding(bottom = UjsSpacing.lg),
             ) {
                 Text(
-                    text = "只读实时公交",
+                    text = "江大校内公交（只读）",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
@@ -120,9 +183,9 @@ fun BusScreen(
                     ) {
                         UjsEmptyStateView(
                             iconRes = R.drawable.ic_directions_bus,
-                            title = "暂无线路实时数据",
-                            description = "仅展示实时线路与到站状态（不含乘车码与支付），请点击刷新加载镇江/江大线路。",
-                            actionLabel = "刷新公交数据",
+                            title = "暂无校内公交数据",
+                            description = "仅显示江苏大学校内专线（博学线、求是线、明德线），请点击刷新加载校内线路。",
+                            actionLabel = "刷新校内公交",
                             onAction = { viewModel.onEvent(BusUiEvent.Refresh) },
                         )
                         if (BuildConfig.DEBUG) {
@@ -131,7 +194,7 @@ fun BusScreen(
                                 shape = UjsRadius.capsuleShape,
                                 modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
                             ) {
-                                Text("加载示例线路")
+                                Text("加载校内示例线路")
                             }
                         }
                     }
@@ -150,7 +213,7 @@ fun BusScreen(
                                 searchText = next
                                 viewModel.onEvent(BusUiEvent.UpdateQuery(next))
                             },
-                            placeholder = { Text("搜索线路号、方向或站点") },
+                            placeholder = { Text("搜索博学线、求是线、明德线或校内站点") },
                             singleLine = true,
                             leadingIcon = {
                                 Icon(
@@ -213,7 +276,7 @@ fun BusScreen(
                                         }
                                     }
                                     Text(
-                                        text = current.inlineNotice?.takeIf { it.isNotBlank() } ?: "正在显示参考公交线路。",
+                                        text = current.inlineNotice?.takeIf { it.isNotBlank() } ?: "正在显示江苏大学校内公交线路。",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -224,8 +287,8 @@ fun BusScreen(
                         if (current.lines.isEmpty()) {
                             UjsEmptyStateView(
                                 iconRes = R.drawable.ic_directions_bus,
-                                title = if (current.query.isNotBlank()) "未找到匹配「${current.query}」的线路" else "暂无可用线路",
-                                description = "可尝试输入 201、202、D1 或站名“江苏大学中门”“汝山”。",
+                                title = if (current.query.isNotBlank()) "未找到匹配「${current.query}」的校内线路" else "暂无可用校内线路",
+                                description = "可尝试搜索博学线、求是线、明德线或“六食堂”“图书馆”“三山楼”。",
                                 actionLabel = if (current.query.isNotBlank()) "清空搜索" else "刷新",
                                 onAction = {
                                     if (current.query.isNotBlank()) {
@@ -264,7 +327,13 @@ fun BusScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            OsmMapCanvasPlaceholder(modifier = Modifier.fillMaxSize())
+            UjsCampusOsmMap(
+                campusBounds = activeBounds,
+                focusedLine = focusedLine,
+                allLines = displayedLines,
+                recenterTrigger = recenterTrigger,
+                modifier = Modifier.fillMaxSize(),
+            )
 
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -292,17 +361,36 @@ fun BusScreen(
                 }
             }
 
-            FilledTonalIconButton(
-                onClick = { viewModel.onEvent(BusUiEvent.Refresh) },
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(UjsSpacing.lg)
-                    .defaultMinSize(minWidth = UjsTouchTarget.minimum, minHeight = UjsTouchTarget.minimum),
+                    .padding(UjsSpacing.lg),
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_refresh),
-                    contentDescription = stringResource(R.string.cd_refresh),
-                )
+                FilledTonalIconButton(
+                    onClick = { recenterTrigger += 1 },
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = UjsTouchTarget.minimum,
+                        minHeight = UjsTouchTarget.minimum,
+                    ),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_my_location),
+                        contentDescription = stringResource(R.string.cd_recenter_campus),
+                    )
+                }
+                FilledTonalIconButton(
+                    onClick = { viewModel.onEvent(BusUiEvent.Refresh) },
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = UjsTouchTarget.minimum,
+                        minHeight = UjsTouchTarget.minimum,
+                    ),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_refresh),
+                        contentDescription = stringResource(R.string.cd_refresh),
+                    )
+                }
             }
         }
     }
@@ -336,7 +424,7 @@ private fun BusLineCard(
                     verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
                 ) {
                     Text(
-                        text = "${line.lineNumber} 路",
+                        text = line.lineNumber,
                         style = MaterialTheme.typography.titleMedium.tabularNumbers(),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -373,7 +461,7 @@ private fun BusLineCard(
                 if (line.stops.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
                         Text(
-                            text = "关联站点",
+                            text = "沿途站点",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -390,7 +478,7 @@ private fun BusLineCard(
                 val locText = line.nearestVehicleLocation?.let { loc ->
                     val prefix = if (line.isLiveTelemetry) "实时车辆" else "历史记录位置"
                     "$prefix · ${formatWgs84Label(loc)}"
-                } ?: "未收到实时车辆坐标（OSM 底图接入于 Phase 4 完成）"
+                } ?: "尚未接入实时校车定位，地图仅展示江苏大学校园区域与站点"
                 Text(
                     text = locText,
                     style = MaterialTheme.typography.bodySmall.tabularNumbers(),
@@ -401,46 +489,254 @@ private fun BusLineCard(
     }
 }
 
-private fun formatWgs84Label(point: GeoPoint): String {
-    val wgs84 = if (point.coordinateSystem == CoordinateSystem.GCJ02) {
+@Composable
+private fun UjsCampusOsmMap(
+    campusBounds: CampusMapBounds,
+    focusedLine: BusLineSummary?,
+    allLines: List<BusLineSummary>,
+    recenterTrigger: Int,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val semantic = LocalUjsSemanticColors.current
+    val routeColorInt = MaterialTheme.colorScheme.primary.toArgb()
+    val stopFillColorInt = MaterialTheme.colorScheme.surface.toArgb()
+    val vehicleColorInt = MaterialTheme.colorScheme.tertiary.toArgb()
+    val vehicleStrokeInt = MaterialTheme.colorScheme.onTertiary.toArgb()
+
+    val mapView = remember {
+        MapView(context).apply {
+            setBackgroundColor(semantic.mapPlaceholderBackground.toArgb())
+            onCreate(null)
+        }
+    }
+    var mapController by remember { mutableStateOf<MapLibreMap?>(null) }
+    var loadedStyle by remember { mutableStateOf<Style?>(null) }
+
+    val routeCollection = remember(focusedLine) { buildRouteFeatureCollection(focusedLine) }
+    val stopsCollection = remember(focusedLine) { buildStopsFeatureCollection(focusedLine) }
+    val vehiclesCollection = remember(allLines) { buildVehiclesFeatureCollection(allLines) }
+
+    DisposableEffect(lifecycleOwner, mapView) {
+        var started = false
+        var resumed = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    mapView.onStart()
+                    started = true
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (!started) {
+                        mapView.onStart()
+                        started = true
+                    }
+                    mapView.onResume()
+                    resumed = true
+                }
+                Lifecycle.Event.ON_PAUSE -> if (resumed) {
+                    mapView.onPause()
+                    resumed = false
+                }
+                Lifecycle.Event.ON_STOP -> if (started) {
+                    mapView.onStop()
+                    started = false
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            if (resumed) {
+                mapView.onPause()
+            }
+            if (started) {
+                mapView.onStop()
+            }
+            mapView.onDestroy()
+        }
+    }
+
+    LaunchedEffect(mapView) {
+        mapView.getMapAsync { map ->
+            mapController = map
+            applyCampusBoundsCamera(map, campusBounds, animate = false)
+            map.uiSettings.isRotateGesturesEnabled = false
+            map.uiSettings.isTiltGesturesEnabled = false
+            map.setStyle(Style.Builder().fromJson(OsmCampusStyleJson)) { style ->
+                ensureCampusOverlayLayers(
+                    style = style,
+                    routeColorInt = routeColorInt,
+                    stopFillColorInt = stopFillColorInt,
+                    vehicleColorInt = vehicleColorInt,
+                    vehicleStrokeInt = vehicleStrokeInt,
+                    routeCollection = routeCollection,
+                    stopsCollection = stopsCollection,
+                    vehiclesCollection = vehiclesCollection,
+                )
+                loadedStyle = style
+            }
+        }
+    }
+
+    LaunchedEffect(loadedStyle, routeCollection, stopsCollection, vehiclesCollection) {
+        val style = loadedStyle ?: return@LaunchedEffect
+        ensureCampusOverlayLayers(
+            style = style,
+            routeColorInt = routeColorInt,
+            stopFillColorInt = stopFillColorInt,
+            vehicleColorInt = vehicleColorInt,
+            vehicleStrokeInt = vehicleStrokeInt,
+            routeCollection = routeCollection,
+            stopsCollection = stopsCollection,
+            vehiclesCollection = vehiclesCollection,
+        )
+    }
+
+    LaunchedEffect(recenterTrigger) {
+        if (recenterTrigger > 0) {
+            mapController?.let { map ->
+                applyCampusBoundsCamera(map, campusBounds, animate = true)
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { mapView },
+        modifier = modifier,
+    )
+}
+
+private fun applyCampusBoundsCamera(
+    map: MapLibreMap,
+    bounds: CampusMapBounds,
+    animate: Boolean,
+) {
+    val targetBounds = LatLngBounds.Builder()
+        .include(LatLng(bounds.southLat, bounds.westLon))
+        .include(LatLng(bounds.northLat, bounds.eastLon))
+        .build()
+    map.setLatLngBoundsForCameraTarget(targetBounds)
+    map.setMinZoomPreference(14.3)
+    map.setMaxZoomPreference(18.5)
+    val cameraPosition = CameraPosition.Builder()
+        .target(LatLng(bounds.center.latitude, bounds.center.longitude))
+        .zoom(15.2)
+        .build()
+    if (animate) {
+        map.easeCamera(CameraUpdateFactory.newCameraPosition(cameraPosition), 500)
+    } else {
+        map.moveCamera(CameraUpdateFactory.newCameraPosition(cameraPosition))
+    }
+}
+
+private fun ensureCampusOverlayLayers(
+    style: Style,
+    routeColorInt: Int,
+    stopFillColorInt: Int,
+    vehicleColorInt: Int,
+    vehicleStrokeInt: Int,
+    routeCollection: FeatureCollection,
+    stopsCollection: FeatureCollection,
+    vehiclesCollection: FeatureCollection,
+) {
+    val routeSource = style.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
+    if (routeSource != null) {
+        routeSource.setGeoJson(routeCollection)
+    } else {
+        style.addSource(GeoJsonSource(ROUTE_SOURCE_ID, routeCollection))
+    }
+
+    val stopsSource = style.getSourceAs<GeoJsonSource>(STOPS_SOURCE_ID)
+    if (stopsSource != null) {
+        stopsSource.setGeoJson(stopsCollection)
+    } else {
+        style.addSource(GeoJsonSource(STOPS_SOURCE_ID, stopsCollection))
+    }
+
+    val vehiclesSource = style.getSourceAs<GeoJsonSource>(VEHICLES_SOURCE_ID)
+    if (vehiclesSource != null) {
+        vehiclesSource.setGeoJson(vehiclesCollection)
+    } else {
+        style.addSource(GeoJsonSource(VEHICLES_SOURCE_ID, vehiclesCollection))
+    }
+
+    if (style.getLayer(ROUTE_LAYER_ID) == null) {
+        style.addLayer(
+            LineLayer(ROUTE_LAYER_ID, ROUTE_SOURCE_ID).apply {
+                setProperties(
+                    PropertyFactory.lineColor(routeColorInt),
+                    PropertyFactory.lineWidth(4.5f),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                )
+            }
+        )
+    }
+    if (style.getLayer(STOPS_LAYER_ID) == null) {
+        style.addLayer(
+            CircleLayer(STOPS_LAYER_ID, STOPS_SOURCE_ID).apply {
+                setProperties(
+                    PropertyFactory.circleColor(stopFillColorInt),
+                    PropertyFactory.circleRadius(6f),
+                    PropertyFactory.circleStrokeWidth(2.5f),
+                    PropertyFactory.circleStrokeColor(routeColorInt),
+                )
+            }
+        )
+    }
+    if (style.getLayer(VEHICLES_LAYER_ID) == null) {
+        style.addLayer(
+            CircleLayer(VEHICLES_LAYER_ID, VEHICLES_SOURCE_ID).apply {
+                setProperties(
+                    PropertyFactory.circleColor(vehicleColorInt),
+                    PropertyFactory.circleRadius(8f),
+                    PropertyFactory.circleStrokeWidth(2f),
+                    PropertyFactory.circleStrokeColor(vehicleStrokeInt),
+                )
+            }
+        )
+    }
+}
+
+private fun buildRouteFeatureCollection(line: BusLineSummary?): FeatureCollection {
+    val points = line?.stops
+        ?.mapNotNull { stop -> toWgs84GeoPoint(stop.location) }
+        ?.map { point -> Point.fromLngLat(point.longitude, point.latitude) }
+        .orEmpty()
+    if (points.size < 2) {
+        return FeatureCollection.fromFeatures(emptyList())
+    }
+    return FeatureCollection.fromFeature(Feature.fromGeometry(LineString.fromLngLats(points)))
+}
+
+private fun buildStopsFeatureCollection(line: BusLineSummary?): FeatureCollection {
+    val features = line?.stops
+        ?.mapNotNull { stop -> toWgs84GeoPoint(stop.location) }
+        ?.map { point -> Feature.fromGeometry(Point.fromLngLat(point.longitude, point.latitude)) }
+        .orEmpty()
+    return FeatureCollection.fromFeatures(features)
+}
+
+private fun buildVehiclesFeatureCollection(lines: List<BusLineSummary>): FeatureCollection {
+    val features = lines
+        .mapNotNull { line -> toWgs84GeoPoint(line.nearestVehicleLocation) }
+        .map { point -> Feature.fromGeometry(Point.fromLngLat(point.longitude, point.latitude)) }
+    return FeatureCollection.fromFeatures(features)
+}
+
+private fun toWgs84GeoPoint(point: GeoPoint?): GeoPoint? {
+    if (point == null) return null
+    return if (point.coordinateSystem == CoordinateSystem.GCJ02) {
         CoordinateConverter.gcj02ToWgs84(point)
     } else {
         point
     }
-    return String.format(Locale.US, "WGS-84 %.5f, %.5f", wgs84.latitude, wgs84.longitude)
 }
 
-@Composable
-private fun OsmMapCanvasPlaceholder(modifier: Modifier = Modifier) {
-    val semantic = LocalUjsSemanticColors.current
-    val routeColor = MaterialTheme.colorScheme.primary
-
-    Canvas(modifier = modifier) {
-        drawRect(color = semantic.mapPlaceholderBackground)
-        val step = size.minDimension / 6f
-        if (step > 0f) {
-            var x = step
-            while (x < size.width) {
-                drawLine(semantic.mapGridStroke, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2f)
-                x += step
-            }
-            var y = step
-            while (y < size.height) {
-                drawLine(semantic.mapGridStroke, Offset(0f, y), Offset(size.width, y), strokeWidth = 2f)
-                y += step
-            }
-        }
-        drawLine(
-            color = routeColor,
-            start = Offset(size.width * 0.2f, size.height * 0.65f),
-            end = Offset(size.width * 0.8f, size.height * 0.35f),
-            strokeWidth = 10f,
-            cap = StrokeCap.Round,
-        )
-        drawCircle(
-            color = routeColor,
-            radius = 18f,
-            center = Offset(size.width * 0.52f, size.height * 0.49f),
-        )
-    }
+private fun formatWgs84Label(point: GeoPoint): String {
+    val wgs84 = toWgs84GeoPoint(point) ?: point
+    return String.format(Locale.US, "WGS-84 %.5f, %.5f", wgs84.latitude, wgs84.longitude)
 }

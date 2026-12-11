@@ -1,6 +1,9 @@
 package com.ujsbox.app.ui
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -50,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -71,6 +75,7 @@ import com.ujsbox.feature.pangguai.PangguaiPreset
 import com.ujsbox.feature.pangguai.PangguaiUiEvent
 import com.ujsbox.feature.pangguai.PangguaiUiState
 import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.quzhi.QUZHI_ALIPAY_MINIPROGRAM_URI
 import com.ujsbox.feature.quzhi.QuzhiAccountState
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.quzhi.WaterChannel
@@ -78,6 +83,7 @@ import com.ujsbox.feature.quzhi.WaterSessionSnapshot
 import com.ujsbox.feature.quzhi.WaterSessionUiEvent
 import com.ujsbox.feature.quzhi.WaterSessionUiState
 import com.ujsbox.feature.quzhi.WaterStopTrigger
+import kotlinx.coroutines.delay
 
 private val MacIdentifierRegex = Regex("(?i)([0-9a-f]{2}[:-]){5}[0-9a-f]{2}|[0-9a-f]{12}")
 
@@ -667,7 +673,13 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
         ) {
             QuzhiLoginSheetContent(
                 accountState = accountState,
-                onSubmit = { phone, password ->
+                onRequestSmsCode = { phone ->
+                    viewModel.onEvent(WaterSessionUiEvent.RequestSmsCode(phone))
+                },
+                onLoginWithSms = { phone, smsCode ->
+                    viewModel.onEvent(WaterSessionUiEvent.LoginWithSms(phone, smsCode))
+                },
+                onLoginWithPassword = { phone, password ->
                     viewModel.onEvent(WaterSessionUiEvent.Login(phone, password))
                 },
                 onClose = { showLoginSheet = false },
@@ -683,6 +695,9 @@ private fun QuzhiAccountCard(
     onRefreshAccount: () -> Unit,
     onSignOut: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var alipayNotice by remember { mutableStateOf<String?>(null) }
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = UjsRadius.cardShape,
@@ -709,7 +724,7 @@ private fun QuzhiAccountCard(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "凭据与校园身份彻底隔离，直连趣智官方服务。",
+                                text = "支持短信验证码免密登录（兼容支付宝小程序注册账号），凭据与校内身份隔离。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -720,6 +735,62 @@ private fun QuzhiAccountCard(
                             modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
                         ) {
                             Text("登录趣智")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (!launchQuzhiAlipayMiniProgram(context)) {
+                                alipayNotice = "未检测到支付宝客户端，请在支付宝内搜索「趣智校园」。"
+                            } else {
+                                alipayNotice = null
+                            }
+                        },
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_open_in_new),
+                                contentDescription = null,
+                                modifier = Modifier.size(UjsSpacing.lg),
+                            )
+                            Text("打开支付宝「趣智校园」小程序")
+                        }
+                    }
+                }
+
+                is QuzhiAccountState.SmsCodeSent -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                        ) {
+                            Text(
+                                text = "短信验证码已发送",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "已发送至 ${accountState.maskedPhone}，请输入验证码完成登录。",
+                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Button(
+                            onClick = onOpenLogin,
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text("继续登录")
                         }
                     }
                 }
@@ -766,6 +837,31 @@ private fun QuzhiAccountCard(
                             }
                         }
                     }
+                    OutlinedButton(
+                        onClick = {
+                            if (!launchQuzhiAlipayMiniProgram(context)) {
+                                alipayNotice = "未检测到支付宝客户端，请在支付宝内搜索「趣智校园」。"
+                            } else {
+                                alipayNotice = null
+                            }
+                        },
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_open_in_new),
+                                contentDescription = null,
+                                modifier = Modifier.size(UjsSpacing.lg),
+                            )
+                            Text("打开支付宝「趣智校园」小程序")
+                        }
+                    }
                 }
 
                 is QuzhiAccountState.Error -> {
@@ -791,6 +887,14 @@ private fun QuzhiAccountCard(
                     }
                 }
             }
+
+            alipayNotice?.let { note ->
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -798,12 +902,30 @@ private fun QuzhiAccountCard(
 @Composable
 private fun QuzhiLoginSheetContent(
     accountState: QuzhiAccountState,
-    onSubmit: (String, String) -> Unit,
+    onRequestSmsCode: (String) -> Unit,
+    onLoginWithSms: (String, String) -> Unit,
+    onLoginWithPassword: (String, String) -> Unit,
     onClose: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var loginTab by rememberSaveable { mutableIntStateOf(0) }
     var phone by rememberSaveable { mutableStateOf("") }
+    var smsCode by rememberSaveable { mutableStateOf("") }
+    var cooldownSeconds by rememberSaveable { mutableIntStateOf(0) }
     val passwordState = rememberTextFieldState()
     var passwordVisible by remember { mutableStateOf(false) }
+    var alipayNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(cooldownSeconds) {
+        if (cooldownSeconds > 0) {
+            delay(1_000L)
+            cooldownSeconds -= 1
+        }
+    }
+
+    val normalizedPhone = phone.trim()
+    val phoneValid = normalizedPhone.length == 11 && normalizedPhone.all { it.isDigit() }
+    val tabs = listOf("短信登录（推荐）", "密码登录")
 
     Column(
         modifier = Modifier
@@ -819,11 +941,49 @@ private fun QuzhiLoginSheetContent(
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
         )
-        Text(
-            text = "凭据仅经由系统安全存储加密保存在 QUZHI 命名空间，不与校内账号或胖乖洗衣互通。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            tabs.forEachIndexed { index, label ->
+                SegmentedButton(
+                    selected = loginTab == index,
+                    onClick = { loginTab = index },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = tabs.size),
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text(label)
+                }
+            }
+        }
+
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = UjsRadius.cardShape,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = "支付宝授权受开放平台应用签名限制，无法由第三方 App 直接拉起；支付宝「趣智校园」小程序用户可直接用绑定手机号通过短信验证码免密登录同一账号。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(UjsSpacing.md),
+            )
+        }
+
+        if (accountState is QuzhiAccountState.SmsCodeSent) {
+            val semantic = LocalUjsSemanticColors.current
+            Surface(
+                color = semantic.successContainer,
+                contentColor = semantic.onSuccessContainer,
+                shape = UjsRadius.cardShape,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "验证码已发送至 ${accountState.maskedPhone}，请输入 6 位短信验证码。",
+                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                    modifier = Modifier.padding(UjsSpacing.md),
+                )
+            }
+        }
+
         if (accountState is QuzhiAccountState.Error) {
             Text(
                 text = accountState.error.toReadableMessage(),
@@ -831,52 +991,143 @@ private fun QuzhiLoginSheetContent(
                 color = MaterialTheme.colorScheme.error,
             )
         }
+
         OutlinedTextField(
             value = phone,
-            onValueChange = { phone = it },
+            onValueChange = { next ->
+                phone = next.filter { it.isDigit() }.take(11)
+            },
             label = { Text("手机号") },
+            placeholder = { Text("11 位绑定手机号") },
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyLarge.tabularNumbers(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedSecureTextField(
-            state = passwordState,
-            label = { Text("趣智密码") },
-            textObfuscationMode = if (passwordVisible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            trailingIcon = {
-                IconButton(
-                    onClick = { passwordVisible = !passwordVisible },
-                    modifier = Modifier.defaultMinSize(
-                        minWidth = UjsTouchTarget.minimum,
-                        minHeight = UjsTouchTarget.minimum,
-                    ),
+
+        if (loginTab == 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = smsCode,
+                    onValueChange = { next ->
+                        smsCode = next.filter { it.isDigit() }.take(6)
+                    },
+                    label = { Text("短信验证码") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.tabularNumbers(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    onClick = {
+                        cooldownSeconds = 60
+                        onRequestSmsCode(normalizedPhone)
+                    },
+                    enabled = phoneValid && cooldownSeconds == 0,
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
                 ) {
-                    Icon(
-                        painter = painterResource(
-                            if (passwordVisible) R.drawable.ic_visibility_off else R.drawable.ic_visibility
-                        ),
-                        contentDescription = stringResource(R.string.cd_toggle_password),
+                    Text(
+                        text = if (cooldownSeconds > 0) "${cooldownSeconds}s" else "获取验证码",
+                        style = MaterialTheme.typography.labelLarge.tabularNumbers(),
                     )
                 }
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Button(
+            }
+
+            Button(
+                onClick = { onLoginWithSms(normalizedPhone, smsCode.trim()) },
+                enabled = phoneValid && smsCode.trim().length >= 4,
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text("验证码登录")
+            }
+        } else {
+            OutlinedSecureTextField(
+                state = passwordState,
+                label = { Text("趣智密码") },
+                textObfuscationMode = if (passwordVisible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = {
+                    IconButton(
+                        onClick = { passwordVisible = !passwordVisible },
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = UjsTouchTarget.minimum,
+                            minHeight = UjsTouchTarget.minimum,
+                        ),
+                    ) {
+                        Icon(
+                            painter = painterResource(
+                                if (passwordVisible) R.drawable.ic_visibility_off else R.drawable.ic_visibility
+                            ),
+                            contentDescription = stringResource(R.string.cd_toggle_password),
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = {
+                    val password = passwordState.text.toString()
+                    passwordState.edit { replace(0, length, "") }
+                    onLoginWithPassword(normalizedPhone, password)
+                },
+                enabled = phoneValid && passwordState.text.isNotBlank(),
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text("登录趣智")
+            }
+        }
+
+        OutlinedButton(
             onClick = {
-                val password = passwordState.text.toString()
-                passwordState.edit { replace(0, length, "") }
-                onSubmit(phone.trim(), password)
+                if (!launchQuzhiAlipayMiniProgram(context)) {
+                    alipayNotice = "未检测到支付宝客户端，请在支付宝内搜索「趣智校园」。"
+                } else {
+                    alipayNotice = null
+                }
             },
-            enabled = phone.isNotBlank() && passwordState.text.isNotBlank(),
             shape = UjsRadius.capsuleShape,
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = UjsTouchTarget.minimum),
         ) {
-            Text("登录趣智")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_open_in_new),
+                    contentDescription = null,
+                    modifier = Modifier.size(UjsSpacing.lg),
+                )
+                Text("打开支付宝「趣智校园」小程序")
+            }
         }
+
+        alipayNotice?.let { note ->
+            Text(
+                text = note,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Text(
+            text = "凭据仅经由系统安全存储加密保存在 QUZHI 命名空间，不与校内账号或胖乖洗衣互通。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
         TextButton(
             onClick = onClose,
             modifier = Modifier
@@ -886,6 +1137,16 @@ private fun QuzhiLoginSheetContent(
             Text("取消")
         }
     }
+}
+
+private fun launchQuzhiAlipayMiniProgram(context: Context): Boolean {
+    val uri = Uri.parse(QUZHI_ALIPAY_MINIPROGRAM_URI)
+    val explicit = Intent(Intent.ACTION_VIEW, uri).apply {
+        setPackage("com.eg.android.AlipayGphone")
+    }
+    if (runCatching { context.startActivity(explicit) }.isSuccess) return true
+    val fallback = Intent(Intent.ACTION_VIEW, uri)
+    return runCatching { context.startActivity(fallback) }.isSuccess
 }
 
 @Composable

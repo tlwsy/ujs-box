@@ -5,9 +5,12 @@ import com.ujsbox.core.network.NetworkPlatformContext
 import com.ujsbox.core.storage.DatabaseDriverFactory
 import com.ujsbox.shared.AppContainer
 import com.ujsbox.shared.PlatformDependencies
+import okhttp3.OkHttpClient
+import org.maplibre.android.MapLibre
+import org.maplibre.android.module.http.HttpRequestUtil
 
 /**
- * Owns the single shared KMP dependency container for the Android process.
+ * Owns the single shared KMP dependency container and MapLibre runtime setup for Android.
  */
 class UjsBoxApplication : Application() {
     val container: AppContainer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -17,6 +20,20 @@ class UjsBoxApplication : Application() {
                 network = NetworkPlatformContext(applicationContext),
             )
         )
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val tileHttpClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .header("User-Agent", "UJSBox/${BuildConfig.VERSION_NAME} (Android; ${BuildConfig.APPLICATION_ID})")
+                    .build()
+                chain.proceed(request)
+            }
+            .build()
+        HttpRequestUtil.setOkHttpClient(tileHttpClient)
+        MapLibre.getInstance(this)
     }
 
     override fun onTerminate() {
