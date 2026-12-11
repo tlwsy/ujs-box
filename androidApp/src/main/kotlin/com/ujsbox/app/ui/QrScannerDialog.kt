@@ -1,0 +1,578 @@
+package com.ujsbox.app.ui
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.LuminanceSource
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.multi.qrcode.QRCodeMultiReader
+import com.ujsbox.app.R
+import com.ujsbox.app.design.UjsRadius
+import com.ujsbox.app.design.UjsSpacing
+import com.ujsbox.app.design.UjsTouchTarget
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QrScannerDialog(
+    title: String,
+    hint: String,
+    onScanned: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val latestOnScanned by rememberUpdatedState(onScanned)
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val delivered = remember { AtomicBoolean(false) }
+
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var cameraUnavailable by remember { mutableStateOf(false) }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    val deliverScanOnce: (String) -> Unit = { raw ->
+        val cleaned = raw.trim()
+        if (cleaned.isNotEmpty() && delivered.compareAndSet(false, true)) {
+            latestOnScanned(cleaned)
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasCameraPermission = granted
+        if (!granted) {
+            statusNotice = "未授予相机权限，可直接从相册选择设备二维码图片。"
+        } else {
+            statusNotice = null
+        }
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            statusNotice = "正在识别图片中的二维码..."
+            val decoded = withContext(Dispatchers.Default) {
+                decodeQrFromUri(context, uri)
+            }
+            if (decoded != null) {
+                statusNotice = null
+                deliverScanOnce(decoded)
+            } else {
+                statusNotice = "未在所选图片中识别到二维码，请换一张清晰的机身二维码图片。"
+            }
+        }
+    }
+
+    val launchGalleryPicker = {
+        galleryLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasCameraPermission) {
+            permissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.defaultMinSize(
+                                minWidth = UjsTouchTarget.minimum,
+                                minHeight = UjsTouchTarget.minimum,
+                            ),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_close),
+                                contentDescription = stringResource(R.string.cd_close),
+                            )
+                        }
+                    },
+                    actions = {
+                        TextButton(
+                            onClick = launchGalleryPicker,
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_photo_library),
+                                    contentDescription = stringResource(R.string.cd_pick_qr_image),
+                                    modifier = Modifier.size(UjsSpacing.xl),
+                                )
+                                Text("相册识别")
+                            }
+                        }
+                    },
+                )
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(innerPadding),
+            ) {
+                if (hasCameraPermission && !cameraUnavailable) {
+                    CameraQrPreview(
+                        onCodeDetected = { raw ->
+                            if (delivered.compareAndSet(false, true)) {
+                                mainHandler.post { latestOnScanned(raw) }
+                            }
+                        },
+                        onCameraUnavailable = {
+                            cameraUnavailable = true
+                            statusNotice = "当前设备相机暂不可用，可从相册选择二维码图片识别。"
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    ScannerFallbackCard(
+                        hasCameraPermission = hasCameraPermission,
+                        cameraUnavailable = cameraUnavailable,
+                        hint = hint,
+                        onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                        onPickImage = launchGalleryPicker,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(UjsSpacing.lg),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(UjsSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                ) {
+                    statusNotice?.let { note ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            shape = UjsRadius.cardShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = note,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(UjsSpacing.md),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = UjsRadius.cardShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(UjsSpacing.lg),
+                            verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                        ) {
+                            Text(
+                                text = hint,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "支持相机实时扫码与相册二维码图片识别。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScannerFallbackCard(
+    hasCameraPermission: Boolean,
+    cameraUnavailable: Boolean,
+    hint: String,
+    onRequestPermission: () -> Unit,
+    onPickImage: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = UjsRadius.cardShape,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(UjsSpacing.xl),
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_qr_code_scanner),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(UjsTouchTarget.minimum),
+            )
+            Text(
+                text = if (!hasCameraPermission) "需要相机权限以实时扫码" else "当前设备相机暂不可用",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+                onClick = onPickImage,
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text("从相册选择二维码图片")
+            }
+            if (!hasCameraPermission && !cameraUnavailable) {
+                OutlinedButton(
+                    onClick = onRequestPermission,
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("授予相机权限")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraQrPreview(
+    onCodeDetected: (String) -> Unit,
+    onCameraUnavailable: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnDetected by rememberUpdatedState(onCodeDetected)
+    val latestOnUnavailable by rememberUpdatedState(onCameraUnavailable)
+    val previewView = remember {
+        PreviewView(context).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
+    }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    DisposableEffect(lifecycleOwner, previewView) {
+        var boundProvider: ProcessCameraProvider? = null
+        var disposed = false
+        val providerFuture = ProcessCameraProvider.getInstance(context)
+        val listener = Runnable {
+            if (disposed) return@Runnable
+            try {
+                val cameraProvider = providerFuture.get()
+                if (!cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                    latestOnUnavailable()
+                    return@Runnable
+                }
+                val preview = Preview.Builder().build().apply {
+                    surfaceProvider = previewView.surfaceProvider
+                }
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+                    .apply {
+                        setAnalyzer(analysisExecutor) { imageProxy ->
+                            decodeCameraImageProxy(imageProxy)?.let(latestOnDetected)
+                        }
+                    }
+                cameraProvider.unbindAll()
+                cameraProvider.bindToLifecycle(
+                    lifecycleOwner,
+                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    preview,
+                    analysis,
+                )
+                boundProvider = cameraProvider
+            } catch (_: Exception) {
+                latestOnUnavailable()
+            }
+        }
+        providerFuture.addListener(listener, ContextCompat.getMainExecutor(context))
+
+        onDispose {
+            disposed = true
+            runCatching { boundProvider?.unbindAll() }
+            analysisExecutor.shutdown()
+        }
+    }
+
+    AndroidView(
+        factory = { previewView },
+        modifier = modifier,
+    )
+}
+
+private val SupportedBarcodeFormats = listOf(
+    BarcodeFormat.QR_CODE,
+    BarcodeFormat.DATA_MATRIX,
+    BarcodeFormat.CODE_128,
+    BarcodeFormat.CODE_39,
+)
+
+private fun decodeCameraImageProxy(imageProxy: ImageProxy): String? {
+    try {
+        val plane = imageProxy.planes.firstOrNull() ?: return null
+        val buffer = plane.buffer
+        val bytes = ByteArray(buffer.remaining())
+        buffer.get(bytes)
+        val width = imageProxy.width
+        val height = imageProxy.height
+        val rowStride = plane.rowStride
+        if (width <= 0 || height <= 0 || rowStride < width ||
+            (height - 1L) * rowStride + width > bytes.size
+        ) {
+            return null
+        }
+        val rotated = rotateLuminance(
+            bytes = bytes,
+            width = width,
+            height = height,
+            degrees = imageProxy.imageInfo.rotationDegrees,
+            rowStride = rowStride,
+        )
+        val source = PlanarYUVLuminanceSource(
+            rotated.bytes,
+            rotated.rowStride,
+            rotated.height,
+            0,
+            0,
+            rotated.width,
+            rotated.height,
+            false,
+        )
+        return decodeZxingSource(source, tryHarder = false)
+    } catch (_: Exception) {
+        return null
+    } finally {
+        imageProxy.close()
+    }
+}
+
+private fun decodeQrFromUri(context: Context, uri: Uri): String? {
+    val decodedBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream)
+    } ?: return null
+
+    val maxSide = 1600
+    val scale = minOf(1f, maxSide.toFloat() / maxOf(decodedBitmap.width, decodedBitmap.height))
+    val scaled = if (scale < 1f) {
+        Bitmap.createScaledBitmap(
+            decodedBitmap,
+            (decodedBitmap.width * scale).toInt().coerceAtLeast(1),
+            (decodedBitmap.height * scale).toInt().coerceAtLeast(1),
+            true,
+        )
+    } else {
+        decodedBitmap
+    }
+    return try {
+        val width = scaled.width
+        val height = scaled.height
+        val pixels = IntArray(width * height)
+        scaled.getPixels(pixels, 0, width, 0, 0, width, height)
+        decodeZxingSource(RGBLuminanceSource(width, height, pixels), tryHarder = true)
+    } catch (_: Exception) {
+        null
+    } finally {
+        if (scaled !== decodedBitmap) {
+            scaled.recycle()
+        }
+        decodedBitmap.recycle()
+    }
+}
+
+private fun decodeZxingSource(source: LuminanceSource, tryHarder: Boolean): String? {
+    val hints = mutableMapOf<DecodeHintType, Any>(
+        DecodeHintType.POSSIBLE_FORMATS to SupportedBarcodeFormats,
+    )
+    if (tryHarder) {
+        hints[DecodeHintType.TRY_HARDER] = true
+    }
+    val reader = MultiFormatReader().apply { setHints(hints) }
+    try {
+        val normal = BinaryBitmap(HybridBinarizer(source))
+        runCatching { reader.decodeWithState(normal).text?.trim() }
+            .getOrNull()
+            ?.takeIf(String::isNotEmpty)
+            ?.let { return it }
+
+        val inverted = BinaryBitmap(HybridBinarizer(source.invert()))
+        runCatching { reader.decodeWithState(inverted).text?.trim() }
+            .getOrNull()
+            ?.takeIf(String::isNotEmpty)
+            ?.let { return it }
+
+        val qrMultiReader = QRCodeMultiReader()
+        for (bitmap in listOf(normal, inverted)) {
+            val match = runCatching { qrMultiReader.decodeMultiple(bitmap, hints) }
+                .getOrNull()
+                ?.firstNotNullOfOrNull { it.text?.trim()?.takeIf(String::isNotEmpty) }
+            if (match != null) return match
+        }
+        return null
+    } finally {
+        reader.reset()
+    }
+}
+
+private class RotatedLuminance(
+    val bytes: ByteArray,
+    val width: Int,
+    val height: Int,
+    val rowStride: Int,
+)
+
+private fun rotateLuminance(
+    bytes: ByteArray,
+    width: Int,
+    height: Int,
+    degrees: Int,
+    rowStride: Int,
+): RotatedLuminance {
+    val deg = ((degrees % 360) + 360) % 360
+    if (deg != 90 && deg != 180 && deg != 270) {
+        return RotatedLuminance(bytes, width, height, rowStride)
+    }
+    val out = ByteArray(width * height)
+    when (deg) {
+        90 -> {
+            for (srcY in 0 until height) {
+                val start = srcY * rowStride
+                for (srcX in 0 until width) {
+                    out[srcX * height + height - 1 - srcY] = bytes[start + srcX]
+                }
+            }
+            return RotatedLuminance(out, height, width, height)
+        }
+        180 -> {
+            for (srcY in 0 until height) {
+                val start = srcY * rowStride
+                val destination = (height - srcY) * width - 1
+                for (srcX in 0 until width) {
+                    out[destination - srcX] = bytes[start + srcX]
+                }
+            }
+            return RotatedLuminance(out, width, height, width)
+        }
+        else -> {
+            for (srcY in 0 until height) {
+                val start = srcY * rowStride
+                for (srcX in 0 until width) {
+                    out[(width - 1 - srcX) * height + srcY] = bytes[start + srcX]
+                }
+            }
+            return RotatedLuminance(out, height, width, height)
+        }
+    }
+}

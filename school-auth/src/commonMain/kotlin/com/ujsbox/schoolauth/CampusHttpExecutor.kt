@@ -69,12 +69,18 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
         if (page.finalUrl == start) return false
         val original = if (page.viaWebVpn) urlRewriter.restore(page.finalUrl) ?: return false else page.finalUrl
         val u = trusted(original)
+        if (Url(start).parameters["service"] != null) {
+            return u.host == "ehall.ujs.edu.cn" && u.encodedPath == "/new/index.html" && !CasLoginFormParser.hasPasswordInput(page.body)
+        }
         return u.host != "webvpn.ujs.edu.cn" && !u.encodedPath.contains("login", true) &&
             !Regex("""type\s*=\s*['"]?password""", RegexOption.IGNORE_CASE).containsMatchIn(page.body) &&
             (u.host != "pass.ujs.edu.cn" || isCasSuccessPage(page))
     }
-    internal fun isCasSuccessPage(page: CampusResponse) = page.body.contains("登录成功") ||
-        page.body.contains("successfully logged in", true) || page.body.contains("/cas/logout", true)
+    internal fun isCasSuccessPage(page: CampusResponse): Boolean {
+        val upstream = if (page.viaWebVpn) urlRewriter.restore(page.finalUrl) ?: return false else page.finalUrl
+        return Url(upstream).host == "pass.ujs.edu.cn" && !page.requiresLogin && !CasLoginFormParser.hasPasswordInput(page.body) &&
+            listOf("登录成功", "successfully logged in", "/cas/logout", "安全退出", "注销", "personcenter").any { page.body.contains(it, true) }
+    }
     internal suspend fun captchaBytes(value: String): ByteArray {
         val url = trusted(value)
         if (url.host == "webvpn.ujs.edu.cn" && trusted(urlRewriter.restore(value) ?: protocolFailure()).host != "pass.ujs.edu.cn") protocolFailure()
@@ -111,7 +117,7 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
     private suspend fun request(start: String, form: Map<String, String>?, vpn: Boolean, strictTargets: Boolean): CampusResponse {
         var address = start
         var submit = form != null
-        repeat(8) {
+        repeat(12) {
             val dest = if (strictTargets) validateCampusTarget(address, urlRewriter) else trusted(address)
             if (vpn && dest.host != "webvpn.ujs.edu.cn") protocolFailure()
             // A gateway URL can itself encode a foreign upstream host.
@@ -127,7 +133,7 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
                     val body = response.bodyAsText()
                     val upstream = urlRewriter.restore(address)?.let(::Url) ?: dest
                     val login = upstream.host == "pass.ujs.edu.cn" && upstream.encodedPath.trimEnd('/') == "/cas/login" &&
-                        (Regex("""<input\b[^>]*\btype\s*=\s*['"]?password\b""", RegexOption.IGNORE_CASE).containsMatchIn(body) || CasLoginFormParser.parse(body) != null)
+                        (CasLoginFormParser.hasPasswordInput(body) || CasLoginFormParser.parse(body) != null)
                     return CampusResponse(status, address, body, vpn, start, login)
                 }
                 if (submit && status in listOf(307, 308)) protocolFailure()

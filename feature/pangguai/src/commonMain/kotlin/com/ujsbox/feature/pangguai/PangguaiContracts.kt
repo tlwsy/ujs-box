@@ -30,6 +30,8 @@ sealed interface PangguaiAuthState {
 sealed interface PangguaiUiEvent {
     class SendSmsCode(val phone: String) : PangguaiUiEvent { override fun toString() = "SendSmsCode([redacted])" }
     class VerifySmsLogin(val phone: String, val code: String) : PangguaiUiEvent { override fun toString() = "VerifySmsLogin([redacted])" }
+    data class BindDeviceByQr(val qrContent: String) : PangguaiUiEvent { override fun toString() = "BindDeviceByQr([redacted])" }
+    data class RemoveSavedDevice(val deviceId: String) : PangguaiUiEvent
     data object SignOut : PangguaiUiEvent
     data object Refresh : PangguaiUiEvent
     data class DebugSetState(val preset: PangguaiPreset) : PangguaiUiEvent
@@ -57,6 +59,7 @@ class PangguaiViewModel(private val entry: PangguaiModuleEntry, private val repo
         }
         screen.value = when (event) {
             is PangguaiUiEvent.SendSmsCode, is PangguaiUiEvent.VerifySmsLogin, PangguaiUiEvent.SignOut -> PangguaiUiState.Empty
+            is PangguaiUiEvent.BindDeviceByQr, is PangguaiUiEvent.RemoveSavedDevice -> screen.value
             PangguaiUiEvent.Refresh -> PangguaiUiState.Empty
             is PangguaiUiEvent.DebugSetState -> when (event.preset) {
                 PangguaiPreset.EMPTY -> PangguaiUiState.Empty

@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -85,6 +86,7 @@ import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
 private val BusDrawerPeekHeight = UjsSpacing.xxxl * 6
+private const val OPENFREEMAP_LIBERTY_STYLE_URI = "https://tiles.openfreemap.org/styles/liberty"
 private const val ROUTE_SOURCE_ID = "ujs-campus-route-source"
 private const val STOPS_SOURCE_ID = "ujs-campus-stops-source"
 private const val VEHICLES_SOURCE_ID = "ujs-campus-vehicles-source"
@@ -92,30 +94,40 @@ private const val ROUTE_LAYER_ID = "ujs-campus-route-layer"
 private const val STOPS_LAYER_ID = "ujs-campus-stops-layer"
 private const val VEHICLES_LAYER_ID = "ujs-campus-vehicles-layer"
 
-private val OsmCampusStyleJson = """
-{
-  "version": 8,
-  "sources": {
-    "osm": {
-      "type": "raster",
-      "tiles": ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
-      "tileSize": 256,
-      "attribution": "© OpenStreetMap contributors",
-      "minzoom": 13,
-      "maxzoom": 19
-    }
-  },
-  "layers": [
+private fun buildOsmFallbackStyleJson(backgroundColorInt: Int): String {
+    val backgroundHex = String.format(Locale.US, "#%06X", backgroundColorInt and 0xFFFFFF)
+    return """
     {
-      "id": "osm-tiles",
-      "type": "raster",
-      "source": "osm",
-      "minzoom": 0,
-      "maxzoom": 22
+      "version": 8,
+      "sources": {
+        "osm": {
+          "type": "raster",
+          "tiles": ["https://tile.openstreetmap.de/{z}/{x}/{y}.png"],
+          "tileSize": 256,
+          "attribution": "© OpenStreetMap contributors",
+          "minzoom": 13,
+          "maxzoom": 19
+        }
+      },
+      "layers": [
+        {
+          "id": "campus-background",
+          "type": "background",
+          "paint": {
+            "background-color": "$backgroundHex"
+          }
+        },
+        {
+          "id": "osm-tiles",
+          "type": "raster",
+          "source": "osm",
+          "minzoom": 0,
+          "maxzoom": 22
+        }
+      ]
     }
-  ]
+    """.trimIndent()
 }
-""".trimIndent()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -335,38 +347,40 @@ fun BusScreen(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = UjsRadius.capsuleShape,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(UjsSpacing.lg),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_directions_bus),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(UjsSpacing.xl),
-                    )
-                    Text(
-                        text = statusBadgeText,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-
             Row(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
                     .padding(UjsSpacing.lg),
                 horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_directions_bus),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(UjsSpacing.xl),
+                        )
+                        Text(
+                            text = statusBadgeText,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
                 FilledTonalIconButton(
                     onClick = { recenterTrigger += 1 },
                     modifier = Modifier.defaultMinSize(
@@ -504,10 +518,11 @@ private fun UjsCampusOsmMap(
     val stopFillColorInt = MaterialTheme.colorScheme.surface.toArgb()
     val vehicleColorInt = MaterialTheme.colorScheme.tertiary.toArgb()
     val vehicleStrokeInt = MaterialTheme.colorScheme.onTertiary.toArgb()
+    val placeholderBackgroundInt = semantic.mapPlaceholderBackground.toArgb()
 
     val mapView = remember {
         MapView(context).apply {
-            setBackgroundColor(semantic.mapPlaceholderBackground.toArgb())
+            setBackgroundColor(placeholderBackgroundInt)
             onCreate(null)
         }
     }
@@ -560,24 +575,35 @@ private fun UjsCampusOsmMap(
     }
 
     LaunchedEffect(mapView) {
+        var usedFallbackStyle = false
+        val applyOverlays: (Style) -> Unit = { style ->
+            ensureCampusOverlayLayers(
+                style = style,
+                routeColorInt = routeColorInt,
+                stopFillColorInt = stopFillColorInt,
+                vehicleColorInt = vehicleColorInt,
+                vehicleStrokeInt = vehicleStrokeInt,
+                routeCollection = routeCollection,
+                stopsCollection = stopsCollection,
+                vehiclesCollection = vehiclesCollection,
+            )
+            loadedStyle = style
+        }
+        mapView.addOnDidFailLoadingMapListener {
+            if (!usedFallbackStyle) {
+                usedFallbackStyle = true
+                mapController?.setStyle(
+                    Style.Builder().fromJson(buildOsmFallbackStyleJson(placeholderBackgroundInt)),
+                    applyOverlays,
+                )
+            }
+        }
         mapView.getMapAsync { map ->
             mapController = map
             applyCampusBoundsCamera(map, campusBounds, animate = false)
             map.uiSettings.isRotateGesturesEnabled = false
             map.uiSettings.isTiltGesturesEnabled = false
-            map.setStyle(Style.Builder().fromJson(OsmCampusStyleJson)) { style ->
-                ensureCampusOverlayLayers(
-                    style = style,
-                    routeColorInt = routeColorInt,
-                    stopFillColorInt = stopFillColorInt,
-                    vehicleColorInt = vehicleColorInt,
-                    vehicleStrokeInt = vehicleStrokeInt,
-                    routeCollection = routeCollection,
-                    stopsCollection = stopsCollection,
-                    vehiclesCollection = vehiclesCollection,
-                )
-                loadedStyle = style
-            }
+            map.setStyle(Style.Builder().fromUri(OPENFREEMAP_LIBERTY_STYLE_URI), applyOverlays)
         }
     }
 
@@ -619,11 +645,11 @@ private fun applyCampusBoundsCamera(
         .include(LatLng(bounds.northLat, bounds.eastLon))
         .build()
     map.setLatLngBoundsForCameraTarget(targetBounds)
-    map.setMinZoomPreference(14.3)
+    map.setMinZoomPreference(13.8)
     map.setMaxZoomPreference(18.5)
     val cameraPosition = CameraPosition.Builder()
         .target(LatLng(bounds.center.latitude, bounds.center.longitude))
-        .zoom(15.2)
+        .zoom(14.15)
         .build()
     if (animate) {
         map.easeCamera(CameraUpdateFactory.newCameraPosition(cameraPosition), 500)

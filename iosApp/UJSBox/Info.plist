@@ -31,10 +31,8 @@
 			</array>
 		</dict>
 	</array>
-	<key>LSApplicationQueriesSchemes</key>
-	<array>
-		<string>alipays</string>
-	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>用于扫描趣智饮水机与胖乖洗衣机机身二维码以绑定并使用设备。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSExceptionDomains</key>

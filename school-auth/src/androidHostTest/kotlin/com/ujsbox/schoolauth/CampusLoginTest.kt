@@ -16,8 +16,8 @@ import kotlin.test.*
 class CampusLoginTest {
     private val form = """<form><input name='execution' value='fixture-step'><input id='pwdEncryptSalt' value='0123456789abcdef'></form>"""
     private val url = "https://pass.ujs.edu.cn/cas/login"
-    private class Fixture(handler: MockRequestHandler) : AutoCloseable {
-        val storage = InMemorySecureStorage()
+    private val service = "http://ehall.ujs.edu.cn/login?service=http://ehall.ujs.edu.cn/new/index.html"
+    private class Fixture(val storage: InMemorySecureStorage = InMemorySecureStorage(), handler: MockRequestHandler) : AutoCloseable {
         val cookies = SecureCookiesStorage(storage, StorageNamespace.SCHOOL_AUTH)
         val client = HttpClient(MockEngine(handler)) { followRedirects = false; install(HttpCookies) { storage = cookies } }
         val http = CampusHttpExecutor(IsolatedHttpClient(NetworkNamespace.SCHOOL_AUTH, client, cookies), object : PlatformNetworkSignalProvider {
@@ -51,7 +51,9 @@ class CampusLoginTest {
         }.use { f ->
             f.cookies.addCookie(Url(url), Cookie("old", "fixture"))
             f.repo.openWebLogin("  fixture  ", true)
-            assertEquals("fixture", assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value).studentId)
+            val handoff = assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value)
+            assertEquals("fixture", handoff.studentId)
+            assertEquals(service, Url(handoff.loginUrl).parameters["service"])
             for (invalid in listOf(grant.copy(domain = "ujs.edu.cn.foreign.invalid"), grant.copy(name = "bad name"),
                 grant.copy(value = "bad;value"), grant.copy(path = "/a\nb"))) {
                 f.repo.completeWebLogin("fixture", true, false, url, listOf(grant, invalid))
@@ -64,12 +66,78 @@ class CampusLoginTest {
         }
     }
 
+    @Test fun serviceRedirectAndImportedCookiesSurviveRepositoryRestart() = runBlocking {
+        val storage = InMemorySecureStorage()
+        val landing = "http://ehall.ujs.edu.cn/new/index.html"
+        var verifications = 0
+        val handler: MockRequestHandler = { request ->
+            if (request.url.host == "pass.ujs.edu.cn") {
+                assertEquals(service, request.url.parameters["service"])
+                assertContains(request.headers[HttpHeaders.Cookie].orEmpty(), "CASTGC=fixture")
+                verifications++
+                respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, landing))
+            } else {
+                assertEquals(landing, request.url.toString())
+                assertNull(request.headers[HttpHeaders.Cookie])
+                respond("<script src='slidercaptcha.js'></script>")
+            }
+        }
+        Fixture(storage, handler).use { f ->
+            f.repo.completeWebLogin("fixture", true, false, landing, listOf(SyncedWebCookie("CASTGC", "fixture", "pass.ujs.edu.cn", "/cas", true, true)))
+            assertIs<CampusAuthUiState.Authenticated>(f.repo.authUiState.value)
+        }
+        Fixture(storage, handler).use { f ->
+            f.repo.restoreSession()
+            assertIs<CampusAuthUiState.Authenticated>(f.repo.authUiState.value)
+            f.repo.signOut()
+        }
+        assertEquals(2, verifications)
+        Fixture(storage, handler).use { f -> assertTrue(f.cookies.get(Url(url)).isEmpty()) }
+    }
+
+    @Test fun webVpnConfirmsViaServiceAcrossLongRedirectChain() = runBlocking {
+        val rewriter = WrdWebVpnUrlRewriter()
+        val ehall = "http://ehall.ujs.edu.cn"
+        var requests = 0
+        Fixture { req ->
+            assertEquals("webvpn.ujs.edu.cn", req.url.host)
+            val upstream = Url(assertNotNull(rewriter.restore(req.url.toString())))
+            val hop = requests++
+            when (hop) {
+                0, 1 -> {
+                    assertEquals(service, upstream.parameters["service"])
+                    if (hop == 0) respond(form) else respond("", HttpStatusCode.Found,
+                        headersOf(HttpHeaders.Location, rewriter.rewrite("$ehall/hop/2")))
+                }
+                in 2..9 -> respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location,
+                    rewriter.rewrite(if (hop == 9) "$ehall/new/index.html" else "$ehall/hop/${hop + 1}")))
+                else -> { assertEquals("/new/index.html", upstream.encodedPath); respond("校园门户") }
+            }
+        }.use { f ->
+            f.repo.setNetworkMode(CampusNetworkMode.WEBVPN)
+            f.repo.openWebLogin("fixture", false)
+            val page = assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value)
+            assertTrue(page.viaWebVpn)
+            f.repo.completeWebLogin("fixture", false, true, page.loginUrl,
+                listOf(SyncedWebCookie("CASTGC", "fixture", "webvpn.ujs.edu.cn", "/", true, true)))
+            assertIs<CampusAuthUiState.Authenticated>(f.repo.authUiState.value)
+            assertEquals(11, requests)
+        }
+    }
+
+    @Test fun sliderScriptOnPostAuthShellIsNotALoginForm() {
+        val shell = "<script src='slidercaptcha.js'></script><a href='/personCenter'>安全退出</a>"
+        assertNull(CasLoginFormParser.parse(shell))
+        assertNotNull(CasLoginFormParser.parse("$shell<input type='password'>"))
+    }
+
     @Test fun rejectedOrUnrecognizedPageWipesEvenCapturedGrant() = runBlocking {
-        for (body in listOf(form, "unknown response")) Fixture { respond(body) }.use { f ->
+        for (body in listOf(form, "unknown response", "安全退出<input type=password>")) Fixture { respond(body) }.use { f ->
             f.repo.completeWebLogin("", false, false, "", listOf(SyncedWebCookie("CASTGC", "fixture", "pass.ujs.edu.cn", "/", true, true)))
             assertIs<DomainError.AuthExpired>(assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error)
             assertEquals(CampusAuthSessionState.SignedOut, f.repo.state.value); assertNull(f.repo.cacheScope.value)
             assertNull(f.storage.read(StorageNamespace.SCHOOL_AUTH, "sessionStudentId")); assertTrue(f.cookies.get(Url(url)).isEmpty())
+            assertTrue(SecureCookiesStorage(f.storage, StorageNamespace.SCHOOL_AUTH).get(Url(url)).isEmpty())
         }
     }
 

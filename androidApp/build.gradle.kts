@@ -38,4 +38,9 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.maplibre.android)
     implementation(libs.okhttp)
+    implementation(libs.camerax.core)
+    implementation(libs.camerax.camera2)
+    implementation(libs.camerax.lifecycle)
+    implementation(libs.camerax.view)
+    implementation(libs.zxing.core)
 }

@@ -66,6 +66,7 @@ class Phase3VendorContainerTest {
                 "/common/sms/sendCode" -> "\"\""
                 "/user/reg" -> """{"token":"pg-token"}"""
                 "/user/balance" -> """{"tokenCoin":"250"}"""
+                "/goods/normal/details" -> """{"goodsId":"3321", "goodsName":"绑定洗衣机"}"""
                 "/goods/latestUsed" -> """[{"goodsId":21,"goodsName":"烘干机"}]"""
                 else -> error("unexpected pangguai url: ${req.url.encodedPath}")
             }
@@ -98,6 +99,9 @@ class Phase3VendorContainerTest {
                 pangguaiVm.onEvent(PangguaiUiEvent.VerifySmsLogin("13800000002", "1234"))
                 pangguaiVm.authState.first { it is PangguaiAuthState.SignedIn }
                 pangguaiVm.state.first { it is PangguaiUiState.Content }
+                pangguaiVm.onEvent(PangguaiUiEvent.BindDeviceByQr("3321"))
+                pangguaiVm.state.first { (it as? PangguaiUiState.Content)?.devices?.firstOrNull()?.deviceId == "3321" }
+                assertNotNull(cache.read(StorageNamespace.PANGGUAI, "bound_devices"))
 
                 // Start a water order and verify Quzhi SignOut is blocked while order is active/unsettled
                 quzhiVm.onEvent(WaterSessionUiEvent.Start("tap1"))
@@ -112,6 +116,7 @@ class Phase3VendorContainerTest {
                 pangguaiVm.authState.first { it is PangguaiAuthState.SignedOut }
                 assertNull(secure.read(StorageNamespace.PANGGUAI, "account"))
                 assertNull(cache.read(StorageNamespace.PANGGUAI, "snapshot"))
+                assertNull(cache.read(StorageNamespace.PANGGUAI, "bound_devices"))
                 assertEquals("cas-secret", secure.read(StorageNamespace.SCHOOL_AUTH, "school-cred"))
                 assertEquals("cas-snapshot", cache.read(StorageNamespace.SCHOOL_AUTH, "school-cache"))
                 assertNotNull(secure.read(StorageNamespace.QUZHI, "account"))

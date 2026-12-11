@@ -120,6 +120,7 @@ fun UjsErrorStateView(
     error: DomainError,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    retryLabel: String = "重试",
 ) {
     StateCardScaffold(
         iconRes = R.drawable.ic_warning,
@@ -133,7 +134,7 @@ fun UjsErrorStateView(
             shape = UjsRadius.capsuleShape,
             modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
         ) {
-            Text("重试")
+            Text(retryLabel)
         }
     }
 }

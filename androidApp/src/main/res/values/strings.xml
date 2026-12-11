@@ -16,4 +16,6 @@
     <string name="cd_clear_search">清空搜索</string>
     <string name="cd_delete_device">删除已保存设备</string>
     <string name="cd_recenter_campus">回到江苏大学校园区域</string>
+    <string name="cd_scan_qr">扫描二维码</string>
+    <string name="cd_pick_qr_image">从相册选择二维码图片</string>
 </resources>

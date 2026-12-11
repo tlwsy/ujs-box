@@ -1,14 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
 
-    <queries>
-        <package android:name="com.eg.android.AlipayGphone" />
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="alipays" />
-        </intent>
-    </queries>
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:name=".UjsBoxApplication"

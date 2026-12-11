@@ -76,14 +76,16 @@ struct BusTabView: View {
 
                 VStack {
                     UjsGlassContainer(spacing: UjsSpacing.sm) {
-                        HStack {
+                        HStack(spacing: UjsSpacing.sm) {
                             Label(topStatusText, systemImage: "bus")
                                 .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                                 .padding(.horizontal, UjsSpacing.lg)
                                 .padding(.vertical, UjsSpacing.sm)
                                 .ujsGlassSurface()
 
-                            Spacer()
+                            Spacer(minLength: UjsSpacing.xs)
 
                             Button {
                                 refreshTrigger += 1

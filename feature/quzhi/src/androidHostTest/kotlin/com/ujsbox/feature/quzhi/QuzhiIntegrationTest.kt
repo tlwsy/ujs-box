@@ -15,6 +15,16 @@ import kotlinx.coroutines.flow.*
 import kotlin.test.*
 
 class QuzhiIntegrationTest {
+    @Test fun qrParserRecognizesOnlyDeviceCodes() {
+        val mac = "AABBCCDDEEFF"
+        for (raw in listOf(mac, " aa:bb:cc:dd:ee:ff ", "AA-BB-CC-DD-EE-FF", "KLCXKJ-Water,M,$mac", "klcxkj-water,M,aa:bb:cc:dd:ee:ff"))
+            assertEquals(mac, QuzhiQrParser.extractMac(raw))
+        for (key in listOf("mac", "macAddress", "snCode", "sn", "deviceCode"))
+            assertEquals(mac, QuzhiQrParser.extractMac("https://fixture.invalid/d?$key=aa%3Abb%3Acc%3Add%3Aee%3Aff"))
+        for (raw in listOf("", "coupon,$mac", "https://fixture.invalid/$mac", "KLCXKJ-Water,M,not-a-mac"))
+            assertNull(QuzhiQrParser.extractMac(raw))
+    }
+
     @Test fun passwordAndReadOnlyFrames() {
         assertEquals("98ECF8427E", QzxyPasswordHasher.hash(""))
         assertEquals("7D28E17F72", QzxyPasswordHasher.hash("abc"))
@@ -55,6 +65,10 @@ class QuzhiIntegrationTest {
                     assertEquals("5", fields["type"]); assertEquals("android", fields["phoneSystem"]); assertEquals("6.5.28", fields["version"])
                     respond("""{"success":true,"data":{"userId":"u","loginCode":"fixture","userAccount":{"accountId":"$accountId","projectId":"p"}}}""")
                 }
+                "/device/info/mac" -> {
+                    assertEquals("AABBCCDDEEFF", req.url.parameters["macAddress"])
+                    respond("""{"success":true,"data":{"snCode":"fixture-device"}}""")
+                }
                 "/account/wallet" -> {
                     assertEquals(phone, req.url.parameters["telPhone"]); assertEquals(phone, req.url.parameters["telephone"])
                     respond("""{"success":true,"data":{"money":"1.00"}}""")
@@ -86,7 +100,13 @@ class QuzhiIntegrationTest {
             assertEquals("138****0000", sent.maskedPhone)
             controller.dispatch(login)
             withTimeout(3000) { controller.accountState.filterIsInstance<QuzhiAccountState.SignedIn>().first() }
-            assertEquals("1.00", accounts.balance())
+            controller.dispatch(WaterSessionUiEvent.RefreshAccount)
+            withTimeout(3000) { controller.accountState.first { (it as? QuzhiAccountState.SignedIn)?.balanceText == "1.00" } }
+            controller.dispatch(WaterSessionUiEvent.BindDeviceByQr("coupon,AABBCCDDEEFF"))
+            withTimeout(3000) { controller.accountState.first { (it as? QuzhiAccountState.Error)?.error is DomainError.ParseFailure } }
+            controller.dispatch(WaterSessionUiEvent.BindDeviceByQr("KLCXKJ-Water,M,AABBCCDDEEFF"))
+            withTimeout(3000) { controller.accountState.first { (it as? QuzhiAccountState.SignedIn)?.balanceText == "1.00" } }
+            assertEquals("fixture-device", accounts.devices().single().deviceId)
             val before = requests
             assertFailsWith<VendorError> { accounts.loginWithSms("13800138000", "123456", true) }
             assertEquals(before, requests)

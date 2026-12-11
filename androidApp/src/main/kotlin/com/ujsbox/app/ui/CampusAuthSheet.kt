@@ -1,7 +1,6 @@
 package com.ujsbox.app.ui
 
 import android.annotation.SuppressLint
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
@@ -9,8 +8,6 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,15 +16,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextObfuscationMode
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,14 +30,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedSecureTextField
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -53,20 +43,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -89,8 +72,6 @@ import com.ujsbox.schoolauth.SyncedWebCookie
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 
-private val CaptchaPreviewHeight = UjsSpacing.xxxl * 2
-
 @Composable
 fun CampusAuthSheet(
     viewModel: CampusAuthViewModel,
@@ -98,62 +79,9 @@ fun CampusAuthSheet(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-
-    var studentId by rememberSaveable { mutableStateOf("") }
-    val passwordState = rememberTextFieldState()
-    var rememberAccount by rememberSaveable { mutableStateOf(true) }
-    var captchaCode by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
-    var showPasswordFieldInCaptcha by remember { mutableStateOf(false) }
-    var captchaReloadNonce by remember { mutableIntStateOf(0) }
-    var captchaBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var webDialogDismissed by remember(state) { mutableStateOf(false) }
 
-    LaunchedEffect(state) {
-        when (val current = state) {
-            is CampusAuthUiState.SignedOut -> {
-                if (studentId.isBlank() && current.savedStudentId.isNotBlank()) {
-                    studentId = current.savedStudentId
-                }
-                passwordState.edit { replace(0, length, "") }
-                showPasswordFieldInCaptcha = false
-                captchaCode = ""
-                captchaBitmap = null
-            }
-            is CampusAuthUiState.Authenticated -> {
-                passwordState.edit { replace(0, length, "") }
-                showPasswordFieldInCaptcha = false
-                captchaCode = ""
-                captchaBitmap = null
-            }
-            is CampusAuthUiState.CaptchaRequired -> {
-                if (studentId.isBlank() && current.studentId.isNotBlank()) {
-                    studentId = current.studentId
-                }
-                showPasswordFieldInCaptcha = passwordState.text.isBlank()
-                captchaCode = ""
-            }
-            is CampusAuthUiState.WebLoginRequired -> {
-                if (studentId.isBlank() && current.studentId.isNotBlank()) {
-                    studentId = current.studentId
-                }
-                captchaCode = ""
-                captchaBitmap = null
-            }
-            else -> Unit
-        }
-    }
-
     val activeMode = state.activeNetworkMode()
-    val captchaState = state as? CampusAuthUiState.CaptchaRequired
-    LaunchedEffect(captchaState?.captchaImageUrl, captchaReloadNonce) {
-        if (captchaState != null) {
-            val bytes = viewModel.loadCaptchaImage()
-            captchaBitmap = bytes?.let { data ->
-                BitmapFactory.decodeByteArray(data, 0, data.size)?.asImageBitmap()
-            }
-        }
-    }
 
     Column(
         modifier = modifier
@@ -192,88 +120,25 @@ fun CampusAuthSheet(
                     }
                 }
 
-                OutlinedTextField(
-                    value = studentId,
-                    onValueChange = { studentId = it },
-                    label = { Text("学号") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.tabularNumbers(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = UjsRadius.cardShape,
                     modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedSecureTextField(
-                    state = passwordState,
-                    label = { Text("统一身份认证密码") },
-                    textObfuscationMode = if (passwordVisible) {
-                        TextObfuscationMode.Visible
-                    } else {
-                        TextObfuscationMode.Hidden
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    trailingIcon = {
-                        IconButton(
-                            onClick = { passwordVisible = !passwordVisible },
-                            modifier = Modifier.defaultMinSize(
-                                minWidth = UjsTouchTarget.minimum,
-                                minHeight = UjsTouchTarget.minimum,
-                            ),
-                        ) {
-                            Icon(
-                                painter = painterResource(
-                                    if (passwordVisible) R.drawable.ic_visibility_off else R.drawable.ic_visibility
-                                ),
-                                contentDescription = stringResource(R.string.cd_toggle_password),
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "记住学号（下次自动填充）",
+                        text = "江苏大学统一身份认证采用滑动验证，请在官方网页中完成登录与滑块验证，成功后自动同步会话。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Switch(
-                        checked = rememberAccount,
-                        onCheckedChange = { rememberAccount = it },
+                        modifier = Modifier.padding(UjsSpacing.lg),
                     )
                 }
 
                 Button(
                     onClick = {
                         viewModel.onEvent(
-                            CampusAuthUiEvent.SubmitLogin(
-                                studentId = studentId,
-                                password = passwordState.text.toString(),
-                                rememberAccount = rememberAccount,
-                                captchaCode = null,
-                            )
-                        )
-                    },
-                    enabled = studentId.isNotBlank() && passwordState.text.isNotBlank(),
-                    shape = UjsRadius.capsuleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                ) {
-                    Text("登录统一身份认证")
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        viewModel.onEvent(
                             CampusAuthUiEvent.OpenWebLogin(
-                                studentId = studentId.trim(),
-                                rememberAccount = rememberAccount,
+                                studentId = "",
+                                rememberAccount = true,
                             )
                         )
                     },
@@ -282,7 +147,7 @@ fun CampusAuthSheet(
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = UjsTouchTarget.minimum),
                 ) {
-                    Text("网页认证登录（支持滑动验证）")
+                    Text("打开统一身份认证网页登录")
                 }
 
                 SecurityPrivacyNote()
@@ -326,105 +191,25 @@ fun CampusAuthSheet(
                         verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
                     ) {
                         Text(
-                            text = current.message.ifBlank { "请输入学校统一认证页面中的图形验证码" },
+                            text = current.message.ifBlank { "统一身份认证需要交互验证，请在官方认证页面完成登录。" },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(CaptchaPreviewHeight)
-                                    .clip(UjsRadius.smallShape)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                val decoded = captchaBitmap
-                                if (decoded != null) {
-                                    Image(
-                                        bitmap = decoded,
-                                        contentDescription = "图形验证码",
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                } else {
-                                    Text(
-                                        text = "验证码预览不可用",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-
-                            TextButton(
-                                onClick = { captchaReloadNonce++ },
-                                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                            ) {
-                                Text("换一张")
-                            }
-                        }
-
-                        if (showPasswordFieldInCaptcha) {
-                            OutlinedSecureTextField(
-                                state = passwordState,
-                                label = { Text("统一身份认证密码") },
-                                textObfuscationMode = if (passwordVisible) {
-                                    TextObfuscationMode.Visible
-                                } else {
-                                    TextObfuscationMode.Hidden
-                                },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                trailingIcon = {
-                                    IconButton(
-                                        onClick = { passwordVisible = !passwordVisible },
-                                        modifier = Modifier.defaultMinSize(
-                                            minWidth = UjsTouchTarget.minimum,
-                                            minHeight = UjsTouchTarget.minimum,
-                                        ),
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(
-                                                if (passwordVisible) R.drawable.ic_visibility_off else R.drawable.ic_visibility
-                                            ),
-                                            contentDescription = stringResource(R.string.cd_toggle_password),
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = captchaCode,
-                            onValueChange = { captchaCode = it },
-                            label = { Text("图形验证码") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
                         Button(
                             onClick = {
                                 viewModel.onEvent(
-                                    CampusAuthUiEvent.SubmitLogin(
-                                        studentId = current.studentId.ifBlank { studentId },
-                                        password = passwordState.text.toString(),
-                                        rememberAccount = rememberAccount,
-                                        captchaCode = captchaCode,
+                                    CampusAuthUiEvent.OpenWebLogin(
+                                        studentId = "",
+                                        rememberAccount = true,
                                     )
                                 )
                             },
-                            enabled = captchaCode.isNotBlank() && passwordState.text.isNotBlank(),
                             shape = UjsRadius.capsuleShape,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = UjsTouchTarget.minimum),
                         ) {
-                            Text("提交验证码")
+                            Text("打开统一身份认证网页登录")
                         }
                     }
                 }
@@ -484,8 +269,8 @@ fun CampusAuthSheet(
                                 webDialogDismissed = true
                                 viewModel.onEvent(
                                     CampusAuthUiEvent.CompleteWebLogin(
-                                        studentId = current.studentId.ifBlank { studentId }.trim(),
-                                        rememberAccount = rememberAccount,
+                                        studentId = current.studentId.trim(),
+                                        rememberAccount = true,
                                         viaWebVpn = current.viaWebVpn,
                                         landingUrl = landingUrl,
                                         cookies = capturedCookies,
@@ -528,7 +313,7 @@ fun CampusAuthSheet(
                             )
                         }
                         Text(
-                            text = "学号：${current.studentId}",
+                            text = "账号：${current.studentId}",
                             style = MaterialTheme.typography.bodyLarge.tabularNumbers(),
                         )
                         Text(
@@ -581,23 +366,24 @@ fun CampusAuthSheet(
             ) {
                 UjsErrorStateView(
                     error = current.error,
-                    onRetry = { viewModel.onEvent(CampusAuthUiEvent.RefreshSession) },
-                )
-                OutlinedButton(
-                    onClick = {
+                    onRetry = {
                         viewModel.onEvent(
                             CampusAuthUiEvent.OpenWebLogin(
-                                studentId = studentId.trim(),
-                                rememberAccount = rememberAccount,
+                                studentId = "",
+                                rememberAccount = true,
                             )
                         )
                     },
+                    retryLabel = "重新打开网页认证登录",
+                )
+                OutlinedButton(
+                    onClick = { viewModel.onEvent(CampusAuthUiEvent.RefreshSession) },
                     shape = UjsRadius.capsuleShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = UjsTouchTarget.minimum),
                 ) {
-                    Text("改用网页认证登录（滑动验证）")
+                    Text("重试会话检查")
                 }
             }
         }
@@ -787,10 +573,12 @@ private fun CampusInteractiveWebLoginDialog(
                                     )
                                     val onLoginPage = finishedUrl.contains("/cas/login", ignoreCase = true)
                                     val hasVerifiedGrant = if (challenge.viaWebVpn) {
-                                        cookies.any { it.domain == "webvpn.ujs.edu.cn" } && !onLoginPage
+                                        !onLoginPage &&
+                                            !finishedUrl.contains("/login", ignoreCase = true) &&
+                                            cookies.any { it.domain == "webvpn.ujs.edu.cn" && it.value.isNotBlank() }
                                     } else {
-                                        cookies.any { it.name.equals("CASTGC", ignoreCase = true) && it.value.isNotBlank() } ||
-                                            (cookies.isNotEmpty() && !onLoginPage)
+                                        !onLoginPage &&
+                                            cookies.any { it.name.equals("CASTGC", ignoreCase = true) && it.value.isNotBlank() }
                                     }
                                     if (hasVerifiedGrant) {
                                         autoSubmitted = true
@@ -871,6 +659,7 @@ private fun captureNativeCampusCookies(
 
     if (viaWebVpn) {
         collectFromUrl("https://webvpn.ujs.edu.cn/", "webvpn.ujs.edu.cn", "/", secure = true, httpOnly = true)
+        collectFromUrl("https://webvpn.ujs.edu.cn/login", "webvpn.ujs.edu.cn", "/", secure = true, httpOnly = true)
         if (loginUrl.startsWith("https://webvpn.ujs.edu.cn/", ignoreCase = true)) {
             collectFromUrl(loginUrl, "webvpn.ujs.edu.cn", "/", secure = true, httpOnly = true)
         }
@@ -882,12 +671,27 @@ private fun captureNativeCampusCookies(
         collectFromUrl("https://pass.ujs.edu.cn/", "pass.ujs.edu.cn", "/", secure = true, httpOnly = true)
         val rootNames = result.keys.filter { it.first == "pass.ujs.edu.cn" && it.second == "/" }.map { it.third }.toSet()
         collectFromUrl(
+            targetUrl = "https://pass.ujs.edu.cn/cas/",
+            domain = "pass.ujs.edu.cn",
+            path = "/cas",
+            secure = true,
+            httpOnly = true,
+            skipExistingRootNames = rootNames,
+        )
+        collectFromUrl(
             targetUrl = "https://pass.ujs.edu.cn/cas/login",
             domain = "pass.ujs.edu.cn",
             path = "/cas",
             secure = true,
             httpOnly = true,
             skipExistingRootNames = rootNames,
+        )
+        collectFromUrl(
+            targetUrl = "http://ehall.ujs.edu.cn/",
+            domain = "ehall.ujs.edu.cn",
+            path = "/",
+            secure = false,
+            httpOnly = false,
         )
         val parsed = runCatching { Uri.parse(currentUrl) }.getOrNull()
         val host = parsed?.host?.lowercase().orEmpty()

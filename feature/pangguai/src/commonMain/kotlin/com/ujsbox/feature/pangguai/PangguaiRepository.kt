@@ -20,6 +20,10 @@ private const val VERSION = "1.60.3"
 private val namespace = StorageNamespace.PANGGUAI
 private class RequestFailure(val reason: DomainError) : Exception()
 private fun JsonObject.text(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull
+private fun authExpired(): Nothing = throw RequestFailure(DomainError.AuthExpired("登录已过期，请重新短信登录"))
+private fun indicatesExpired(message: String): Boolean =
+    listOf("未登录", "未登陆", "请先登录").any(message::contains) || (message.contains("token", true) &&
+        (message.contains("expired", true) || message.contains("过期")))
 private fun malformed(): Nothing = throw RequestFailure(DomainError.ParseFailure("洗衣服务响应缺少所需字段"))
 class QiekjApiClient(private val transport: IsolatedHttpClient, private val signer: QiekjRequestSigner?) {
     init { require(transport.namespace == NetworkNamespace.PANGGUAI) }
@@ -34,11 +38,13 @@ class QiekjApiClient(private val transport: IsolatedHttpClient, private val sign
                 header("token", token); header("Authorization", token); header("sign", registered.sign(CHANNEL, timestamp, token, VERSION, "/$path"))
             }
         }
-        if (!response.status.isSuccess()) throw RequestFailure(if (response.status.value in setOf(401,403)) DomainError.AuthExpired("请重新登录") else DomainError.HttpFailure(response.status.value,"洗衣服务请求失败"))
-        val root = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+        if (response.status.value in setOf(401, 403)) authExpired()
+        if (!response.status.isSuccess()) throw RequestFailure(DomainError.HttpFailure(response.status.value, "洗衣服务请求失败"))
+        val root = Json.parseToJsonElement(response.bodyAsText()) as? JsonObject ?: malformed()
+        if (listOfNotNull(root.text("msg"), root.text("message")).any(::indicatesExpired)) authExpired()
         when (root.text("code")?.toIntOrNull()) {
             0, 200 -> Unit
-            401, 403 -> throw RequestFailure(DomainError.AuthExpired("请重新登录"))
+            401, 403 -> authExpired()
             null -> malformed()
             else -> throw RequestFailure(DomainError.Unknown("洗衣服务未接受请求"))
         }
@@ -53,10 +59,19 @@ class QiekjApiClient(private val transport: IsolatedHttpClient, private val sign
     internal suspend fun devices(token: String): List<LaundryDeviceSummary> {
         val data = form("goods/latestUsed", mapOf("categoryCode" to "5"), token) ?: return emptyList()
         return (data as? JsonArray ?: malformed()).map { item ->
-            val row = item.jsonObject
-            LaundryDeviceSummary(row.text("goodsId") ?: row.text("id") ?: malformed(), row.text("goodsName").orEmpty(),
-                row.text("available") == "true", row.text("remainingMinutes")?.toIntOrNull(), row.text("location").orEmpty(), row.text("categoryName").orEmpty())
+            summary(item as? JsonObject ?: malformed())
         }
+    }
+    private fun summary(row: JsonObject, requestedId: String? = null): LaundryDeviceSummary {
+        val id = row.text("goodsId")?.takeIf(String::isNotBlank) ?: row.text("id")?.takeIf(String::isNotBlank) ?: requestedId ?: malformed()
+        return LaundryDeviceSummary(id, row.text("goodsName")?.takeIf(String::isNotBlank) ?: "胖乖设备 $id",
+            row.text("available")?.let { it == "true" || it == "1" } ?: true, row.text("remainingMinutes")?.toIntOrNull(),
+            row.text("location").orEmpty(), row.text("categoryName").orEmpty())
+    }
+    internal suspend fun deviceDetails(token: String, goodsId: String): LaundryDeviceSummary {
+        val row = form("goods/normal/details", mapOf("goodsId" to goodsId), token) as? JsonObject ?: malformed()
+        if (row.isEmpty()) malformed()
+        return summary(row, goodsId)
     }
     internal suspend fun deviceIdentifier(token: String, goodsId: String) = (form("goods/normal/details", mapOf("goodsId" to goodsId), token) as? JsonObject)?.text("imei")
     internal suspend fun skuIds(token: String, goodsId: String) = (form("goods/normal/skus", mapOf("goodsId" to goodsId), token) as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.text("skuId") }
@@ -84,13 +99,48 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
                     secure.write(namespace,"account",Json.encodeToString(newAccount)); refresh(newAccount)
                 }
                 PangguaiUiEvent.Refresh -> account()?.let { refresh(it) } ?: run { auth.value = PangguaiAuthState.SignedOut; screen.value = PangguaiUiState.Empty }
+                is PangguaiUiEvent.BindDeviceByQr -> bindDevice(event.qrContent)
+                is PangguaiUiEvent.RemoveSavedDevice -> if (account() != null) {
+                    updateBoundDevices(boundDevices().filterNot { it.deviceId == event.deviceId }, null)
+                }
                 is PangguaiUiEvent.DebugSetState -> Unit
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             val error = (failure as? RequestFailure)?.reason ?: if (failure is IllegalArgumentException) DomainError.ParseFailure("无法读取洗衣数据") else DomainError.NetworkUnavailable
+            if (error is DomainError.AuthExpired) secure.delete(namespace, "account")
             auth.value = PangguaiAuthState.Error(error)
             screen.value = PangguaiUiState.Error(error)
+        }
+    }
+    private fun boundDevices(): List<LaundryDeviceSummary> = cache.read(namespace, "bound_devices")?.let { Json.decodeFromString(it) } ?: emptyList()
+    private fun savedSnapshot() = cache.read(namespace, "snapshot")?.let { Json.decodeFromString<Snapshot>(it) }
+    private fun content(snapshot: Snapshot?, bound: List<LaundryDeviceSummary>, offline: Boolean, notice: String?) = PangguaiUiState.Content(
+        (bound + snapshot?.devices.orEmpty()).distinctBy { it.deviceId }, snapshot?.balance, offline, notice)
+
+    private fun updateBoundDevices(devices: List<LaundryDeviceSummary>, notice: String?) {
+        val snapshot = savedSnapshot()
+        val offline = (screen.value as? PangguaiUiState.Content)?.isOfflineCached ?: (snapshot != null)
+        cache.write(namespace, "bound_devices", Json.encodeToString(devices))
+        auth.value = PangguaiAuthState.SignedIn
+        screen.value = content(snapshot, devices, offline, notice)
+    }
+    private suspend fun bindDevice(raw: String) {
+        val account = account() ?: run {
+            auth.value = PangguaiAuthState.Error(DomainError.AuthExpired("请先短信登录胖乖账号"))
+            return
+        }
+        val existing = screen.value as? PangguaiUiState.Content
+        try {
+            val id = PangguaiQrParser.extractGoodsId(raw) ?: throw RequestFailure(
+                DomainError.ParseFailure("未识别到有效的胖乖设备二维码，请扫描洗衣机机身二维码"))
+            val device = api.deviceDetails(account.token, id)
+            updateBoundDevices(listOf(device) + boundDevices().filterNot { it.deviceId == device.deviceId }, "已绑定设备：${device.name}")
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            val reason = (failure as? RequestFailure)?.reason
+            if (existing == null || reason is DomainError.AuthExpired) throw failure
+            screen.value = existing.copy(inlineNotice = (reason as? DomainError.ParseFailure)?.userMessage ?: "设备绑定失败，请稍后重试")
         }
     }
     private suspend fun refresh(account: Account) {
@@ -98,12 +148,14 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
         screen.value = PangguaiUiState.Loading
         try {
             val snapshot = Snapshot(api.devices(account.token), api.balance(account.token))
-            cache.write(namespace,"snapshot",Json.encodeToString(snapshot)); screen.value = PangguaiUiState.Content(snapshot.devices, snapshot.balance)
+            cache.write(namespace,"snapshot",Json.encodeToString(snapshot)); screen.value = content(snapshot, boundDevices(), false, null)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             if (failure is RequestFailure && failure.reason is DomainError.AuthExpired) throw failure
-            val snapshot = cache.read(namespace,"snapshot")?.let { Json.decodeFromString<Snapshot>(it) } ?: throw failure
-            screen.value = PangguaiUiState.Content(snapshot.devices, snapshot.balance,true,"显示上次保存的设备和余额。")
+            val snapshot = savedSnapshot()
+            val bound = boundDevices()
+            if (snapshot == null && bound.isEmpty()) throw failure
+            screen.value = content(snapshot, bound, true, "显示上次保存的设备和余额。")
         }
     }
 }

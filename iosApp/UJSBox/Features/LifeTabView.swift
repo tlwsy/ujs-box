@@ -43,6 +43,8 @@ private struct QuzhiWaterSection: View {
     @State private var accountState: QuzhiAccountState?
     @State private var bleScanResults: [BleAdvertisement] = []
     @State private var showLoginSheet = false
+    @State private var showQrScanner = false
+    @State private var showManualTools = false
     @State private var macInput = ""
     @State private var hapticCount = 0
 
@@ -94,73 +96,87 @@ private struct QuzhiWaterSection: View {
                             )
 
                             VStack(alignment: .leading, spacing: UjsSpacing.md) {
-                                Text("绑定设备与附近蓝牙检索")
+                                Text("扫码绑定饮水机")
                                     .font(.headline)
-
-                                HStack(spacing: UjsSpacing.sm) {
-                                    TextField("设备 MAC（如 C0:12:34:56:78:9A）", text: $macInput)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled()
-                                        .monospacedDigit()
-                                        .padding(UjsSpacing.md)
-                                        .frame(minHeight: UjsTouchTarget.minimum)
-                                        .background(
-                                            UjsSemanticColors.surfaceTertiary,
-                                            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                                        )
-
-                                    Button {
-                                        hapticCount += 1
-                                        let trimmed = macInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                                        session.quzhiViewModel.onEvent(event: WaterSessionUiEventLookupDeviceByMac(macAddress: trimmed))
-                                    } label: {
-                                        Text("绑定")
-                                            .frame(minHeight: UjsTouchTarget.minimum)
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .buttonBorderShape(.capsule)
-                                    .disabled(macInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                }
 
                                 Button {
                                     hapticCount += 1
-                                    session.quzhiViewModel.onEvent(event: WaterSessionUiEventScanBleDevices.shared)
+                                    showQrScanner = true
                                 } label: {
-                                    Label("扫描附近蓝牙水控（弱网兜底）", systemImage: "antenna.radiowaves.left.and.right")
-                                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                    Label("扫码绑定饮水机", systemImage: "qrcode.viewfinder")
+                                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
                                 }
-                                .buttonStyle(.bordered)
-                                .buttonBorderShape(.capsule)
+                                .ujsGlassButton(prominent: true)
 
-                                if !bleScanResults.isEmpty {
-                                    VStack(alignment: .leading, spacing: UjsSpacing.sm) {
-                                        Text("已发现附近设备（KLCXKJ-Water）")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.tint)
+                                DisclosureGroup("手动输入 MAC 或蓝牙检索", isExpanded: $showManualTools) {
+                                    VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                                        HStack(spacing: UjsSpacing.sm) {
+                                            TextField("设备 MAC（如 C0:12:34:56:78:9A）", text: $macInput)
+                                                .textInputAutocapitalization(.never)
+                                                .autocorrectionDisabled()
+                                                .monospacedDigit()
+                                                .padding(UjsSpacing.md)
+                                                .frame(minHeight: UjsTouchTarget.minimum)
+                                                .background(
+                                                    UjsSemanticColors.surfaceTertiary,
+                                                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                                                )
 
-                                        Text("注：iOS 蓝牙扫描返回系统设备 UUID，请在设备机身或趣智记录确认 12 位 MAC 后输入上方绑定。")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-
-                                        ForEach(bleScanResults, id: \.identifier) { adv in
-                                            HStack {
-                                                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                                                    Text(adv.name ?? "KLCXKJ-Water")
-                                                        .font(.subheadline.weight(.medium))
-                                                    Text("\(adv.identifier) · \(adv.rssi) dBm")
-                                                        .font(.caption)
-                                                        .monospacedDigit()
-                                                        .foregroundStyle(.secondary)
-                                                }
-                                                Spacer()
+                                            Button {
+                                                hapticCount += 1
+                                                let trimmed = macInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventLookupDeviceByMac(macAddress: trimmed))
+                                            } label: {
+                                                Text("绑定")
+                                                    .frame(minHeight: UjsTouchTarget.minimum)
                                             }
-                                            .padding(UjsSpacing.md)
-                                            .background(
-                                                UjsSemanticColors.surfaceTertiary,
-                                                in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
-                                            )
+                                            .buttonStyle(.borderedProminent)
+                                            .buttonBorderShape(.capsule)
+                                            .disabled(macInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                        }
+
+                                        Button {
+                                            hapticCount += 1
+                                            session.quzhiViewModel.onEvent(event: WaterSessionUiEventScanBleDevices.shared)
+                                        } label: {
+                                            Label("扫描附近蓝牙水控（弱网兜底）", systemImage: "antenna.radiowaves.left.and.right")
+                                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .buttonBorderShape(.capsule)
+
+                                        if !bleScanResults.isEmpty {
+                                            VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                                                Text("已发现附近设备（KLCXKJ-Water）")
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(.tint)
+
+                                                Text("注：iOS 蓝牙扫描返回系统设备 UUID，请优先扫码绑定或在机身确认 12 位 MAC。")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+
+                                                ForEach(bleScanResults, id: \.identifier) { adv in
+                                                    HStack {
+                                                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                                                            Text(adv.name ?? "KLCXKJ-Water")
+                                                                .font(.subheadline.weight(.medium))
+                                                            Text("\(adv.identifier) · \(adv.rssi) dBm")
+                                                                .font(.caption)
+                                                                .monospacedDigit()
+                                                                .foregroundStyle(.secondary)
+                                                        }
+                                                        Spacer()
+                                                    }
+                                                    .padding(UjsSpacing.md)
+                                                    .background(
+                                                        UjsSemanticColors.surfaceTertiary,
+                                                        in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
+                                    .padding(.top, UjsSpacing.sm)
                                 }
                             }
                             .padding(UjsSpacing.lg)
@@ -173,7 +189,7 @@ private struct QuzhiWaterSection: View {
                                 VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                                     Text("暂无已保存饮水设备")
                                         .font(.headline)
-                                    Text("登录独立趣智账号后，输入饮水机 MAC 地址即可绑定；日常通过 4G 主通道即可出水，无需提前开启蓝牙。")
+                                    Text("使用步骤：① 短信或密码登录趣智账号 → ② 点击「扫码绑定饮水机」扫描机身二维码 → ③ 点击设备卡片「开启出水」（4G 主通道直控，弱网可切 BLE）。")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                 }
@@ -450,6 +466,14 @@ private struct QuzhiWaterSection: View {
                 }
             )
         }
+        .fullScreenCover(isPresented: $showQrScanner) {
+            UjsQrScannerSheetView(
+                title: "扫描饮水机二维码",
+                hint: "请对准趣智饮水机机身二维码（支持 KLCXKJ-Water 水控贴纸或设备链接）。"
+            ) { rawContent in
+                session.quzhiViewModel.onEvent(event: WaterSessionUiEventBindDeviceByQr(qrContent: rawContent))
+            }
+        }
         .sensoryFeedback(.impact(weight: .medium), trigger: hapticCount)
     }
 
@@ -463,13 +487,10 @@ private struct QuzhiWaterSection: View {
 }
 
 private struct QuzhiAccountSummaryCard: View {
-    @Environment(\.openURL) private var openURL
     let accountState: QuzhiAccountState?
     let onOpenLogin: () -> Void
     let onRefreshAccount: () -> Void
     let onSignOut: () -> Void
-
-    @State private var alipayNotice: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: UjsSpacing.sm) {
@@ -477,7 +498,6 @@ private struct QuzhiAccountSummaryCard: View {
                 switch onEnum(of: current) {
                 case .signedOut:
                     signedOutRow
-                    openAlipayButton
                 case .smsCodeSent(let sent):
                     HStack {
                         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
@@ -497,7 +517,6 @@ private struct QuzhiAccountSummaryCard: View {
                         .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.capsule)
                     }
-                    openAlipayButton
                 case .signedIn(let signedIn):
                     HStack {
                         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
@@ -522,7 +541,6 @@ private struct QuzhiAccountSummaryCard: View {
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
                     }
-                    openAlipayButton
                 case .error(let err):
                     VStack(alignment: .leading, spacing: UjsSpacing.sm) {
                         Text(domainErrorMessage(err.error))
@@ -530,7 +548,7 @@ private struct QuzhiAccountSummaryCard: View {
                             .foregroundStyle(UjsSemanticColors.dangerTint)
                         HStack(spacing: UjsSpacing.sm) {
                             Button(action: onOpenLogin) {
-                                Text("重新登录")
+                                Text("登录账号")
                                     .frame(minHeight: UjsTouchTarget.minimum)
                             }
                             .buttonStyle(.bordered)
@@ -547,13 +565,6 @@ private struct QuzhiAccountSummaryCard: View {
                 }
             } else {
                 signedOutRow
-                openAlipayButton
-            }
-
-            if let alipayNotice {
-                Text(alipayNotice)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
         .padding(UjsSpacing.lg)
@@ -568,7 +579,7 @@ private struct QuzhiAccountSummaryCard: View {
             VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                 Text("趣智账号未登录")
                     .font(.subheadline.weight(.semibold))
-                Text("支持短信验证码免密登录（兼容支付宝小程序注册账号），凭据与校内身份隔离。")
+                Text("使用绑定手机号通过短信验证码或密码登录，凭据与校内身份隔离。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -580,25 +591,6 @@ private struct QuzhiAccountSummaryCard: View {
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
         }
-    }
-
-    private var openAlipayButton: some View {
-        Button {
-            guard let url = URL(string: WaterContractsKt.QUZHI_ALIPAY_MINIPROGRAM_URI) else {
-                alipayNotice = "支付宝小程序地址无效"
-                return
-            }
-            openURL(url) { accepted in
-                Task { @MainActor in
-                    alipayNotice = accepted ? nil : "未检测到支付宝客户端，请在支付宝内搜索「趣智校园」。"
-                }
-            }
-        } label: {
-            Label("打开支付宝「趣智校园」小程序", systemImage: "arrow.up.right.square")
-                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-        }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
     }
 }
 
@@ -616,7 +608,6 @@ private struct QuzhiLoginSheetView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
     let accountState: QuzhiAccountState?
     let onRequestSmsCode: (String) -> Void
     let onLoginWithSms: (String, String) -> Void
@@ -627,7 +618,6 @@ private struct QuzhiLoginSheetView: View {
     @State private var smsCode = ""
     @State private var password = ""
     @State private var cooldownSeconds = 0
-    @State private var alipayNotice: String?
 
     var body: some View {
         NavigationStack {
@@ -639,12 +629,6 @@ private struct QuzhiLoginSheetView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                }
-
-                Section {
-                    Text("支付宝授权受开放平台应用签名限制，无法由第三方 App 直接拉起；支付宝「趣智校园」小程序用户可直接用绑定手机号通过短信验证码免密登录同一账号。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
 
                 if let accountState {
@@ -731,28 +715,8 @@ private struct QuzhiLoginSheetView: View {
                         }
                         .disabled(!isPhoneValid || password.isEmpty)
                     }
-
-                    Button {
-                        guard let url = URL(string: WaterContractsKt.QUZHI_ALIPAY_MINIPROGRAM_URI) else {
-                            alipayNotice = "支付宝小程序地址无效"
-                            return
-                        }
-                        openURL(url) { accepted in
-                            Task { @MainActor in
-                                alipayNotice = accepted ? nil : "未检测到支付宝客户端，请在支付宝内搜索「趣智校园」。"
-                            }
-                        }
-                    } label: {
-                        Label("打开支付宝「趣智校园」小程序", systemImage: "arrow.up.right.square")
-                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                    }
                 } footer: {
-                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                        if let alipayNotice {
-                            Text(alipayNotice)
-                        }
-                        Text("凭据仅经由系统 Keychain 加密保存在 QUZHI 命名空间，与校内认证及胖乖洗衣完全隔离。")
-                    }
+                    Text("凭据仅经由系统 Keychain 加密保存在 QUZHI 命名空间，与校内认证及胖乖洗衣完全隔离。")
                 }
             }
             .navigationTitle("登录趣智校园")
@@ -902,6 +866,7 @@ private struct PangguaiLaundrySection: View {
     @State private var uiState: PangguaiUiState?
     @State private var authState: PangguaiAuthState?
     @State private var showSmsLoginSheet = false
+    @State private var showQrScanner = false
 
     var body: some View {
         Group {
@@ -914,7 +879,7 @@ private struct PangguaiLaundrySection: View {
                         UjsEmptyStateView(
                             systemImage: "washer",
                             title: "暂无洗衣设备状态",
-                            description: "使用独立胖乖账号短信登录后将同步最近使用设备与余额。",
+                            description: "使用独立胖乖账号短信登录后，可扫码绑定洗衣机并同步最近使用设备与余额。",
                             actionTitle: "短信登录胖乖账号"
                         ) {
                             showSmsLoginSheet = true
@@ -946,7 +911,7 @@ private struct PangguaiLaundrySection: View {
                         Button {
                             showSmsLoginSheet = true
                         } label: {
-                            Text("重新短信登录")
+                            Text("短信登录胖乖")
                                 .frame(minHeight: UjsTouchTarget.minimum)
                         }
                         .buttonStyle(.bordered)
@@ -973,6 +938,7 @@ private struct PangguaiLaundrySection: View {
                                     Image(systemName: "arrow.clockwise")
                                         .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
                                 }
+                                .buttonStyle(.borderless)
                                 .accessibilityLabel("刷新胖乖设备")
 
                                 if isSignedIn {
@@ -1011,27 +977,65 @@ private struct PangguaiLaundrySection: View {
                             }
                         }
 
-                        Section("洗衣设备") {
-                            ForEach(content.devices, id: \.deviceId) { device in
-                                HStack {
-                                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                                        Text(device.name)
-                                            .font(.headline)
-                                        let meta = [
-                                            device.available ? "空闲可用" : "运行中",
-                                            device.categoryLabel,
-                                            device.locationLabel,
-                                        ].filter { !$0.isEmpty }.joined(separator: " · ")
-                                        Text(meta)
-                                            .font(.subheadline)
-                                            .foregroundStyle(device.available ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                                    }
-                                    Spacer()
-                                    Text(device.remainingMinutes.map { "剩余 \($0.intValue) 分钟" } ?? "可预约")
-                                        .font(.subheadline.weight(.medium))
-                                        .monospacedDigit()
+                        Section {
+                            VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                                Button {
+                                    showQrScanner = true
+                                } label: {
+                                    Label("扫码绑定胖乖设备", systemImage: "qrcode.viewfinder")
+                                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                                 }
-                                .frame(minHeight: UjsTouchTarget.minimum)
+                                .ujsGlassButton(prominent: true)
+
+                                Text("使用步骤：① 短信登录胖乖账号 → ② 点击上方按钮扫描洗衣机/烘干机机身二维码 → ③ 实时查看空闲状态与剩余时长。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        Section("洗衣设备") {
+                            if content.devices.isEmpty {
+                                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                                    Text("暂无已绑定或最近使用的设备")
+                                        .font(.subheadline.weight(.medium))
+                                    Text("点击上方「扫码绑定胖乖设备」扫描机身二维码，或下拉刷新同步记录。")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.vertical, UjsSpacing.xs)
+                            } else {
+                                ForEach(content.devices, id: \.deviceId) { device in
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                                            Text(device.name)
+                                                .font(.headline)
+                                            let meta = [
+                                                device.available ? "空闲可用" : "运行中",
+                                                device.categoryLabel,
+                                                device.locationLabel,
+                                            ].filter { !$0.isEmpty }.joined(separator: " · ")
+                                            Text(meta)
+                                                .font(.subheadline)
+                                                .foregroundStyle(device.available ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                                        }
+                                        Spacer()
+                                        Text(device.remainingMinutes.map { "剩余 \($0.intValue) 分钟" } ?? "可预约")
+                                            .font(.subheadline.weight(.medium))
+                                            .monospacedDigit()
+
+                                        Button(role: .destructive) {
+                                            session.pangguaiViewModel.onEvent(
+                                                event: PangguaiUiEventRemoveSavedDevice(deviceId: device.deviceId)
+                                            )
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .accessibilityLabel("移除已绑定设备")
+                                    }
+                                    .frame(minHeight: UjsTouchTarget.minimum)
+                                }
                             }
                         }
                     }
@@ -1066,6 +1070,14 @@ private struct PangguaiLaundrySection: View {
                     session.pangguaiViewModel.onEvent(event: PangguaiUiEventVerifySmsLogin(phone: phone, code: code))
                 }
             )
+        }
+        .fullScreenCover(isPresented: $showQrScanner) {
+            UjsQrScannerSheetView(
+                title: "扫描胖乖设备二维码",
+                hint: "请对准胖乖生活洗衣机、烘干机或洗鞋机机身二维码。"
+            ) { rawContent in
+                session.pangguaiViewModel.onEvent(event: PangguaiUiEventBindDeviceByQr(qrContent: rawContent))
+            }
         }
     }
 
@@ -1148,7 +1160,7 @@ private struct PangguaiSmsLoginSheetView: View {
                         smsCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
                 } footer: {
-                    Text("凭据与令牌仅通过系统 Keychain 保存在 PANGGUAI 命名空间。签名查询余额与设备依赖部署期注入的服务商签名凭据。")
+                    Text("凭据与令牌仅通过系统 Keychain 保存在 PANGGUAI 命名空间；由于胖乖接口要求服务商签名凭据，未注入签名凭据的公开构建无法拉取在线余额与设备。")
                 }
             }
             .navigationTitle("胖乖生活短信登录")

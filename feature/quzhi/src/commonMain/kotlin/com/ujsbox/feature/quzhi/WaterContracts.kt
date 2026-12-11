@@ -24,7 +24,6 @@ sealed interface WaterSessionUiState {
     data class Maintenance(val notice: MaintenanceNotice) : WaterSessionUiState
 }
 enum class WaterPreset { LOADING, IDLE, STARTING, DISPENSING, STOPPING, RECONCILING, SETTLED, BLE_PERMISSION, ERROR, MAINTENANCE }
-const val QUZHI_ALIPAY_MINIPROGRAM_URI = "alipays://platformapi/startapp?appId=2018090661238647"
 
 sealed interface QuzhiAccountState {
     data object SignedOut : QuzhiAccountState
@@ -38,6 +37,7 @@ sealed interface WaterSessionUiEvent {
     class Login(val phone: String, val password: String) : WaterSessionUiEvent { override fun toString() = "Login([redacted])" }
     data object SignOut : WaterSessionUiEvent
     data object RefreshAccount : WaterSessionUiEvent
+    data class BindDeviceByQr(val qrContent: String) : WaterSessionUiEvent { override fun toString() = "BindDeviceByQr([redacted])" }
     data class LookupDeviceByMac(val macAddress: String) : WaterSessionUiEvent
     data class RemoveSavedDevice(val deviceId: String) : WaterSessionUiEvent
     data object ScanBleDevices : WaterSessionUiEvent

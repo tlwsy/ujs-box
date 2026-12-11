@@ -20,15 +20,20 @@ internal object CasLoginFormParser {
     }.firstOrNull(String::isNotEmpty)
     // The flag's value is authoritative; other slider scripts and elements request interactive login.
     private val sliderMarker = Regex("""(?<!is)slidercaptcha|openSliderCaptcha|login-sliderCaptchaCreate""", RegexOption.IGNORE_CASE)
+    fun hasPasswordInput(html: String) = tags.findAll(html).any { tag ->
+        tag.groupValues[1].equals("input", true) && attributes(tag.groupValues[2])["type"].equals("password", true)
+    }
     fun parse(html: String): CasLoginForm? {
         val fields = mutableMapOf<String, String>()
         var captcha = false
         var slider = sliderMarker.containsMatchIn(html)
+        var passwordInput = false
         var image: String? = null
         for (tag in tags.findAll(html)) {
             val a = attributes(tag.groupValues[2])
             val names = listOfNotNull(a["name"], a["id"]).map(String::lowercase)
             val isImage = tag.groupValues[1].equals("img", true)
+            if (!isImage && a["type"].equals("password", true)) passwordInput = true
             val namedCaptcha = names.any { "captcha" in it }
             if (!isImage && "isslidercaptcha" in names && a["value"].equals("true", true)) slider = true
             if (isImage && (namedCaptcha || a["src"].orEmpty().contains("captcha", true))) {
@@ -41,7 +46,10 @@ internal object CasLoginFormParser {
         }
         val execution = fields["execution"].orEmpty()
         val salt = fields["pwdencryptsalt"] ?: fields["pwddefaultencryptsalt"]
-        if (!slider && (execution.isBlank() || salt == null)) return null
+        val explicitSlider = fields["isslidercaptcha"].equals("true", true)
+        val casFields = execution.isNotBlank() && salt != null
+        val sliderForm = explicitSlider || (slider && (execution.isNotBlank() || salt != null))
+        if (!passwordInput && !casFields && !sliderForm) return null
         return CasLoginForm(execution, salt.orEmpty(), fields["lt"].orEmpty(), fields["dllt"] ?: "userNamePasswordLogin",
             fields["cllt"] ?: "userNameLogin", fields["_eventid"] ?: "submit", fields["rmshown"] ?: "1",
             captcha, slider, image, errorMessage(html))

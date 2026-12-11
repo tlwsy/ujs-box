@@ -77,6 +77,7 @@ struct UjsEmptyStateView: View {
 
 struct UjsErrorStateView: View {
     let error: DomainError
+    var retryLabel: String = "重试"
     let onRetry: () -> Void
 
     var body: some View {
@@ -86,7 +87,7 @@ struct UjsErrorStateView: View {
             Text(domainErrorMessage(error))
         } actions: {
             Button(action: onRetry) {
-                Text("重试")
+                Text(retryLabel)
                     .frame(minHeight: UjsTouchTarget.minimum)
             }
             .ujsGlassButton(prominent: true)
