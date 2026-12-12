@@ -130,7 +130,9 @@ struct BusTabView: View {
                         session.busViewModel.onEvent(event: BusUiEventSelectLine(lineId: targetId))
                     },
                     onLoadSample: {
+                        #if DEBUG
                         session.busViewModel.onEvent(event: BusUiEventDebugSetState(preset: .content))
+                        #endif
                     }
                 )
             }

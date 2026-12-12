@@ -1,0 +1,379 @@
+package com.ujsbox.app.ui
+
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ujsbox.app.design.UjsRadius
+import com.ujsbox.app.design.UjsSpacing
+import com.ujsbox.app.design.UjsTouchTarget
+import com.ujsbox.core.common.MaintenanceNotice
+import com.ujsbox.core.common.ModuleAvailability
+import com.ujsbox.core.common.ModuleId
+import com.ujsbox.feature.academic.AcademicPreset
+import com.ujsbox.feature.academic.AcademicUiEvent
+import com.ujsbox.feature.bus.BusPreset
+import com.ujsbox.feature.bus.BusUiEvent
+import com.ujsbox.feature.bus.BusUiState
+import com.ujsbox.feature.pangguai.PangguaiPreset
+import com.ujsbox.feature.pangguai.PangguaiUiEvent
+import com.ujsbox.feature.portal.PortalPreset
+import com.ujsbox.feature.portal.PortalUiEvent
+import com.ujsbox.feature.quzhi.WaterPreset
+import com.ujsbox.feature.quzhi.WaterSessionUiEvent
+import com.ujsbox.schoolauth.CampusAuthPreset
+import com.ujsbox.schoolauth.CampusAuthUiEvent
+
+private enum class DeveloperTab(val label: String) {
+    LOGS("运行日志"),
+    BUS_CATALOG("公交标注"),
+    PRESETS("状态与熔断"),
+}
+
+@Composable
+internal fun DeveloperPanel.Content() {
+    DisposableEffect(busViewModel) {
+        onDispose { busViewModel.onEvent(BusUiEvent.ClearCatalogFeedback) }
+    }
+    val context = LocalContext.current
+    val busState by busViewModel.state.collectAsStateWithLifecycle()
+    val catalogFeedback by busViewModel.catalogFeedback.collectAsStateWithLifecycle()
+    val snapshot by remoteConfigStore.snapshot.collectAsStateWithLifecycle()
+
+    var activeTab by rememberSaveable { mutableStateOf(DeveloperTab.LOGS) }
+    var clipboardFeedback by remember { mutableStateOf<String?>(null) }
+    var busJsonInput by rememberSaveable { mutableStateOf("") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+        Text(
+            text = "开发者模式",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = "查看会话和日志、导入公交线路，或模拟业务状态与维护模式。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        DeveloperTab.entries.forEachIndexed { index, tab ->
+            SegmentedButton(
+                selected = activeTab == tab,
+                onClick = { activeTab = tab },
+                shape = SegmentedButtonDefaults.itemShape(
+                    index = index,
+                    count = DeveloperTab.entries.size,
+                ),
+                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text(tab.label)
+            }
+        }
+    }
+
+    when (activeTab) {
+        DeveloperTab.LOGS -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+            ) {
+                FilledTonalButton(
+                    onClick = { academicViewModel.onEvent(AcademicUiEvent.Refresh) },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("刷新教务")
+                }
+                CheckSessionButton(campusAuthViewModel)
+                FilledTonalButton(
+                    onClick = { portalViewModel.onEvent(PortalUiEvent.Refresh) },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("刷新门户")
+                }
+                FilledTonalButton(
+                    onClick = { busViewModel.onEvent(BusUiEvent.Refresh) },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("刷新公交")
+                }
+            }
+
+            CampusSessionDiagnosticsCard(campusAuthViewModel)
+
+            DiagnosticLogs(diagnosticLogStore)
+        }
+
+        DeveloperTab.BUS_CATALOG -> {
+            val isCustomActive = (busState as? BusUiState.Content)?.isCustomCatalog == true
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = UjsRadius.cardShape,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(UjsSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                ) {
+                    Text(
+                        text = if (isCustomActive) "当前生效：自定义标注线路" else "当前生效：内置默认校内目录",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "在桌面浏览器打开仓库内 tools/bus-route-editor/index.html 拖动标注各站点与沿路折线，点击「一键复制 JSON」后粘贴到下方导入。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val pasted = readClipboardPlainText(context)
+                        if (pasted.isNullOrBlank()) {
+                            clipboardFeedback = "剪贴板为空"
+                        } else {
+                            busJsonInput = pasted
+                            clipboardFeedback = "已从剪贴板粘贴 JSON（${pasted.length} 字符）"
+                        }
+                    },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("粘贴剪贴板")
+                }
+                OutlinedButton(
+                    onClick = {
+                        val current = busViewModel.exportActiveCatalogJson()
+                        busJsonInput = current
+                        clipboardFeedback = "已填入当前活动线路 JSON"
+                    },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("填入当前 JSON")
+                }
+                OutlinedButton(
+                    onClick = {
+                        val current = busViewModel.exportActiveCatalogJson()
+                        copyPlainText(context, "UJSBoxBusCatalog", current)
+                        clipboardFeedback = "已复制当前公交 JSON，可在桌面网页端导入修改"
+                    },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("复制当前 JSON")
+                }
+            }
+
+            OutlinedTextField(
+                value = busJsonInput,
+                onValueChange = { busJsonInput = it },
+                label = { Text("自定义公交线路 JSON（v1 格式）") },
+                placeholder = { Text("{\"version\":1,\"coordinateSystem\":\"WGS84\",\"lines\":[...]}") },
+                minLines = 6,
+                maxLines = 8,
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            val feedbackMessage = catalogFeedback ?: clipboardFeedback
+            feedbackMessage?.let { feedback ->
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = UjsRadius.cardShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = feedback,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(UjsSpacing.md),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+            ) {
+                Button(
+                    onClick = {
+                        clipboardFeedback = null
+                        busViewModel.onEvent(BusUiEvent.ImportCustomCatalog(busJsonInput))
+                    },
+                    enabled = busJsonInput.isNotBlank(),
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("导入并应用到地图")
+                }
+                OutlinedButton(
+                    onClick = {
+                        clipboardFeedback = null
+                        busViewModel.onEvent(BusUiEvent.ResetCustomCatalog)
+                    },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("恢复内置默认")
+                }
+            }
+        }
+
+        DeveloperTab.PRESETS -> {
+            PanelVisibilitySwitch(developerModeEnabled, onToggleDeveloperMode)
+
+            PresetSection("校内认证 (CampusAuth)", CampusAuthPreset.entries.map { it.name }) { name ->
+                campusAuthViewModel.onEvent(CampusAuthUiEvent.DebugSetState(CampusAuthPreset.valueOf(name)))
+            }
+            FilledTonalButton(
+                onClick = onOpenAuthSheet,
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text("打开校内登录面板")
+            }
+
+            PresetSection("课表 (Academic)", AcademicPreset.entries.map { it.name }) { name ->
+                academicViewModel.onEvent(AcademicUiEvent.DebugSetState(AcademicPreset.valueOf(name)))
+            }
+            PresetSection("门户 (Portal)", PortalPreset.entries.map { it.name }) { name ->
+                portalViewModel.onEvent(PortalUiEvent.DebugSetState(PortalPreset.valueOf(name)))
+            }
+            PresetSection("趣智控水 (Quzhi)", WaterPreset.entries.map { it.name }) { name ->
+                quzhiViewModel.onEvent(WaterSessionUiEvent.DebugSetState(WaterPreset.valueOf(name)))
+            }
+            PresetSection("胖乖洗衣 (Pangguai)", PangguaiPreset.entries.map { it.name }) { name ->
+                pangguaiViewModel.onEvent(PangguaiUiEvent.DebugSetState(PangguaiPreset.valueOf(name)))
+            }
+            PresetSection("校内公交 (Bus)", BusPreset.entries.map { it.name }) { name ->
+                busViewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.valueOf(name)))
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
+                Text(
+                    text = "远程熔断 Maintenance 切换",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                listOf(ModuleId.QUZHI, ModuleId.PANGGUAI, ModuleId.BUS).forEach { moduleId ->
+                    val isMaintenance = snapshot.modules
+                        .firstOrNull { it.moduleId == moduleId }
+                        ?.availability is ModuleAvailability.Maintenance
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "${moduleId.displayName} 降级维护态",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Switch(
+                            checked = isMaintenance,
+                            onCheckedChange = { enabled ->
+                                val override = if (enabled) {
+                                    ModuleAvailability.Maintenance(
+                                        MaintenanceNotice(
+                                            title = "${moduleId.displayName}维护中",
+                                            message = "上游接口适配升级中，请暂时使用原版官方入口。",
+                                            originalServiceUrl = "https://www.ujs.edu.cn/",
+                                        )
+                                    )
+                                } else {
+                                    null
+                                }
+                                remoteConfigStore.setModuleAvailabilityOverride(moduleId, override)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetSection(
+    title: String,
+    options: List<String>,
+    onSelect: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+        ) {
+            options.forEach { option ->
+                FilterChip(
+                    selected = false,
+                    onClick = { onSelect(option) },
+                    label = { Text(option) },
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                )
+            }
+        }
+    }
+}
+
+private fun readClipboardPlainText(context: Context): String? {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val clip = manager.primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    return clip.getItemAt(0).coerceToText(context)?.toString()
+}

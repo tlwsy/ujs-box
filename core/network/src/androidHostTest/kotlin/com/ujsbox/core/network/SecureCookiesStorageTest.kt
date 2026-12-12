@@ -6,6 +6,40 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class SecureCookiesStorageTest {
+    @Test fun cookieTimingIsReadOnlyAndDistinguishesImportsFromServerWrites() = runBlocking {
+        val store = InMemorySecureStorage()
+        var now = 1_000L
+        val ns = StorageNamespace.SCHOOL_AUTH
+        fun jar() = SecureCookiesStorage(store, ns, clockMillis = { now })
+        val origin = Url("https://pass.ujs.edu.cn/cas/login")
+        val cookie = Cookie("auth", "fixture", maxAge = 120, path = "/cas", secure = true)
+        val first = jar()
+        first.importCookie(origin, cookie)
+        // Like pre-diagnostics data, imported entries have no observed server timestamp.
+        assertFalse(store.read(ns, "http_cookies")!!.contains("serverUpdatedAtMillis"))
+        val reopened = jar()
+        assertEquals(StoredCookieTiming(0, 120_000), reopened.timingFor(origin, "auth"))
+        now += 30_000
+        reopened.addCookie(origin, cookie.copy(path = "/"))
+        val updatedAt = now
+        now += 60_000
+        val renewed = jar()
+        assertEquals(StoredCookieTiming(updatedAt, 60_000), renewed.timingFor(origin, "auth"))
+        assertEquals(StoredCookieTiming(updatedAt, 60_000), renewed.timingFor(Url("https://pass.ujs.edu.cn/"), "auth"))
+        assertNull(renewed.timingFor(Url("http://pass.ujs.edu.cn/cas/login"), "auth"))
+        assertNull(renewed.timingFor(Url("https://ehall.ujs.edu.cn/cas/login"), "auth"))
+        val before = store.read(ns, "http_cookies")
+        now += 60_000
+        assertEquals(StoredCookieTiming(updatedAt, 0), renewed.timingFor(origin, "auth"))
+        assertEquals(before, store.read(ns, "http_cookies"))
+        assertTrue(renewed.get(origin).isEmpty())
+        assertNull(renewed.timingFor(origin, "auth"))
+        renewed.addCookie(origin, cookie.copy(maxAge = null))
+        assertEquals(StoredCookieTiming(now, null), renewed.timingFor(origin, "auth"))
+        assertNull(renewed.timingFor(Url("https://pass.ujs.edu.cn/"), "auth"))
+        renewed.clear()
+        assertNull(renewed.timingFor(origin, "auth"))
+    }
     @Test fun persistenceExpiryAndClearAreScoped() = runBlocking {
         val store = InMemorySecureStorage()
         var now = 1000L

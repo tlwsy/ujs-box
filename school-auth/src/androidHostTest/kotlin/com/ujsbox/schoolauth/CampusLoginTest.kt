@@ -18,7 +18,8 @@ class CampusLoginTest {
     private val url = "https://pass.ujs.edu.cn/cas/login"
     private val service = "http://ehall.ujs.edu.cn/login?service=http://ehall.ujs.edu.cn/new/index.html"
     private class Fixture(val storage: InMemorySecureStorage = InMemorySecureStorage(), handler: MockRequestHandler) : AutoCloseable {
-        val cookies = SecureCookiesStorage(storage, StorageNamespace.SCHOOL_AUTH)
+        var nowMillis = System.currentTimeMillis()
+        val cookies = SecureCookiesStorage(storage, StorageNamespace.SCHOOL_AUTH, clockMillis = { nowMillis })
         val client = HttpClient(MockEngine(handler)) { followRedirects = false; install(HttpCookies) { storage = cookies } }
         val http = CampusHttpExecutor(IsolatedHttpClient(NetworkNamespace.SCHOOL_AUTH, client, cookies), object : PlatformNetworkSignalProvider {
             override fun currentSignal() = NetworkSignal(true, false, false)
@@ -132,6 +133,131 @@ class CampusLoginTest {
                 listOf(SyncedWebCookie("CASTGC", "fixture", "webvpn.ujs.edu.cn", "/", true, true)))
             assertIs<CampusAuthUiState.Authenticated>(f.repo.authUiState.value)
             assertEquals(11, requests)
+        }
+    }
+
+    @Test fun autoRestoresGatewayOnlyLoginAndUsesItForCampusRequests() = runBlocking {
+        val storage = InMemorySecureStorage()
+        val rewriter = WrdWebVpnUrlRewriter()
+        val target = "http://jwxt.ujs.edu.cn/sso/jziotlogin"
+        val paths = mutableListOf<String>()
+        val handler: MockRequestHandler = { req ->
+            assertEquals("webvpn.ujs.edu.cn", req.url.host)
+            val upstream = Url(assertNotNull(rewriter.restore(req.url.toString())))
+            paths += upstream.encodedPath
+            respond(if (upstream.host == "pass.ujs.edu.cn") "成功 /cas/logout" else "ok")
+        }
+        Fixture(storage, handler).use { f ->
+            f.repo.completeWebLogin("fixture", true, true, rewriter.rewrite(url),
+                listOf(SyncedWebCookie("gateway", "fixture", "webvpn.ujs.edu.cn", "/", true, true)))
+            assertEquals(CampusAuthSessionState.Authenticated, f.repo.state.value)
+        }
+        Fixture(storage, handler).use { f ->
+            f.repo.restoreSession()
+            assertEquals(CampusAuthSessionState.Authenticated, f.repo.state.value)
+            assertEquals(CampusNetworkMode.AUTO, f.repo.networkMode.value)
+            val session = DefaultCampusSessionClient(f.http, f.cookies, f.repo, rewriter)
+            assertEquals(rewriter.rewrite(target), session.resolveTargetUrl(target))
+            assertTrue(session.get(target).viaWebVpn)
+            f.repo.signOut()
+            assertEquals(target, session.resolveTargetUrl(target))
+        }
+        assertEquals(listOf("/cas/login", "/cas/login", "/sso/jziotlogin"), paths)
+    }
+
+    @Test fun ambiguousRestoreDoesNotDestroyTheLoginButCasRejectionDoes() = runBlocking {
+        var response = 0
+        Fixture {
+            when (response++) {
+                0, 3 -> respond("成功 /cas/logout")
+                1 -> respond("临时维护中")
+                2 -> respond(form, HttpStatusCode.ServiceUnavailable)
+                else -> respond("", HttpStatusCode.Unauthorized)
+            }
+        }.use { f ->
+            f.repo.completeWebLogin("fixture", true, false, url, listOf(SyncedWebCookie("CASTGC", "fixture", "pass.ujs.edu.cn", "/cas", true, true)))
+            val scope = assertNotNull(f.repo.cacheScope.value)
+            f.repo.restoreSession()
+            assertIs<DomainError.ParseFailure>(assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error)
+            f.repo.restoreSession()
+            assertIs<DomainError.HttpFailure>(assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error)
+            assertTrue(f.cookies.get(Url(url)).isNotEmpty())
+            f.repo.restoreSession()
+            assertIs<CampusAuthUiState.Authenticated>(f.repo.authUiState.value)
+            assertEquals(scope, f.repo.cacheScope.value)
+            f.repo.restoreSession()
+            assertEquals(CampusAuthSessionState.Expired, f.repo.state.value)
+            assertNull(f.repo.cacheScope.value)
+            assertTrue(f.cookies.get(Url(url)).isEmpty())
+            assertEquals("fixture", f.repo.savedStudentId())
+        }
+    }
+
+    @Test fun manualSwitchToUnusedRouteHidesScopeWithoutDeletingTheOtherLogin() = runBlocking {
+        var checks = 0
+        Fixture { req ->
+            assertEquals("pass.ujs.edu.cn", req.url.host)
+            checks++
+            respond("登录成功")
+        }.use { f ->
+            f.repo.completeWebLogin("fixture", true, false, url, listOf(SyncedWebCookie("CASTGC", "fixture", "pass.ujs.edu.cn", "/cas", true, true)))
+            val scope = assertNotNull(f.repo.cacheScope.value)
+            f.repo.setNetworkMode(CampusNetworkMode.WEBVPN)
+            assertEquals(CampusAuthSessionState.SignedOut, f.repo.state.value)
+            assertNull(f.repo.cacheScope.value)
+            assertEquals(1, checks)
+            f.repo.setNetworkMode(CampusNetworkMode.AUTO)
+            assertEquals(2, checks)
+            assertEquals(scope, f.repo.cacheScope.value)
+            assertEquals(CampusAuthSessionState.Authenticated, f.repo.state.value)
+        }
+    }
+
+    @Test fun anUnreachableRouteCannotBeRevokedByADifferentLoginPage() = runBlocking {
+        var gatewayValid = false
+        Fixture { req ->
+            if (req.url.host == "pass.ujs.edu.cn") throw IOException("synthetic disconnect")
+            respond(if (gatewayValid) "登录成功" else form)
+        }.use { f ->
+            f.storage.write(StorageNamespace.SCHOOL_AUTH, "sessionStudentId", "fixture")
+            f.cookies.addCookie(Url(url), Cookie("CASTGC", "fixture", path = "/cas", secure = true))
+            f.cookies.addCookie(Url("https://webvpn.ujs.edu.cn/"), Cookie("gateway", "fixture", path = "/", secure = true))
+            f.repo.restoreSession()
+            assertIs<CampusAuthUiState.VpnConflict>(f.repo.authUiState.value)
+            assertTrue(f.cookies.get(Url(url)).isNotEmpty())
+            gatewayValid = true
+            f.repo.restoreSession()
+            assertEquals(CampusAuthSessionState.Authenticated, f.repo.state.value)
+            assertEquals(CampusNetworkMode.WEBVPN, f.repo.sessionRoute)
+        }
+    }
+
+    @Test fun concurrentRevalidationSharesOneCheckAndRejectsStaleContexts() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var checks = 0
+        Fixture {
+            if (++checks == 2) {
+                started.complete(Unit)
+                release.await()
+            }
+            respond("成功 /cas/logout")
+        }.use { f ->
+            f.repo.completeWebLogin("fixture", true, false, url, listOf(SyncedWebCookie("CASTGC", "fixture", "pass.ujs.edu.cn", "/cas", true, true)))
+            val scope = assertNotNull(f.repo.cacheScope.value)
+            val mode = f.repo.networkMode.value
+            withTimeout(5000) {
+                val first = async { f.repo.revalidateSession(scope, mode, false) }
+                started.await()
+                val second = async(start = CoroutineStart.UNDISPATCHED) { f.repo.revalidateSession(scope, mode, false) }
+                release.complete(Unit)
+                first.await(); second.await()
+            }
+            assertIs<DomainError.AuthExpired>(assertFailsWith<CampusFailure> { f.repo.revalidateSession("stale", mode, false) }.error)
+            assertIs<DomainError.AuthExpired>(assertFailsWith<CampusFailure> { f.repo.revalidateSession(scope, CampusNetworkMode.WEBVPN, false) }.error)
+            f.repo.signOut()
+            assertIs<DomainError.AuthExpired>(assertFailsWith<CampusFailure> { f.repo.revalidateSession(scope, mode, false) }.error)
+            assertEquals(2, checks)
         }
     }
 
@@ -292,6 +418,123 @@ class CampusLoginTest {
             f.repo.restoreSession()
             assertEquals(CampusAuthSessionState.Expired, f.repo.state.value)
             assertIs<CampusAuthUiState.SignedOut>(f.repo.authUiState.value)
+        }
+    }
+    @Test fun diagnosticsFollowRealChecksWithoutProbingOrExposingAccountData() = runBlocking {
+        var checks = 0
+        Fixture {
+            when (++checks) {
+                1 -> respond("登录成功")
+                2 -> throw IOException("fixture-private-error")
+                3 -> respond("登录成功", headers = headersOf(HttpHeaders.SetCookie,
+                    "CASTGC=fixture-private-grant; Path=/cas; Secure; HttpOnly; Max-Age=7200"))
+                4 -> respond(form)
+                else -> error("reading diagnostics must not send requests")
+            }
+        }.use { f ->
+            val vm = CampusAuthViewModel(f.repo)
+            suspend fun report() = assertIs<CampusSessionDiagnosticsUiState.Content>(f.repo.sessionDiagnostics.first())
+            vm.onEvent(CampusAuthUiEvent.DebugSetState(CampusAuthPreset.AUTHENTICATED))
+            withTimeout(5000) {
+                vm.state.first { it is CampusAuthUiState.Authenticated }
+                vm.sessionDiagnostics.first { it == CampusSessionDiagnosticsUiState.Empty }
+            }
+            assertEquals(0, checks)
+            f.repo.completeWebLogin("fixture-private-id", true, false, url,
+                listOf(SyncedWebCookie("CASTGC", "fixture-private-grant", "pass.ujs.edu.cn", "/cas", true, true)))
+            val imported = report()
+            assertTrue(imported.lastVerifiedAtMillis > 0)
+            assertEquals(0L, imported.lastCookieUpdateAtMillis)
+            assertContains(imported.localLifetimeText, "7 天")
+            assertTrue(imported.lastFailureText.isEmpty())
+            assertEquals(1, checks)
+            val scope = assertNotNull(f.repo.cacheScope.value)
+            assertFailsWith<VpnConflictException> { f.repo.revalidateSession(scope, CampusNetworkMode.AUTO, false) }
+            val failure = report()
+            assertContains(failure.lastFailureText, "VPN")
+            assertTrue(failure.lastFailureAtMillis > 0)
+            assertEquals(imported.lastVerifiedAtMillis, failure.lastVerifiedAtMillis)
+            f.nowMillis += 60_000
+            f.repo.restoreSession()
+            val renewed = report()
+            assertEquals(f.nowMillis, renewed.lastCookieUpdateAtMillis)
+            assertEquals("2 小时 0 分钟", renewed.localLifetimeText)
+            assertEquals(failure.lastFailureAtMillis, renewed.lastFailureAtMillis)
+            f.nowMillis += 3_600_000
+            assertEquals("1 小时 0 分钟", report().localLifetimeText)
+            f.repo.restoreSession()
+            val rejected = report()
+            assertEquals("会话已过期", rejected.statusText)
+            assertEquals(renewed.lastVerifiedAtMillis, rejected.lastVerifiedAtMillis)
+            assertEquals(renewed.lastCookieUpdateAtMillis, rejected.lastCookieUpdateAtMillis)
+            assertEquals("统一认证要求重新登录", rejected.lastFailureText)
+            for (snapshot in listOf(imported, failure, renewed, rejected)) {
+                for (secret in listOf("fixture-private", scope, "CASTGC", "ujs.edu.cn", "https://"))
+                    assertFalse(snapshot.toString().contains(secret))
+            }
+            f.repo.signOut()
+            assertEquals(CampusSessionDiagnosticsUiState.Empty, f.repo.sessionDiagnostics.first())
+            assertEquals(4, checks)
+        }
+    }
+
+    @Test fun diagnosticsDetectLocalExpiryAndDoNotInferCasLifetimeFromGatewayCookies() = runBlocking {
+        Fixture { respond("登录成功") }.use { f ->
+            f.storage.write(StorageNamespace.SCHOOL_AUTH, "sessionStudentId", "fixture")
+            f.cookies.addCookie(Url(url), Cookie("CASTGC", "fixture", path = "/cas", secure = true, maxAge = 30))
+            f.repo.restoreSession()
+            suspend fun report() = assertIs<CampusSessionDiagnosticsUiState.Content>(f.repo.sessionDiagnostics.first())
+            assertEquals("不足 1 分钟", report().localLifetimeText)
+            f.nowMillis += 30_000
+            assertEquals("已过期", report().localLifetimeText)
+            assertContains(report().statusText, "待校验")
+            f.repo.restoreSession()
+            assertEquals("本地认证凭据缺失或已过期", report().lastFailureText)
+            f.repo.completeWebLogin("other", true, true, WrdWebVpnUrlRewriter().rewrite(url),
+                listOf(SyncedWebCookie("gateway", "fixture", "webvpn.ujs.edu.cn", "/", true, true)))
+            val gateway = report()
+            assertContains(gateway.statusText, "WebVPN")
+            assertEquals("网关未提供认证期限", gateway.localLifetimeText)
+            assertEquals(0L, gateway.lastCookieUpdateAtMillis)
+            assertEquals(0L, gateway.lastFailureAtMillis)
+            assertTrue(gateway.lastFailureText.isEmpty())
+        }
+    }
+
+    @Test fun casRenewalUsesOnlyTheServerIssuedLifetimeAcrossRestart() = runBlocking {
+        for (issued in listOf("fixture", "rotated", null)) {
+            val storage = InMemorySecureStorage()
+            val start = System.currentTimeMillis()
+            Fixture(storage) { req ->
+                assertEquals("CASTGC=fixture", req.headers[HttpHeaders.Cookie])
+                if (issued == null) respond("登录成功") else respond("登录成功", headers = headersOf(
+                    HttpHeaders.SetCookie, "CASTGC=$issued; Path=/cas; Secure; HttpOnly; Max-Age=120"))
+            }.use { f ->
+                storage.write(StorageNamespace.SCHOOL_AUTH, "sessionStudentId", "fixture")
+                f.nowMillis = start
+                f.cookies.addCookie(Url(url), Cookie("CASTGC", "fixture", maxAge = 60, path = "/cas", secure = true))
+                f.nowMillis += 30_000
+                f.repo.restoreSession()
+                assertEquals(CampusAuthSessionState.Authenticated, f.repo.state.value)
+            }
+            var requests = 0
+            Fixture(storage) { req ->
+                requests++
+                assertEquals("CASTGC=$issued", req.headers[HttpHeaders.Cookie])
+                respond("登录成功")
+            }.use { f ->
+                // The original grant expired at t=60, the server-issued renewal at t=150.
+                f.nowMillis = start + 90_000
+                f.repo.restoreSession()
+                assertEquals(if (issued == null) CampusAuthSessionState.Expired else CampusAuthSessionState.Authenticated, f.repo.state.value)
+                if (issued != null) {
+                    f.nowMillis = start + 150_000
+                    f.repo.restoreSession()
+                    assertEquals(CampusAuthSessionState.Expired, f.repo.state.value)
+                }
+                assertEquals(if (issued == null) 0 else 1, requests)
+                assertTrue(f.cookies.get(Url(url)).isEmpty())
+            }
         }
     }
     @Test fun restoreRequiresServerConfirmationWithPersistedCookies() = runBlocking {
