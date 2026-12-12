@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>江大 · 校园地图编辑器</title>
+<link rel="stylesheet" href="editor.css">
+</head>
+<body>
+<header>
+  <div class="brand"><strong>江大</strong><h1>校园地图编辑器</h1></div>
+  <span id="save" role="status">正在读取地图…</span>
+  <div class="actions">
+    <button id="undo" title="撤销 (Ctrl+Z)" disabled>撤销</button>
+    <button id="redo" title="重做 (Ctrl+Shift+Z)" disabled>重做</button>
+    <button id="import">导入</button><input type="file" id="file" hidden accept=".geojson,.json,application/geo+json,application/json">
+    <button id="print">导出 PNG</button><button class="primary" id="export">导出 GeoJSON</button>
+  </div>
+</header>
+<main>
+  <aside id="panel">
+    <div id="browse">
+      <h2>江苏大学 · 校本部</h2>
+      <p id="summary"></p>
+      <input type="search" id="query" autocomplete="off" aria-label="查找地图要素" placeholder="搜索建筑、道路、楼号或 ID">
+      <div id="results" hidden></div>
+      <section id="layers">
+        <h3>底图图层<span id="count"></span></h3><div id="groups"></div>
+        <h3>校车参考线</h3><select aria-label="校车参考线" id="route"><option value="">不叠加</option></select>
+        <p>仅叠加路线和站点。编辑底图不会改变校车走向或到站预报。</p>
+        <button id="review">核对约位地点</button>
+        <details><summary>数据与使用说明</summary>
+          <p>按住拖动平移，滚轮或双指缩放。选中后可拖动顶点、拖动空心中点加点。Enter 完成，Esc 取消。</p>
+          <p>WGS84 经纬度 · 仅用于校园导览。约位不是精确入口。浏览器草稿只保存在本机，替换 Android 内置地图前请导出备份。</p>
+          <p>© OpenStreetMap contributors · ODbL 1.0。校方公开导览图辅助核对名称和相对方位。非学校官方发布。</p>
+          <button id="reset">恢复随附地图</button>
+        </details>
+      </section>
+    </div>
+    <section id="inspector" hidden>
+      <button id="back">返回图层</button>
+      <h2 id="title"></h2><p id="origin"></p>
+      <fieldset id="fields">
+        <label>类别<select id="kind"></select></label>
+        <label>地图名称<input type="text" id="name" maxlength="48" placeholder="选填，留空则不标注"></label>
+        <label>显示层级<select id="rank"><option value="1">概览 · 全校可见</option><option value="2">街区 · 放大显示</option><option value="3">近景 · 细节标注</option></select></label>
+        <label class="check" id="approxRow"><input id="approx" type="checkbox">位置待核对（约位）</label>
+        <label class="check" id="closedRow"><input id="closed" type="checkbox">道路封闭</label>
+        <div id="vertex" hidden>
+          <h3>坐标 · WGS84</h3><p id="vertexLabel"></p>
+          <div class="row"><label>经度<input id="lon" type="number" step="any"></label><label>纬度<input id="lat" type="number" step="any"></label></div>
+          <button id="removeVertex">删除顶点</button>
+        </div>
+      </fieldset>
+      <p id="instructions"></p>
+      <div class="row"><button id="apply" class="primary">保存更改</button><button id="locate">定位</button><button class="danger" id="delete">删除</button></div>
+    </section>
+  </aside>
+  <section id="viewport" aria-label="校园地图工作区">
+    <canvas id="map" tabindex="0" aria-label="江苏大学校园地图。方向键平移，正负键缩放，左侧可搜索并选择要素。"></canvas>
+    <nav aria-label="绘制工具">
+      <button id="toggle" aria-controls="panel" aria-expanded="false">图层</button>
+      <button data-tool="select" aria-pressed="true">选择</button><button data-tool="point" aria-pressed="false">标地点</button>
+      <button data-tool="line" aria-pressed="false">画道路</button><button data-tool="area" aria-pressed="false">画建筑</button>
+    </nav>
+    <div id="drawbar" hidden><span id="step"></span><button id="pop">退一点</button><button id="finish" class="primary">完成</button><button id="cancel">取消</button></div>
+    <div class="zoom"><button id="in" aria-label="放大">＋</button><button id="out" aria-label="缩小">−</button><button id="fit">全校</button><button id="night">夜间</button></div>
+    <div role="status" id="message" hidden></div>
+    <footer><span id="position"></span><a target="_blank" rel="noopener" href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors · ODbL</a></footer>
+  </section>
+</main>
+<script id="data" type="application/json">null</script>
+<script src="geometry.js"></script>
+<script src="renderer.js"></script>
+<script src="editor.js"></script>
+</body>
+</html>

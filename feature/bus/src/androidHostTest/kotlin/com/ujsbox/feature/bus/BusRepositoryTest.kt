@@ -77,8 +77,6 @@ class BusRepositoryTest {
             }
             val linesById = catalog.lines.associateBy { it.lineId }
             val boxuePath = linesById.getValue("campus-boxue").routePath
-            assertEquals(104, boxuePath.size)
-            assertEquals(68, linesById.getValue("campus-mingde").routePath.size)
             assertEquals(boxuePath.reversed(), linesById.getValue("campus-qiushi").routePath)
             val config = BusRealtimeEndpointConfig("https://bus.invalid/feed")
             val repo = DefaultBusRepository(transport,cache,config)

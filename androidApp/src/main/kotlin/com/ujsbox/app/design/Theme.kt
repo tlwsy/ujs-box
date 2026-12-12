@@ -93,6 +93,8 @@ data class UjsSemanticColors(
     val successContainer: Color,
     val onSuccessContainer: Color,
     val courseTones: List<CourseTone>,
+    val mapWater: Color,
+    val mapPark: Color,
     val mapPlaceholderBackground: Color,
     val mapGridStroke: Color,
 )
@@ -108,7 +110,9 @@ private val LightSemanticColors = UjsSemanticColors(
         CourseTone(Color(0xFFE5E4F7), Color(0xFF201E42)),
         CourseTone(Color(0xFFF4E6D6), Color(0xFF3E260F)),
     ),
-    mapPlaceholderBackground = Color(0xFFE3ECEE),
+    mapWater = Color(0xFF91C9E3),
+    mapPark = Color(0xFFCDE4D1),
+    mapPlaceholderBackground = Color(0xFFF1F2EA),
     mapGridStroke = Color(0xFFC6D4D8),
 )
 
@@ -123,6 +127,8 @@ private val DarkSemanticColors = UjsSemanticColors(
         CourseTone(Color(0xFF2B2A4D), Color(0xFFE1E0F8)),
         CourseTone(Color(0xFF47311B), Color(0xFFF5E3CF)),
     ),
+    mapWater = Color(0xFF255774),
+    mapPark = Color(0xFF25493E),
     mapPlaceholderBackground = Color(0xFF162024),
     mapGridStroke = Color(0xFF29363B),
 )

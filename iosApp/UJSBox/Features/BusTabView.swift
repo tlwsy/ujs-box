@@ -49,6 +49,7 @@ struct BusTabView: View {
 
     var body: some View {
         let bounds = activeBounds
+        let geometry = mapGeometry
         let region = Self.campusRegion(for: bounds)
         let cameraBounds = MapCameraBounds(
             centerCoordinateBounds: region,
@@ -59,11 +60,11 @@ struct BusTabView: View {
         GeometryReader { proxy in
             ZStack(alignment: .bottom) {
                 Map(position: $cameraPosition, bounds: cameraBounds) {
-                    if activeRouteCoordinates.count >= 2 {
-                        MapPolyline(coordinates: activeRouteCoordinates)
+                    ForEach(geometry?.paths ?? [], id: \.pathId) { path in
+                        MapPolyline(coordinates: path.points.compactMap { mapKitCoordinate(from: $0) })
                             .stroke(.tint, lineWidth: 5)
                     }
-                    ForEach(focusedStops, id: \.stopId) { stop in
+                    ForEach(geometry?.stops ?? [], id: \.stopId) { stop in
                         if let coord = mapKitCoordinate(from: stop.location) {
                             Marker(stop.name, systemImage: "mappin.circle.fill", coordinate: coord)
                         }
@@ -206,27 +207,10 @@ struct BusTabView: View {
         return "Apple MapKit · 江苏大学校内公交"
     }
 
-    private var focusedLine: BusLineSummary? {
+    private var mapGeometry: BusMapGeometry? {
         guard let current = uiState,
-              case .content(let content) = onEnum(of: current) else {
-            return nil
-        }
-        if let selectedId = content.selectedLineId,
-           let matched = content.lines.first(where: { $0.lineId == selectedId }) {
-            return matched
-        }
-        return content.lines.first
-    }
-
-    private var focusedStops: [BusStopSummary] {
-        focusedLine?.stops ?? []
-    }
-
-    private var activeRouteCoordinates: [CLLocationCoordinate2D] {
-        if let routePath = focusedLine?.routePath, routePath.count >= 2 {
-            return routePath.compactMap { mapKitCoordinate(from: $0) }
-        }
-        return focusedStops.compactMap { mapKitCoordinate(from: $0.location) }
+              case .content(let content) = onEnum(of: current) else { return nil }
+        return content.mapGeometry
     }
 
     private var vehicleMarkers: [BusLineSummary] {
@@ -363,6 +347,11 @@ private struct BusDrawerSheet: View {
                         UjsMaintenanceStateView(notice: m.notice)
                     case .content(let content):
                         VStack(spacing: UjsSpacing.sm) {
+                            if !content.isCustomCatalog, !content.mapGeometry.paths.isEmpty {
+                                Text("线路路网 © OpenStreetMap · ODbL")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                             if let notice = content.nearby.notice {
                                 Text(notice)
                                     .font(.footnote)

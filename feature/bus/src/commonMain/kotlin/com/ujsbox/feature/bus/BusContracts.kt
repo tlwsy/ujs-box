@@ -42,6 +42,7 @@ sealed interface BusUiState {
         val boardingStops: List<String> = emptyList(), val boardingStop: String? = null,
         val nearby: BusNearbyState = BusNearbyState()) : BusUiState {
         val mapLines: List<BusLineSummary> get() = if (selectedLineId == null) lines else lines.filter { it.lineId == selectedLineId }
+        val mapGeometry: BusMapGeometry by lazy { busMapGeometry(mapLines, isCustomCatalog) }
     }
 }
 enum class BusPreset { LOADING, EMPTY, ERROR, MAINTENANCE, CONTENT }

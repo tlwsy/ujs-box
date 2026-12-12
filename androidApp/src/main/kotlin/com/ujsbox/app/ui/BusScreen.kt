@@ -1,5 +1,8 @@
 package com.ujsbox.app.ui
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,6 +68,7 @@ import com.ujsbox.core.common.CoordinateConverter
 import com.ujsbox.core.common.CoordinateSystem
 import com.ujsbox.core.common.GeoPoint
 import com.ujsbox.feature.bus.BusLineSummary
+import com.ujsbox.feature.bus.BusMapGeometry
 import com.ujsbox.feature.bus.BusPreset
 import com.ujsbox.feature.bus.BusUiEvent
 import com.ujsbox.feature.bus.BusUiState
@@ -78,11 +82,13 @@ import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.Style
-import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
@@ -90,48 +96,12 @@ import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
 private val BusDrawerPeekHeight = UjsSpacing.xxxl * 6
-private const val OPENFREEMAP_LIBERTY_STYLE_URI = "https://tiles.openfreemap.org/styles/liberty"
 private const val ROUTE_SOURCE_ID = "ujs-campus-route-source"
 private const val STOPS_SOURCE_ID = "ujs-campus-stops-source"
 private const val VEHICLES_SOURCE_ID = "ujs-campus-vehicles-source"
 private const val ROUTE_LAYER_ID = "ujs-campus-route-layer"
 private const val STOPS_LAYER_ID = "ujs-campus-stops-layer"
 private const val VEHICLES_LAYER_ID = "ujs-campus-vehicles-layer"
-
-private fun buildOsmFallbackStyleJson(backgroundColorInt: Int): String {
-    val backgroundHex = String.format(Locale.US, "#%06X", backgroundColorInt and 0xFFFFFF)
-    return """
-    {
-      "version": 8,
-      "sources": {
-        "osm": {
-          "type": "raster",
-          "tiles": ["https://tile.openstreetmap.de/{z}/{x}/{y}.png"],
-          "tileSize": 256,
-          "attribution": "© OpenStreetMap contributors",
-          "minzoom": 13,
-          "maxzoom": 19
-        }
-      },
-      "layers": [
-        {
-          "id": "campus-background",
-          "type": "background",
-          "paint": {
-            "background-color": "$backgroundHex"
-          }
-        },
-        {
-          "id": "osm-tiles",
-          "type": "raster",
-          "source": "osm",
-          "minzoom": 0,
-          "maxzoom": 22
-        }
-      ]
-    }
-    """.trimIndent()
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -162,18 +132,17 @@ fun BusScreen(
     }
 
     val statusBadgeText = when (contentState) {
-        null -> "OSM 校内底图 · 江苏大学校内公交"
+        null -> "江大校园图 · 江苏大学校内公交"
         else -> when {
-            contentState.mapLines.any { it.isLiveTelemetry } -> "OSM 校内底图 · 校车实时位置"
-            contentState.isOfflineCached -> "OSM 校内底图 · 上次缓存位置"
-            contentState.isCustomCatalog -> "OSM 校内底图 · 自定义标注线路"
-            else -> "OSM 校内底图 · 博学线 / 求是线 / 明德线"
+            contentState.mapLines.any { it.isLiveTelemetry } -> "江大校园图 · 校车实时位置"
+            contentState.isOfflineCached -> "江大校园图 · 上次缓存位置"
+            contentState.isCustomCatalog -> "江大校园图 · 自定义标注线路"
+            else -> "江大校园图 · 博学线 / 求是线 / 明德线"
         }
     }
 
     val activeBounds = contentState?.campusBounds ?: UjsCampusMap.bounds
     val displayedLines = contentState?.mapLines.orEmpty()
-    val focusedLine = displayedLines.firstOrNull()
 
     BottomSheetScaffold(
         scaffoldState = scaffoldState,
@@ -385,7 +354,7 @@ fun BusScreen(
         ) {
             UjsCampusOsmMap(
                 campusBounds = activeBounds,
-                focusedLine = focusedLine,
+                geometry = contentState?.mapGeometry,
                 allLines = displayedLines,
                 recenterTrigger = recenterTrigger,
                 modifier = Modifier.fillMaxSize(),
@@ -594,7 +563,7 @@ private fun BusLineCard(
 @Composable
 private fun UjsCampusOsmMap(
     campusBounds: CampusMapBounds,
-    focusedLine: BusLineSummary?,
+    geometry: BusMapGeometry?,
     allLines: List<BusLineSummary>,
     recenterTrigger: Int,
     modifier: Modifier = Modifier,
@@ -602,14 +571,18 @@ private fun UjsCampusOsmMap(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val semantic = LocalUjsSemanticColors.current
-    val routeColorInt = MaterialTheme.colorScheme.primary.toArgb()
+    val colors = MaterialTheme.colorScheme
+    val campusStyle = remember(colors, semantic) { CampusMapStyle(colors, semantic) }
+    val routeColorInt = colors.primary.toArgb()
     val stopFillColorInt = MaterialTheme.colorScheme.surface.toArgb()
     val vehicleColorInt = MaterialTheme.colorScheme.tertiary.toArgb()
     val vehicleStrokeInt = MaterialTheme.colorScheme.onTertiary.toArgb()
     val placeholderBackgroundInt = semantic.mapPlaceholderBackground.toArgb()
 
     val mapView = remember {
-        MapView(context).apply {
+        val options = MapLibreMapOptions.createFromAttributes(context)
+            .localIdeographFontFamilyEnabled(true).localIdeographFontFamily("sans-serif")
+        MapView(context, options).apply {
             setBackgroundColor(placeholderBackgroundInt)
             onCreate(null)
         }
@@ -617,8 +590,17 @@ private fun UjsCampusOsmMap(
     var mapController by remember { mutableStateOf<MapLibreMap?>(null) }
     var loadedStyle by remember { mutableStateOf<Style?>(null) }
 
-    val routeCollection = remember(focusedLine) { buildRouteFeatureCollection(focusedLine) }
-    val stopsCollection = remember(focusedLine) { buildStopsFeatureCollection(focusedLine) }
+    val routeCollection = remember(geometry?.paths) {
+        FeatureCollection.fromFeatures(geometry?.paths.orEmpty().map { path ->
+            val points = path.points.map { Point.fromLngLat(it.longitude, it.latitude) }
+            Feature.fromGeometry(LineString.fromLngLats(points))
+        })
+    }
+    val stopsCollection = remember(geometry?.stops) {
+        FeatureCollection.fromFeatures(geometry?.stops.orEmpty().mapNotNull { stop ->
+            stop.location?.let { Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)) }
+        })
+    }
     val vehiclesCollection = remember(allLines) { buildVehiclesFeatureCollection(allLines) }
 
     DisposableEffect(lifecycleOwner, mapView) {
@@ -663,50 +645,33 @@ private fun UjsCampusOsmMap(
     }
 
     LaunchedEffect(mapView) {
-        var usedFallbackStyle = false
-        val applyOverlays: (Style) -> Unit = { style ->
-            ensureCampusOverlayLayers(
-                style = style,
-                routeColorInt = routeColorInt,
-                stopFillColorInt = stopFillColorInt,
-                vehicleColorInt = vehicleColorInt,
-                vehicleStrokeInt = vehicleStrokeInt,
-                routeCollection = routeCollection,
-                stopsCollection = stopsCollection,
-                vehiclesCollection = vehiclesCollection,
-            )
-            loadedStyle = style
-        }
-        mapView.addOnDidFailLoadingMapListener {
-            if (!usedFallbackStyle) {
-                usedFallbackStyle = true
-                mapController?.setStyle(
-                    Style.Builder().fromJson(buildOsmFallbackStyleJson(placeholderBackgroundInt)),
-                    applyOverlays,
-                )
-            }
-        }
+        revalidateCampusMapCache(context.applicationContext)
         mapView.getMapAsync { map ->
             mapController = map
             applyCampusBoundsCamera(map, campusBounds, animate = false)
             map.uiSettings.isRotateGesturesEnabled = false
             map.uiSettings.isTiltGesturesEnabled = false
-            map.setStyle(Style.Builder().fromUri(OPENFREEMAP_LIBERTY_STYLE_URI), applyOverlays)
         }
     }
 
-    LaunchedEffect(loadedStyle, routeCollection, stopsCollection, vehiclesCollection) {
+    LaunchedEffect(mapController, campusStyle) {
+        val map = mapController ?: return@LaunchedEffect
+        loadedStyle = null
+        map.setStyle(Style.Builder().fromJson(campusStyle.json())) { style ->
+            installCampusOverlayLayers(style, routeColorInt, stopFillColorInt, vehicleColorInt, vehicleStrokeInt)
+            loadedStyle = style
+            campusStyle.addSurroundings(style)
+        }
+    }
+
+    // A telemetry tick only replaces the vehicle source, not the static road geometry.
+    LaunchedEffect(loadedStyle, routeCollection, stopsCollection) {
         val style = loadedStyle ?: return@LaunchedEffect
-        ensureCampusOverlayLayers(
-            style = style,
-            routeColorInt = routeColorInt,
-            stopFillColorInt = stopFillColorInt,
-            vehicleColorInt = vehicleColorInt,
-            vehicleStrokeInt = vehicleStrokeInt,
-            routeCollection = routeCollection,
-            stopsCollection = stopsCollection,
-            vehiclesCollection = vehiclesCollection,
-        )
+        style.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)?.setGeoJson(routeCollection)
+        style.getSourceAs<GeoJsonSource>(STOPS_SOURCE_ID)?.setGeoJson(stopsCollection)
+    }
+    LaunchedEffect(loadedStyle, vehiclesCollection) {
+        loadedStyle?.getSourceAs<GeoJsonSource>(VEHICLES_SOURCE_ID)?.setGeoJson(vehiclesCollection)
     }
 
     LaunchedEffect(recenterTrigger) {
@@ -736,8 +701,9 @@ private fun applyCampusBoundsCamera(
     map.setMinZoomPreference(13.8)
     map.setMaxZoomPreference(18.5)
     val cameraPosition = CameraPosition.Builder()
-        .target(LatLng(bounds.center.latitude, bounds.center.longitude))
-        .zoom(14.15)
+        // The bus loop is west of the overall campus center. Keep its western stops in view.
+        .target(LatLng(bounds.center.latitude, bounds.center.longitude - 0.0007))
+        .zoom(14.1)
         .build()
     if (animate) {
         map.easeCamera(CameraUpdateFactory.newCameraPosition(cameraPosition), 500)
@@ -746,39 +712,21 @@ private fun applyCampusBoundsCamera(
     }
 }
 
-private fun ensureCampusOverlayLayers(
+private fun installCampusOverlayLayers(
     style: Style,
     routeColorInt: Int,
     stopFillColorInt: Int,
     vehicleColorInt: Int,
     vehicleStrokeInt: Int,
-    routeCollection: FeatureCollection,
-    stopsCollection: FeatureCollection,
-    vehiclesCollection: FeatureCollection,
 ) {
-    val routeSource = style.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
-    if (routeSource != null) {
-        routeSource.setGeoJson(routeCollection)
-    } else {
-        style.addSource(GeoJsonSource(ROUTE_SOURCE_ID, routeCollection))
-    }
-
-    val stopsSource = style.getSourceAs<GeoJsonSource>(STOPS_SOURCE_ID)
-    if (stopsSource != null) {
-        stopsSource.setGeoJson(stopsCollection)
-    } else {
-        style.addSource(GeoJsonSource(STOPS_SOURCE_ID, stopsCollection))
-    }
-
-    val vehiclesSource = style.getSourceAs<GeoJsonSource>(VEHICLES_SOURCE_ID)
-    if (vehiclesSource != null) {
-        vehiclesSource.setGeoJson(vehiclesCollection)
-    } else {
-        style.addSource(GeoJsonSource(VEHICLES_SOURCE_ID, vehiclesCollection))
-    }
+    // Keep even short bends at campus zoom. The source is tiny and already road-matched.
+    val routeOptions = GeoJsonOptions().withMaxZoom(19).withTolerance(0f)
+    style.addSource(GeoJsonSource(ROUTE_SOURCE_ID, routeOptions))
+    style.addSource(GeoJsonSource(STOPS_SOURCE_ID))
+    style.addSource(GeoJsonSource(VEHICLES_SOURCE_ID))
 
     if (style.getLayer(ROUTE_LAYER_ID) == null) {
-        style.addLayer(
+        style.addLayerBelow(
             LineLayer(ROUTE_LAYER_ID, ROUTE_SOURCE_ID).apply {
                 setProperties(
                     PropertyFactory.lineColor(routeColorInt),
@@ -786,53 +734,33 @@ private fun ensureCampusOverlayLayers(
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
                 )
-            }
+            }, CAMPUS_CLOSURES
         )
     }
-    if (style.getLayer(STOPS_LAYER_ID) == null) {
-        style.addLayer(
-            CircleLayer(STOPS_LAYER_ID, STOPS_SOURCE_ID).apply {
-                setProperties(
-                    PropertyFactory.circleColor(stopFillColorInt),
-                    PropertyFactory.circleRadius(6f),
-                    PropertyFactory.circleStrokeWidth(2.5f),
-                    PropertyFactory.circleStrokeColor(routeColorInt),
-                )
-            }
-        )
+    // Symbols participate in MapLibre collision placement. Unlike CircleLayer, these
+    // reserve their footprint so a station/vehicle cannot cover half of a street name.
+    fun markers(id: String, source: String, fill: Int, border: Int, radius: Float, stroke: Float) {
+        val size = 64
+        val icon = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(icon)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val center = size / 2f
+        paint.color = border
+        canvas.drawCircle(center, center, center, paint)
+        paint.color = fill
+        canvas.drawCircle(center, center, center * radius / (radius + stroke), paint)
+        // MapLibre divides bitmap density by the baseline DPI; keep a 1:1 style pixel ratio.
+        icon.density = android.util.DisplayMetrics.DENSITY_DEFAULT
+        style.addImage(id, icon)
+        style.addLayer(SymbolLayer(id, source).withProperties(
+            PropertyFactory.iconImage(id),
+            PropertyFactory.iconSize(2f * (radius + stroke) / size),
+            PropertyFactory.iconAllowOverlap(true),
+            PropertyFactory.iconIgnorePlacement(false),
+        ))
     }
-    if (style.getLayer(VEHICLES_LAYER_ID) == null) {
-        style.addLayer(
-            CircleLayer(VEHICLES_LAYER_ID, VEHICLES_SOURCE_ID).apply {
-                setProperties(
-                    PropertyFactory.circleColor(vehicleColorInt),
-                    PropertyFactory.circleRadius(8f),
-                    PropertyFactory.circleStrokeWidth(2f),
-                    PropertyFactory.circleStrokeColor(vehicleStrokeInt),
-                )
-            }
-        )
-    }
-}
-
-private fun buildRouteFeatureCollection(line: BusLineSummary?): FeatureCollection {
-    val sourcePoints = line?.routePath?.takeIf { it.size >= 2 }
-        ?: line?.stops?.mapNotNull { it.location }.orEmpty()
-    val points = sourcePoints
-        .mapNotNull { toWgs84GeoPoint(it) }
-        .map { point -> Point.fromLngLat(point.longitude, point.latitude) }
-    if (points.size < 2) {
-        return FeatureCollection.fromFeatures(emptyList())
-    }
-    return FeatureCollection.fromFeature(Feature.fromGeometry(LineString.fromLngLats(points)))
-}
-
-private fun buildStopsFeatureCollection(line: BusLineSummary?): FeatureCollection {
-    val features = line?.stops
-        ?.mapNotNull { stop -> toWgs84GeoPoint(stop.location) }
-        ?.map { point -> Feature.fromGeometry(Point.fromLngLat(point.longitude, point.latitude)) }
-        .orEmpty()
-    return FeatureCollection.fromFeatures(features)
+    markers(STOPS_LAYER_ID, STOPS_SOURCE_ID, stopFillColorInt, routeColorInt, 5f, 2f)
+    markers(VEHICLES_LAYER_ID, VEHICLES_SOURCE_ID, vehicleColorInt, vehicleStrokeInt, 8f, 2f)
 }
 
 private fun buildVehiclesFeatureCollection(lines: List<BusLineSummary>): FeatureCollection {
