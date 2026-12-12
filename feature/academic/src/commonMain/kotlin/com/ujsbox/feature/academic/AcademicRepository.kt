@@ -50,11 +50,23 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
     }
     override suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean): AcademicSnapshot = withContext(Dispatchers.Default) {
         val scope = cacheScope.value ?: expired()
+        val mode = client.networkMode.value
+        try {
+            loadSnapshot(term, scope, ignoreVpnConflict)
+        } catch (e: CampusFailure) {
+            if (e.error !is DomainError.AuthExpired || cacheScope.value != scope || client.networkMode.value != mode) throw e
+            // Only these read-only queries can be restarted. Never replay arbitrary forms in the HTTP client.
+            client.revalidateSession(scope, mode, ignoreVpnConflict)
+            if (cacheScope.value != scope || client.networkMode.value != mode) expired()
+            loadSnapshot(term, scope, ignoreVpnConflict)
+        }
+    }
+    private suspend fun loadSnapshot(term: AcademicTerm, scope: String, ignoreVpnConflict: Boolean): AcademicSnapshot {
         val menu = endpoints.ssoEntryUrl?.let { url ->
             val sso = client.get(url, ignoreVpnConflict)
             diagnostics?.record("Academic", "bootstrap ${sanitizeUrlForLog(sso.finalUrl)} status=${sso.statusCode} requiresLogin=${sso.requiresLogin}",
                 if (sso.statusCode in 200..299) DiagnosticLogLevel.INFO else DiagnosticLogLevel.WARN)
-            if (sso.requiresLogin || sso.statusCode == 401 || cacheScope.value != scope) expired()
+            if (sso.needsAuthentication || cacheScope.value != scope) expired()
             if (sso.statusCode >= 500) throw CampusFailure(DomainError.HttpFailure(sso.statusCode, "教务认证服务暂不可用"))
             if (sso.statusCode in 200..299) ZfAcademicParser.parseMenuGnmkdm(sso.body) else null
         } ?: DiscoveredAcademicMenu()
@@ -62,7 +74,7 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
             diagnostics?.record("Academic", "menu codes timetable=${menu.timetableCode ?: "-"} grades=${menu.gradesCode ?: "-"} exams=${menu.examsCode ?: "-"}")
         }
         fun checkResponse(response: CampusResponse) {
-            if (response.requiresLogin || response.statusCode == 401 || cacheScope.value != scope) expired()
+            if (response.needsAuthentication || cacheScope.value != scope) expired()
             if (response.statusCode !in 200..299) throw CampusFailure(DomainError.HttpFailure(response.statusCode, "教务服务暂不可用"))
         }
         suspend fun <T> fetch(url: String, params: Map<String, String>, index: String?, parse: (String) -> T): T {
@@ -125,7 +137,7 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
         if (cacheScope.value != scope) expired()
         cache.write(StorageNamespace.ACADEMIC, key(scope, term), Json.encodeToString(snapshot))
         diagnostics?.record("Academic", "term=${term.academicYear}-${term.semesterCode} courses=${courses.size} grades=${grades.size} exams=${exams.size}")
-        snapshot
+        return snapshot
     }
     private fun retryCandidate(e: CampusFailure) = when (val cause = e.error) {
         is DomainError.HttpFailure -> cause.statusCode in setOf(404, 405)
@@ -136,5 +148,9 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
     private fun diagnosticKeys(body: String) = ZfAcademicParser.inspectTopLevelKeys(body) { key ->
         if (key in setOf("kbList", "items", "totalPage", "totalResult", "currentPage", "code", "message", "data")) key else "[other]"
     }
-    private fun expired(): Nothing = throw CampusFailure(DomainError.AuthExpired("请重新登录统一身份认证"))
+    private fun expired(): Nothing {
+        val message = if (client.sessionState.value == CampusAuthSessionState.Authenticated)
+            "教务系统仍需验证，请从校园门户打开本科教务系统" else "请重新登录统一身份认证"
+        throw CampusFailure(DomainError.AuthExpired(message))
+    }
 }

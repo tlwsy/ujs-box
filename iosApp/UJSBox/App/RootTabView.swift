@@ -3,6 +3,7 @@ import UIKit
 import WebKit
 @preconcurrency import UJSBoxShared
 
+#if DEBUG
 private enum DeveloperTab: String, CaseIterable, Identifiable {
     case logs = "运行日志"
     case busCatalog = "公交标注"
@@ -10,11 +11,16 @@ private enum DeveloperTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 }
+#endif
 
 struct RootTabView: View {
     @Environment(UjsSession.self) private var session
-    @AppStorage("ujs_developer_mode_enabled") private var developerModeEnabled = true
-    @State private var showDevSheet = false
+    #if DEBUG
+    @AppStorage("ujs_developer_mode_enabled") private var diagnosticsEntryEnabled = true
+    #else
+    @AppStorage("ujs_diagnostics_entry_enabled") private var diagnosticsEntryEnabled = false
+    #endif
+    @State private var showDiagnosticsSheet = false
     @State private var showAuthSheet = false
     @State private var hasObservedCacheScope = false
     @State private var previousCacheScope: String?
@@ -28,7 +34,7 @@ struct RootTabView: View {
                     .navigationTitle("课表")
                     .toolbar {
                         authToolbarItem
-                        developerToolbarItem
+                        diagnosticsToolbarItem
                     }
             }
             .tabItem {
@@ -41,7 +47,7 @@ struct RootTabView: View {
                     .navigationTitle("门户")
                     .toolbar {
                         authToolbarItem
-                        developerToolbarItem
+                        diagnosticsToolbarItem
                     }
             }
             .tabItem {
@@ -52,7 +58,7 @@ struct RootTabView: View {
             NavigationStack {
                 LifeTabView()
                     .navigationTitle("生活")
-                    .toolbar { developerToolbarItem }
+                    .toolbar { diagnosticsToolbarItem }
             }
             .tabItem {
                 Label("生活", systemImage: "drop.fill")
@@ -62,7 +68,7 @@ struct RootTabView: View {
             NavigationStack {
                 BusTabView()
                     .navigationTitle("公交")
-                    .toolbar { developerToolbarItem }
+                    .toolbar { diagnosticsToolbarItem }
             }
             .tabItem {
                 Label("公交", systemImage: "bus")
@@ -91,31 +97,39 @@ struct RootTabView: View {
             CampusAuthSheetView()
                 .environment(session)
         }
-        .sheet(isPresented: $showDevSheet, onDismiss: {
+        #if DEBUG
+        .sheet(isPresented: $showDiagnosticsSheet, onDismiss: {
             session.busViewModel.onEvent(event: BusUiEventClearCatalogFeedback.shared)
         }) {
-            DeveloperModeSheetView(
-                developerModeEnabled: $developerModeEnabled,
+            DiagnosticsSheetView(
+                entryEnabled: $diagnosticsEntryEnabled,
                 onOpenAuthSheet: {
-                    showDevSheet = false
+                    showDiagnosticsSheet = false
                     showAuthSheet = true
                 }
             )
             .environment(session)
         }
+        #else
+        .sheet(isPresented: $showDiagnosticsSheet) {
+            DiagnosticsSheetView(entryEnabled: $diagnosticsEntryEnabled)
+                .environment(session)
+        }
+        #endif
     }
 
     @ToolbarContentBuilder
     private var authToolbarItem: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Button("校内账号", systemImage: "person") {
+                guard !showDiagnosticsSheet else { return }
                 showAuthSheet = true
             }
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 2.0).onEnded { _ in
-                    if !developerModeEnabled {
-                        developerModeEnabled = true
-                        showDevSheet = true
+                    if !diagnosticsEntryEnabled {
+                        diagnosticsEntryEnabled = true
+                        showDiagnosticsSheet = true
                     }
                 }
             )
@@ -123,34 +137,42 @@ struct RootTabView: View {
     }
 
     @ToolbarContentBuilder
-    private var developerToolbarItem: some ToolbarContent {
-        if developerModeEnabled {
+    private var diagnosticsToolbarItem: some ToolbarContent {
+        if diagnosticsEntryEnabled {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("开发者模式", systemImage: "slider.horizontal.3") {
-                    showDevSheet = true
+                Button(DiagnosticsSheetView.title, systemImage: DiagnosticsSheetView.symbol) {
+                    showDiagnosticsSheet = true
                 }
             }
         }
     }
 }
 
-private struct DeveloperModeSheetView: View {
+private struct DiagnosticsSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(UjsSession.self) private var session
-    @Binding var developerModeEnabled: Bool
-    let onOpenAuthSheet: () -> Void
-
-    @State private var activeTab: DeveloperTab = .logs
+    @Binding var entryEnabled: Bool
     @State private var logEntries: [DiagnosticLogEntry] = []
+    @State private var clipboardFeedback: String?
+
+    #if DEBUG
+    static let title: LocalizedStringKey = "开发者模式"
+    static let symbol = "slider.horizontal.3"
+    let onOpenAuthSheet: () -> Void
+    @State private var activeTab: DeveloperTab = .logs
     @State private var isCustomBus = false
     @State private var catalogFeedback: String?
-    @State private var clipboardFeedback: String?
     @State private var busJsonInput = ""
     @State private var maintenanceStates: [ModuleId: Bool] = [:]
+    #else
+    static let title: LocalizedStringKey = "运行诊断"
+    static let symbol = "stethoscope"
+    #endif
 
     var body: some View {
         NavigationStack {
             VStack(spacing: UjsSpacing.sm) {
+                #if DEBUG
                 Picker("开发者模块", selection: $activeTab) {
                     ForEach(DeveloperTab.allCases) { tab in
                         Text(tab.rawValue).tag(tab)
@@ -168,23 +190,29 @@ private struct DeveloperModeSheetView: View {
                 case .presets:
                     presetsForm
                 }
+                #else
+                logsForm
+                #endif
             }
-            .navigationTitle("开发者模式")
+            .navigationTitle(Self.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
-                        session.busViewModel.onEvent(event: BusUiEventClearCatalogFeedback.shared)
                         dismiss()
                     }
                 }
             }
+        }
+        .onChange(of: entryEnabled) { _, enabled in
+            if !enabled { dismiss() }
         }
         .task {
             for await entries in session.container.diagnosticLogStore.entries {
                 logEntries = entries
             }
         }
+        #if DEBUG
         .task {
             for await busState in session.busViewModel.state {
                 if case .content(let content) = onEnum(of: busState) {
@@ -210,10 +238,12 @@ private struct DeveloperModeSheetView: View {
                 maintenanceStates = next
             }
         }
+        #endif
     }
 
     private var logsForm: some View {
         Form {
+            #if DEBUG
             Section("快捷联调触发") {
                 presetRow(items: [
                     ("刷新教务", { session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared) }),
@@ -221,6 +251,23 @@ private struct DeveloperModeSheetView: View {
                     ("刷新门户", { session.portalViewModel.onEvent(event: PortalUiEventRefresh.shared) }),
                     ("刷新公交", { session.busViewModel.onEvent(event: BusUiEventRefresh.shared) }),
                 ])
+            }
+            #else
+            Section {
+                Toggle("显示诊断入口", isOn: $entryEnabled)
+            } footer: {
+                Text("关闭后，长按「课表」或「门户」页左上角的账号图标 2 秒，可重新打开诊断入口。")
+            }
+            #endif
+
+            Section("校园会话诊断") {
+                CampusSessionDiagnosticsView()
+                #if !DEBUG
+                Button("校验校内会话") {
+                    session.campusAuthViewModel.onEvent(event: CampusAuthUiEventRefreshSession.shared)
+                }
+                .frame(minHeight: UjsTouchTarget.minimum)
+                #endif
             }
 
             Section {
@@ -256,12 +303,12 @@ private struct DeveloperModeSheetView: View {
                         .foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("安全脱敏策略：仅记录请求方法、通道、域名路径、HTTP 状态与解析键名，严禁保存 Cookie、密码、票据或个人隐私。")
+                Text("仅复制脱敏运行日志，不包含上方的校园会话诊断。")
             }
 
             Section("脱敏运行日志") {
                 if logEntries.isEmpty {
-                    Text("暂无运行日志。点击上方快捷按钮或切换到各页面触发请求后，将实时显示在这里。")
+                    Text("暂无运行日志。校验校内会话或使用校园服务后，脱敏日志会显示在这里。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
@@ -289,6 +336,7 @@ private struct DeveloperModeSheetView: View {
         }
     }
 
+    #if DEBUG
     private var busCatalogForm: some View {
         Form {
             Section {
@@ -361,14 +409,9 @@ private struct DeveloperModeSheetView: View {
     private var presetsForm: some View {
         Form {
             Section {
-                Toggle("显示开发者模式入口", isOn: $developerModeEnabled)
-                    .onChange(of: developerModeEnabled) { _, next in
-                        if !next {
-                            dismiss()
-                        }
-                    }
+                Toggle("显示开发者模式入口", isOn: $entryEnabled)
             } footer: {
-                Text("当前默认开放；关闭后将隐藏右上角入口，长按「课表/门户」页左上角账号图标 2 秒可重新打开。")
+                Text("关闭后，长按「课表」或「门户」页左上角的账号图标 2 秒，可重新打开开发者模式。")
             }
 
             Section("校内认证 (CampusAuth)") {
@@ -447,6 +490,7 @@ private struct DeveloperModeSheetView: View {
             }
         }
     }
+    #endif
 
     private func logLevelColor(_ level: DiagnosticLogLevel) -> Color {
         if level == .error {
@@ -468,6 +512,7 @@ private struct DeveloperModeSheetView: View {
         )
     }
 
+    #if DEBUG
     private func presetRow(items: [(String, () -> Void)]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: UjsSpacing.sm) {
@@ -503,5 +548,55 @@ private struct DeveloperModeSheetView: View {
                 )
             }
         ))
+    }
+    #endif
+}
+
+private struct CampusSessionDiagnosticsView: View {
+    @Environment(UjsSession.self) private var session
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var uiState: CampusSessionDiagnosticsUiState = CampusSessionDiagnosticsUiStateLoading.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            switch onEnum(of: uiState) {
+            case .loading:
+                Text("正在读取本地诊断记录…")
+                    .foregroundStyle(.secondary)
+            case .empty:
+                Label("暂无校园会话记录", systemImage: "person.crop.circle")
+                    .foregroundStyle(.secondary)
+            case .error:
+                Text("无法读取本地诊断记录，请稍后重新打开面板。")
+                    .foregroundStyle(UjsSemanticColors.dangerTint)
+            case .content(let content):
+                LabeledContent("会话状态", value: content.statusText)
+                LabeledContent("最近统一认证成功", value: Self.formatTimestamp(content.lastVerifiedAtMillis))
+                LabeledContent("上次服务端更新认证 Cookie", value: Self.formatTimestamp(content.lastCookieUpdateAtMillis))
+                LabeledContent("本地凭据剩余时间", value: content.localLifetimeText)
+                LabeledContent("最近失败", value: content.lastFailureText.isEmpty ? "无记录" : content.lastFailureText)
+                if !content.lastFailureText.isEmpty || content.lastFailureAtMillis != 0 {
+                    LabeledContent("失败时间", value: Self.formatTimestamp(content.lastFailureAtMillis))
+                }
+                Text("Cookie 更新时间不含本地导入。本地凭据剩余时间不代表服务端有效期。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.footnote)
+        .monospacedDigit()
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            for await next in session.campusAuthViewModel.sessionDiagnostics {
+                guard !Task.isCancelled else { return }
+                uiState = next
+            }
+        }
+    }
+
+    private static func formatTimestamp(_ epochMillis: Int64) -> String {
+        guard epochMillis != 0 else { return "无记录" }
+        let date = Date(timeIntervalSince1970: Double(epochMillis) / 1000.0)
+        return date.formatted(date: .numeric, time: .standard)
     }
 }

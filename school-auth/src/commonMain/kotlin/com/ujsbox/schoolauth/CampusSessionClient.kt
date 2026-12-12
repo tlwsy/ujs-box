@@ -17,6 +17,9 @@ interface CampusSessionClient {
     val sessionState: StateFlow<CampusAuthSessionState>
     val networkMode: StateFlow<CampusNetworkMode>
     val cacheScope: StateFlow<String?>
+    /** Recheck the current login with CAS. The caller decides which read-only operation can be retried. */
+    @Throws(Exception::class)
+    suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean)
     @Throws(Exception::class)
     suspend fun get(campusUrl: String, ignoreVpnConflict: Boolean = false): CampusResponse
     @Throws(Exception::class)
@@ -52,22 +55,27 @@ class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private v
     override val networkMode = repository.networkMode
     override val cacheScope get() = repository.cacheScope
 
+    override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) =
+        withVpnErrors { repository.revalidateSession(expectedScope, expectedMode, ignoreVpnConflict) }
+
     override suspend fun get(campusUrl: String, ignoreVpnConflict: Boolean) = request(campusUrl, null, ignoreVpnConflict)
     override suspend fun postForm(campusUrl: String, formParams: Map<String, String>, ignoreVpnConflict: Boolean) =
         request(campusUrl, formParams, ignoreVpnConflict)
 
     private suspend fun request(url: String, form: Map<String, String>?, ignore: Boolean): CampusResponse {
         validateCampusTarget(url, urlRewriter)
-        return try {
-            http.sessionRequest(url, form, networkMode.value, ignore)
-        } catch (e: VpnConflictException) {
-            throw CampusFailure(DomainError.VpnConflict("无法连接校内服务，请检查 VPN 或代理", e.canIgnore))
-        }
+        return withVpnErrors { http.sessionRequest(url, form, repository.sessionRoute, ignore) }
+    }
+
+    private suspend fun <T> withVpnErrors(block: suspend () -> T): T = try {
+        block()
+    } catch (e: VpnConflictException) {
+        throw CampusFailure(DomainError.VpnConflict("无法连接校内服务，请检查 VPN 或代理", e.canIgnore))
     }
 
     override fun resolveTargetUrl(campusUrl: String): String {
         validateCampusTarget(campusUrl, urlRewriter)
-        val target = if (networkMode.value == CampusNetworkMode.WEBVPN) urlRewriter.rewrite(campusUrl) else campusUrl
+        val target = if (repository.sessionRoute == CampusNetworkMode.WEBVPN) urlRewriter.rewrite(campusUrl) else campusUrl
         validateCampusTarget(target, urlRewriter)
         return target
     }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 enum class CampusNetworkMode { AUTO, CAMPUS_DIRECT, WEBVPN }
 data class CampusResponse(val statusCode: Int, val finalUrl: String, val body: String, val viaWebVpn: Boolean,
     val requestUrl: String = finalUrl, val requiresLogin: Boolean = false) {
+    val needsAuthentication: Boolean get() = statusCode == 401 || (statusCode in 200..299 && requiresLogin)
     override fun toString() = "CampusResponse(statusCode=$statusCode, viaWebVpn=$viaWebVpn)"
 }
 class CampusFailure(val error: DomainError) : Exception("Campus request failed")
@@ -55,17 +56,17 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
     private fun requireCasOrigin(address: String): Url = trusted(address).also {
         if (it.host != "pass.ujs.edu.cn" || it.port != 443) protocolFailure()
     }
-    internal fun loginAddresses(campusUrl: String, mode: CampusNetworkMode): List<Url> = when (mode) {
-        CampusNetworkMode.AUTO -> listOf(Url(campusUrl), Url(urlRewriter.rewrite(campusUrl)))
-        CampusNetworkMode.CAMPUS_DIRECT -> listOf(Url(campusUrl))
-        CampusNetworkMode.WEBVPN -> listOf(Url(urlRewriter.rewrite(campusUrl)))
+    internal fun loginAddress(campusUrl: String, route: CampusNetworkMode): Url = when (route) {
+        CampusNetworkMode.AUTO -> error("Select a concrete login route first")
+        CampusNetworkMode.CAMPUS_DIRECT -> Url(campusUrl)
+        CampusNetworkMode.WEBVPN -> Url(urlRewriter.rewrite(campusUrl))
     }
-    internal fun casPage(page: CampusResponse): String {
+    internal fun casLoginAddress(page: CampusResponse): String? {
         val original = if (page.viaWebVpn) urlRewriter.restore(page.finalUrl) ?: protocolFailure() else page.finalUrl
         val u = trusted(original)
-        if (u.host != "pass.ujs.edu.cn" || u.port != 443 || u.encodedPath != "/cas/login") protocolFailure()
-        return original
+        return original.takeIf { u.host == "pass.ujs.edu.cn" && u.port == 443 && u.encodedPath == "/cas/login" }
     }
+    internal fun casPage(page: CampusResponse): String = casLoginAddress(page) ?: protocolFailure()
     internal fun isServiceLanding(page: CampusResponse, start: String): Boolean {
         if (page.finalUrl == start) return false
         val original = if (page.viaWebVpn) urlRewriter.restore(page.finalUrl) ?: return false else page.finalUrl

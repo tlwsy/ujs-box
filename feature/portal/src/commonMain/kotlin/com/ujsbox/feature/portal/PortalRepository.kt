@@ -40,15 +40,23 @@ class DefaultPortalRepository(private val client: CampusSessionClient, private v
         checkReachable(probe, ignoreVpnConflict)
         catalog
     }
-    private suspend fun checkReachable(entry: PortalServiceEntry, ignore: Boolean): CampusResponse {
-        val response = client.get(entry.targetUrl, ignore)
+    private suspend fun checkReachable(entry: PortalServiceEntry, ignore: Boolean, start: PortalSessionContext? = null): CampusResponse {
+        val scope = start?.scope?.takeIf { start.session == CampusAuthSessionState.Authenticated }
+        // The public eHall shell may return 200 even when its own login has expired. CAS's service
+        // redirect establishes the eHall session before we hand the browser its scoped cookies.
+        if (scope != null && entry.serviceId == "ehall") client.revalidateSession(scope, start.mode, ignore)
+        var response = client.get(entry.targetUrl, ignore)
+        if (scope != null && entry.serviceId == "jwxt" && response.needsAuthentication) {
+            client.revalidateSession(scope, start.mode, ignore)
+            response = client.get(entry.targetUrl, ignore)
+        }
         if (response.statusCode !in 200..299) throw CampusFailure(DomainError.HttpFailure(response.statusCode, "校园门户暂不可用"))
         return response
     }
     override suspend fun open(serviceId: String, ignoreVpnConflict: Boolean): PortalLaunchPlan = withContext(Dispatchers.Default) {
         val entry = curated.singleOrNull { it.serviceId == serviceId } ?: throw CampusFailure(DomainError.ParseFailure("未知的校园服务"))
         val start = context()
-        val response = checkReachable(entry, ignoreVpnConflict)
+        val response = checkReachable(entry, ignoreVpnConflict, start)
         // resolveTargetUrl validates the final address. Keep the actual route chosen by AUTO.
         val landing = response.finalUrl
         val parsed = runCatching { Url(landing) }.getOrNull()

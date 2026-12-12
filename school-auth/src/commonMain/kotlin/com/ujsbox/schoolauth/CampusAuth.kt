@@ -2,6 +2,7 @@ package com.ujsbox.schoolauth
 
 import com.ujsbox.core.network.NetworkSignal
 import kotlinx.coroutines.flow.*
+import kotlin.native.HiddenFromObjC
 
 enum class CampusReachabilityResult { REACHABLE, UNREACHABLE, INCONCLUSIVE }
 enum class VpnConflictVerdict { CLEAR, POSSIBLE_CONFLICT, UNREACHABLE, INCONCLUSIVE, IGNORED }
@@ -26,7 +27,14 @@ interface CampusAuthRepository {
     val state: StateFlow<CampusAuthSessionState>
     val cacheScope: StateFlow<String?>
     val authUiState: StateFlow<CampusAuthUiState>
+    // Native consumers subscribe to the lifecycle-bound StateFlow on CampusAuthViewModel only.
+    @OptIn(kotlin.experimental.ExperimentalObjCRefinement::class)
+    @HiddenFromObjC
+    val sessionDiagnostics: Flow<CampusSessionDiagnosticsUiState> get() = flowOf(CampusSessionDiagnosticsUiState.Empty)
     val networkMode: StateFlow<CampusNetworkMode>
+    val sessionRoute: CampusNetworkMode get() = networkMode.value
+    @Throws(Exception::class)
+    suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean)
     fun setNetworkMode(mode: CampusNetworkMode)
     fun savedStudentId(): String
     suspend fun login(studentId: String, password: String, rememberAccount: Boolean, captchaCode: String?, ignoreVpnConflict: Boolean = false)
@@ -60,6 +68,9 @@ class StubCampusAuthRepository : CampusAuthRepository {
     override fun cancelWebLogin() = signOut()
     override suspend fun restoreSessionIgnoringVpnConflict() = restoreSession()
     override suspend fun restoreSession() = signOut()
+    override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) {
+        throw CampusFailure(com.ujsbox.core.common.DomainError.NetworkUnavailable)
+    }
     override suspend fun loadCaptchaImage(): ByteArray? = null
     override fun signOut() { session.value = CampusAuthSessionState.SignedOut; ui.value = CampusAuthUiState.SignedOut("", mode.value, null) }
 }

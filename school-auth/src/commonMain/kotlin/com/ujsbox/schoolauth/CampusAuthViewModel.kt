@@ -36,6 +36,11 @@ class CampusAuthViewModel(private val repository: CampusAuthRepository) : ViewMo
     private val preview = MutableStateFlow<CampusAuthUiState?>(null)
     val state: StateFlow<CampusAuthUiState> = combine(repository.authUiState, preview) { real, debug -> debug ?: real }
         .stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, repository.authUiState.value)
+    val sessionDiagnostics: StateFlow<CampusSessionDiagnosticsUiState> = repository.sessionDiagnostics.stateIn(
+        viewModelScope + Dispatchers.Default,
+        SharingStarted.WhileSubscribed(replayExpirationMillis = 0),
+        CampusSessionDiagnosticsUiState.Loading,
+    )
     private var operation: Job? = null
     private var retry: CampusAuthUiEvent? = null
     /** Dispatch from the native UI thread. Serialize cancellation before starting the next intent. */

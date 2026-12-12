@@ -23,7 +23,8 @@ class Phase3SchoolRepositoryTest {
         private val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also { UjsBoxCache.Schema.create(it) }
         val cache = NamespacedCacheStore(driver)
         private val store = InMemorySecureStorage().apply { write(StorageNamespace.SCHOOL_AUTH, "academicCacheScope", "fixture-scope") }
-        val jar = SecureCookiesStorage(store, StorageNamespace.SCHOOL_AUTH, sharedCookieDomains = setOf("ujs.edu.cn"))
+        var now = System.currentTimeMillis()
+        val jar = SecureCookiesStorage(store, StorageNamespace.SCHOOL_AUTH, clockMillis = { now }, sharedCookieDomains = setOf("ujs.edu.cn"))
         private val http = HttpClient(MockEngine(handler)) { followRedirects = false; install(HttpCookies) { storage = jar } }
         val rewriter = WrdWebVpnUrlRewriter()
         private val executor = CampusHttpExecutor(IsolatedHttpClient(NetworkNamespace.SCHOOL_AUTH, http, jar),
@@ -36,6 +37,123 @@ class Phase3SchoolRepositoryTest {
         override fun close() { http.close(); cache.close() }
     }
     private val term = AcademicTerm.forSemester(2026, "3")
+    private suspend fun Fixture.login(): String {
+        auth.completeWebLogin("fixture", true, false, "https://pass.ujs.edu.cn/cas/login",
+            listOf(SyncedWebCookie("CASTGC", "fixture", "pass.ujs.edu.cn", "/cas", true, true)))
+        assertEquals(CampusAuthSessionState.Authenticated, auth.state.value)
+        return assertNotNull(auth.cacheScope.value)
+    }
+
+    @Test fun academicReadReestablishesServiceOnceWithoutChangingCacheScope() = runBlocking {
+        var checks = 0
+        var entries = 0
+        var queries = 0
+        Fixture { req ->
+            when {
+                req.url.host == "pass.ujs.edu.cn" -> { checks++; respond("登录成功") }
+                req.url.encodedPath == "/sso/jziotlogin" -> { entries++; respond("ok") }
+                "kbcx" in req.url.encodedPath -> {
+                    if (++queries == 1) respond("", HttpStatusCode.Unauthorized)
+                    else respond("""{"kbList":[]}""")
+                }
+                else -> respond("""{"items":[]}""")
+            }
+        }.use { f ->
+            val scope = f.login()
+            val snapshot = f.academic.refresh(term)
+            assertEquals(snapshot, f.academic.cached(term))
+            assertEquals(scope, f.session.cacheScope.value)
+            assertEquals(2, checks) // Initial confirmation and one recovery.
+            assertEquals(2, entries)
+            assertEquals(2, queries)
+        }
+    }
+
+    @Test fun academicDenialStopsAfterOneRetryAndOnlyCasCanExpireTheWholeLogin() = runBlocking {
+        for (casExpired in listOf(false, true)) {
+            var checks = 0
+            var entries = 0
+            Fixture { req ->
+                when (req.url.encodedPath) {
+                    "/cas/login" -> respond(if (++checks > 1 && casExpired) "<input type='password'>" else "登录成功")
+                    "/sso/jziotlogin" -> {
+                        entries++
+                        respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "http://jwxt.ujs.edu.cn/xtgl/login_slogin.html"))
+                    }
+                    "/xtgl/login_slogin.html" -> respond("教务登录")
+                    else -> error("unexpected request")
+                }
+            }.use { f ->
+                val scope = f.login()
+                val error = assertIs<DomainError.AuthExpired>(assertFailsWith<CampusFailure> { f.academic.refresh(term) }.error)
+                assertContains(error.userMessage, if (casExpired) "重新认证" else "教务系统")
+                assertEquals(2, checks)
+                assertEquals(if (casExpired) 1 else 2, entries)
+                assertEquals(if (casExpired) null else scope, f.session.cacheScope.value)
+                assertEquals(if (casExpired) CampusAuthSessionState.Expired else CampusAuthSessionState.Authenticated, f.auth.state.value)
+            }
+        }
+    }
+
+    @Test fun portalRenewsEhallBeforePublicShellAndRetriesOnlyJwxtEntry() = runBlocking {
+        var checks = 0
+        var entries = 0
+        Fixture { req ->
+            when (req.url.host) {
+                "pass.ujs.edu.cn" -> {
+                    assertEquals(HttpMethod.Get, req.method)
+                    checks++
+                    respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "http://ehall.ujs.edu.cn/new/index.html"))
+                }
+                "ehall.ujs.edu.cn" -> if (req.url.encodedPath == "/new/index.html") {
+                    respond("ok", headers = headersOf(HttpHeaders.SetCookie, "portal=fixture-$checks; Path=/; HttpOnly; Max-Age=3600"))
+                } else respond("public shell")
+                "jwxt.ujs.edu.cn" -> if (++entries == 1) respond("", HttpStatusCode.Unauthorized) else respond("ok")
+                else -> respond("public")
+            }
+        }.use { f ->
+            val scope = f.login()
+            val ehall = Url("https://ehall.ujs.edu.cn/")
+            assertEquals("fixture-1", f.jar.get(ehall).single().value)
+            f.now += 3 * 60 * 60 * 1000L
+            assertTrue(f.jar.get(ehall).isEmpty())
+            f.portal.open("jwc")
+            assertEquals(1, checks)
+            val plan = f.portal.open("ehall")
+            assertEquals("fixture-2", plan.syncedCookies.single { it.name == "portal" }.value)
+            assertEquals("jwxt", f.portal.open("jwxt").serviceId)
+            assertEquals(3, checks)
+            assertEquals(2, entries)
+            assertEquals(scope, f.session.cacheScope.value)
+        }
+    }
+
+    @Test fun failedRevalidationPreservesLoginAndPropagatesVpnChoice() = runBlocking {
+        var checks = 0
+        Fixture(true) { req ->
+            if (req.url.host == "jwxt.ujs.edu.cn") respond("", HttpStatusCode.Unauthorized)
+            else if (++checks == 1) respond("登录成功") else throw IOException("synthetic offline")
+        }.use { f ->
+            val scope = f.login()
+            assertIs<DomainError.VpnConflict>(assertFailsWith<CampusFailure> { f.academic.refresh(term) }.error)
+            assertEquals(DomainError.NetworkUnavailable, assertFailsWith<CampusFailure> { f.portal.open("ehall", true) }.error)
+            assertEquals(scope, f.session.cacheScope.value)
+            assertEquals(CampusAuthSessionState.Authenticated, f.auth.state.value)
+            assertEquals(3, checks)
+        }
+    }
+
+    @Test fun sessionClientDoesNotReplayAnArbitraryRejectedForm() = runBlocking {
+        val calls = mutableListOf<HttpMethod>()
+        Fixture { req ->
+            calls += req.method
+            if (req.method == HttpMethod.Get) respond("登录成功") else respond("", HttpStatusCode.Unauthorized)
+        }.use { f ->
+            f.login()
+            assertEquals(401, f.session.postForm("https://ehall.ujs.edu.cn/fixture", emptyMap()).statusCode)
+            assertEquals(listOf(HttpMethod.Get, HttpMethod.Post), calls)
+        }
+    }
     @Test fun grantedMenusPrimeFirstQueryOnceAndKeepPrivateFieldsLocal() = runBlocking {
         val menu = """<a onclick="clickMenu('N2151','/kbcx/xskbcx_menu.html','fixture-title')"></a>
             <a href="cjcx/cjcx_menu.html?su=fixture-person&amp;gnmkdm=N4500"></a>
