@@ -17,9 +17,16 @@ object UjsCampusMap {
 }
 
 data class BusStopSummary(val stopId: String, val name: String, val location: GeoPoint?)
+/** A fresh WGS84 fix. reportedTime is the vehicle's campus-local clock (HH:mm:ss). */
+data class BusVehicleSummary(val markerId: String, val location: GeoPoint, val reportedTime: String, val nextStopName: String?,
+    val arrivalText: String? = null)
+internal fun formatBusEta(minutes: Int) = if (minutes == 0) "1 分钟内" else "约 $minutes 分钟"
 data class BusLineSummary(val lineId: String, val lineNumber: String, val directionLabel: String, val stopsAway: Int?, val etaMinutes: Int?, val nearestVehicleLocation: GeoPoint?,
     val stops: List<BusStopSummary> = emptyList(), val serviceHours: String = "", val isLiveTelemetry: Boolean = false,
-    val routePath: List<GeoPoint> = emptyList())
+    val routePath: List<GeoPoint> = emptyList(), val vehicles: List<BusVehicleSummary> = emptyList(),
+    val telemetryError: DomainError? = null, val arrivalNotice: String? = null) {
+    val etaText: String? get() = etaMinutes?.let(::formatBusEta)
+}
 class BusModuleEntry(config: RemoteConfigStore) : CampusModuleEntry {
     override val id = ModuleId.BUS
     override val availability = config.availabilityFor(id)
@@ -31,10 +38,21 @@ sealed interface BusUiState {
     data class Maintenance(val notice: MaintenanceNotice) : BusUiState
     data class Content(val lines: List<BusLineSummary>, val query: String = "", val selectedLineId: String? = null,
         val isLiveTelemetry: Boolean = false, val isOfflineCached: Boolean = false, val inlineNotice: String? = null,
-        val campusBounds: CampusMapBounds = UjsCampusMap.bounds, val isCustomCatalog: Boolean = false) : BusUiState
+        val campusBounds: CampusMapBounds = UjsCampusMap.bounds, val isCustomCatalog: Boolean = false,
+        val boardingStops: List<String> = emptyList(), val boardingStop: String? = null,
+        val nearby: BusNearbyState = BusNearbyState()) : BusUiState {
+        val mapLines: List<BusLineSummary> get() = if (selectedLineId == null) lines else lines.filter { it.lineId == selectedLineId }
+    }
 }
 enum class BusPreset { LOADING, EMPTY, ERROR, MAINTENANCE, CONTENT }
 sealed interface BusUiEvent {
+    data class SetTrackingVisible(val visible: Boolean) : BusUiEvent
+    data class SelectBoardingStop(val name: String?) : BusUiEvent
+    data object LocateNearestStop : BusUiEvent
+    // Native fixes are consumed synchronously, never retained in UI state or printed by a data-class toString.
+    class LocationFix(val requestId: Int, val latitude: Double, val longitude: Double,
+        val accuracyMeters: Double, val ageSeconds: Double) : BusUiEvent
+    data class LocationFailed(val requestId: Int, val issue: BusLocationIssue) : BusUiEvent
     data class UpdateQuery(val query: String) : BusUiEvent
     data class SelectLine(val lineId: String?) : BusUiEvent
     data class ImportCustomCatalog(val rawJson: String) : BusUiEvent
@@ -49,26 +67,65 @@ class BusViewModel(private val entry: BusModuleEntry, private val repository: De
     private val selected = MutableStateFlow<String?>(null)
     private var refreshJob: Job? = null
     private val screen = MutableStateFlow<BusUiState>(BusUiState.Empty)
+    private val preview = MutableStateFlow<BusUiState?>(null)
+    private val trackingVisible = MutableStateFlow(false)
+    private val locator = BusStopLocator(viewModelScope, repository)
     private fun visible(local: BusUiState, flag: ModuleAvailability): BusUiState =
         if (flag is ModuleAvailability.Maintenance) BusUiState.Maintenance(flag.notice) else local
-    val state: StateFlow<BusUiState> = combine(screen, entry.availability, query, selected) { local, flag, q, id ->
-        val filtered = if (local is BusUiState.Content) {
+
+    // The developer panel also collects state. Only the foreground map may start a subscription.
+    // Cancel the old subscription on maintenance/catalog changes, not on every search keystroke.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val displayed = combine(screen, entry.availability, trackingVisible, preview, locator.boardingStop) { local, flag, active, sample, stop ->
+        val base = visible(sample ?: local, flag)
+        if (active && sample == null && base is BusUiState.Content && repository != null) {
+            repository.observeVehicles(base, stop)
+        } else flowOf(base)
+    }.flatMapLatest { it }
+
+    val state: StateFlow<BusUiState> = combine(displayed, query, selected, locator.state) { local, q, id, nearby ->
+        if (local is BusUiState.Content) {
             val lines = local.lines.filter { line -> listOf(line.lineNumber, line.directionLabel).plus(line.stops.map { it.name }).any { it.contains(q.trim(), true) } }
-            local.copy(lines = lines, query = q, selectedLineId = id?.takeIf { key -> lines.any { it.lineId == key } }, isLiveTelemetry = lines.any { it.isLiveTelemetry })
+            local.copy(lines = lines, query = q, selectedLineId = id?.takeIf { key -> lines.any { it.lineId == key } },
+                isLiveTelemetry = lines.any { it.isLiveTelemetry }, nearby = if (local.boardingStops.isEmpty()) BusNearbyState() else nearby)
         } else local
-        visible(filtered, flag)
     }
         .stateIn(viewModelScope, SharingStarted.Eagerly, visible(screen.value, entry.availability.value))
-    init { if (repository != null) onEvent(BusUiEvent.Refresh) }
+    init {
+        if (repository != null) viewModelScope.launch {
+            entry.availability.first { it == ModuleAvailability.Active }
+            onEvent(BusUiEvent.Refresh)
+            // The live catalog alone exposes boarding stops. Search, line selection and GPS polls
+            // do not begin another device-location request.
+            state.map { it is BusUiState.Content && it.boardingStops.isNotEmpty() }
+                .distinctUntilChanged().collectLatest { locator.setAvailable(it) }
+        }
+    }
     private val feedback = MutableStateFlow<String?>(null)
     val catalogFeedback: StateFlow<String?> = feedback.asStateFlow()
     fun exportActiveCatalogJson(): String = repository?.exportActiveCatalogJson() ?: """{"version":1,"coordinateSystem":"WGS84","lines":[]}"""
 
     fun onEvent(event: BusUiEvent) {
-        screen.value = when (event) {
-            is BusUiEvent.UpdateQuery -> { query.value = event.query; return }
-            is BusUiEvent.SelectLine -> { selected.value = event.lineId; return }
-            BusUiEvent.ClearCatalogFeedback -> { feedback.value = null; return }
+        when (event) {
+            is BusUiEvent.SetTrackingVisible -> trackingVisible.value = event.visible
+            is BusUiEvent.SelectBoardingStop -> {
+                val content = state.value as? BusUiState.Content ?: return
+                if (event.name == null || event.name in content.boardingStops) locator.selectManually(event.name)
+            }
+            BusUiEvent.LocateNearestStop, is BusUiEvent.LocationFix, is BusUiEvent.LocationFailed -> {
+                val content = state.value as? BusUiState.Content ?: return
+                val catalog = screen.value as? BusUiState.Content ?: return
+                if (!trackingVisible.value || entry.availability.value != ModuleAvailability.Active ||
+                    content.boardingStops.isEmpty() || preview.value != null) return
+                when (event) {
+                    BusUiEvent.LocateNearestStop -> locator.enable()
+                    is BusUiEvent.LocationFix -> locator.accept(event, catalog.lines, content.boardingStops)
+                    is BusUiEvent.LocationFailed -> locator.fail(event.requestId, event.issue)
+                }
+            }
+            is BusUiEvent.UpdateQuery -> query.value = event.query
+            is BusUiEvent.SelectLine -> selected.value = event.lineId
+            BusUiEvent.ClearCatalogFeedback -> feedback.value = null
             is BusUiEvent.ImportCustomCatalog, BusUiEvent.ResetCustomCatalog -> {
                 if (repository == null || entry.availability.value != ModuleAvailability.Active) return
                 // Serialize edits with an earlier edit/refresh so stale results cannot overwrite the latest catalog.
@@ -85,23 +142,30 @@ class BusViewModel(private val entry: BusModuleEntry, private val repository: De
                             val message = if (event is BusUiEvent.ImportCustomCatalog) "已导入自定义线路目录" else "已恢复内置线路目录"
                             message to repository.refresh()
                         }
-                        result.second?.let { screen.value = it }
+                        result.second?.let {
+                            val replacingLiveCatalog = (state.value as? BusUiState.Content)?.boardingStops?.isNotEmpty() == true
+                            screen.value = it
+                            preview.value = null
+                            if (replacingLiveCatalog && trackingVisible.value) locator.invalidateCatalog()
+                        }
                         feedback.value = result.first
                     } catch (e: CancellationException) { throw e }
                       catch (_: Exception) { feedback.value = "无法读取或保存线路目录" }
                 }
-                return
             }
             BusUiEvent.Refresh -> {
                 if (repository == null) return
                 if (entry.availability.value != ModuleAvailability.Active || refreshJob?.isActive == true) return
                 refreshJob = viewModelScope.launch {
                     screen.value = BusUiState.Loading
-                    screen.value = withContext(Dispatchers.Default) { repository.refresh() }
+                    preview.value = null
+                    screen.value = try {
+                        withContext(Dispatchers.Default) { repository.refresh() }
+                    } catch (e: CancellationException) { throw e }
+                      catch (_: Exception) { BusUiState.Error(DomainError.Unknown("无法读取公交线路目录")) }
                 }
-                return
             }
-            is BusUiEvent.DebugSetState -> when (event.preset) {
+            is BusUiEvent.DebugSetState -> preview.value = when (event.preset) {
                 BusPreset.EMPTY -> BusUiState.Empty
                 BusPreset.LOADING -> BusUiState.Loading
                 BusPreset.ERROR -> BusUiState.Error(DomainError.NetworkUnavailable)

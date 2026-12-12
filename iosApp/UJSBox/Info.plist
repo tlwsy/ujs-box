@@ -33,10 +33,20 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描趣智饮水机与胖乖洗衣机机身二维码以绑定并使用设备。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>开启自动选站后，打开公交页时在本机查找最近的校车站。查询预报只发送线路、方向和站序，不上传或保存你的坐标。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSExceptionDomains</key>
 		<dict>
+			<!-- LongYiXing public bus positions only. -->
+			<key>121.40.11.192</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+				<key>NSIncludesSubdomains</key>
+				<false/>
+			</dict>
 			<key>ehall.ujs.edu.cn</key>
 			<dict>
 				<key>NSExceptionAllowsInsecureHTTPLoads</key>

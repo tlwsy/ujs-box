@@ -34,9 +34,11 @@ private enum BusDrawerDetent: CaseIterable {
 
 struct BusTabView: View {
     @Environment(UjsSession.self) private var session
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var uiState: BusUiState?
+    @State private var locationBridge = BusLocationBridge()
     @State private var detent: BusDrawerDetent = .medium
     @State private var searchText = ""
     @State private var previousContentQuery = ""
@@ -67,7 +69,12 @@ struct BusTabView: View {
                         }
                     }
                     ForEach(vehicleMarkers, id: \.lineId) { line in
-                        if let coord = mapKitCoordinate(from: line.nearestVehicleLocation) {
+                        ForEach(line.vehicles, id: \.markerId) { vehicle in
+                            if let coord = mapKitCoordinate(from: vehicle.location) {
+                                Marker(line.lineNumber, systemImage: "bus.fill", coordinate: coord)
+                            }
+                        }
+                        if line.vehicles.isEmpty, let coord = mapKitCoordinate(from: line.nearestVehicleLocation) {
                             Marker(line.lineNumber, systemImage: "bus.fill", coordinate: coord)
                         }
                     }
@@ -129,6 +136,12 @@ struct BusTabView: View {
                     onToggleSelectLine: { targetId in
                         session.busViewModel.onEvent(event: BusUiEventSelectLine(lineId: targetId))
                     },
+                    onSelectBoardingStop: { name in
+                        session.busViewModel.onEvent(event: BusUiEventSelectBoardingStop(name: name))
+                    },
+                    onLocate: {
+                        session.busViewModel.onEvent(event: BusUiEventLocateNearestStop.shared)
+                    },
                     onLoadSample: {
                         session.busViewModel.onEvent(event: BusUiEventDebugSetState(preset: .content))
                     }
@@ -146,10 +159,27 @@ struct BusTabView: View {
                 }
             }
         }
+        .onChange(of: scenePhase == .active && session.selectedTab == .bus, initial: true) { _, visible in
+            session.busViewModel.onEvent(event: BusUiEventSetTrackingVisible(visible: visible))
+        }
+        .onChange(of: locationRequest?.requestId, initial: true) { _, _ in
+            locationBridge.update(locationRequest, viewModel: session.busViewModel)
+        }
+        .onDisappear {
+            locationBridge.cancel()
+            session.busViewModel.onEvent(event: BusUiEventSetTrackingVisible(visible: false))
+            uiState = nil
+        }
         .onChange(of: searchText) { _, nextQuery in
             session.busViewModel.onEvent(event: BusUiEventUpdateQuery(query: nextQuery))
         }
         .sensoryFeedback(.selection, trigger: refreshTrigger)
+    }
+
+    private var locationRequest: BusLocationRequest? {
+        guard scenePhase == .active, session.selectedTab == .bus, let uiState,
+              case .content(let content) = onEnum(of: uiState) else { return nil }
+        return content.nearby.request
     }
 
     private var activeBounds: CampusMapBounds {
@@ -162,7 +192,7 @@ struct BusTabView: View {
     private var topStatusText: String {
         guard let current = uiState else { return "Apple MapKit · 江苏大学校内公交" }
         if case .content(let content) = onEnum(of: current) {
-            if content.isLiveTelemetry {
+            if content.mapLines.contains(where: { $0.isLiveTelemetry }) {
                 return "Apple MapKit · 校车实时位置"
             }
             if content.isOfflineCached {
@@ -204,7 +234,7 @@ struct BusTabView: View {
               case .content(let content) = onEnum(of: current) else {
             return []
         }
-        return content.lines
+        return content.mapLines
     }
 
     private func recenterCamera(to region: MKCoordinateRegion) {
@@ -252,6 +282,8 @@ private struct BusDrawerSheet: View {
     let onRefresh: () -> Void
     let onClearSearch: () -> Void
     let onToggleSelectLine: (String?) -> Void
+    let onSelectBoardingStop: (String?) -> Void
+    let onLocate: () -> Void
     let onLoadSample: () -> Void
 
     var body: some View {
@@ -262,9 +294,31 @@ private struct BusDrawerSheet: View {
                 .padding(.top, UjsSpacing.sm)
 
             HStack {
-                Text("江大校内公交（只读）")
-                    .font(.headline)
-                Spacer()
+                if let uiState, case .content(let content) = onEnum(of: uiState), !content.boardingStops.isEmpty {
+                    Button(action: onLocate) {
+                        Label(content.nearby.automatic ? "重新定位" : "自动选站", systemImage: "location.fill")
+                            .font(.subheadline)
+                            .frame(minHeight: UjsTouchTarget.minimum)
+                    }
+                    .disabled(content.nearby.request != nil)
+                    Spacer()
+                    Menu {
+                        Button(content.nearby.automatic ? "关闭自动选站，仅看车辆位置" : "仅看车辆位置") {
+                            onSelectBoardingStop(nil)
+                        }
+                        ForEach(content.boardingStops, id: \.self) { name in
+                            Button(name) { onSelectBoardingStop(name) }
+                        }
+                    } label: {
+                        Label(content.boardingStop.map { "本站：\($0)" } ?? "选择候车站", systemImage: "chevron.down")
+                            .font(.subheadline)
+                            .frame(minHeight: UjsTouchTarget.minimum)
+                    }
+                } else {
+                    Text("校内公交")
+                        .font(.headline)
+                    Spacer()
+                }
                 Button {
                     let target: BusDrawerDetent = detent == .expanded ? .collapsed : .expanded
                     if reduceMotion {
@@ -309,6 +363,14 @@ private struct BusDrawerSheet: View {
                         UjsMaintenanceStateView(notice: m.notice)
                     case .content(let content):
                         VStack(spacing: UjsSpacing.sm) {
+                            if let notice = content.nearby.notice {
+                                Text(notice)
+                                    .font(.footnote)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, UjsSpacing.lg)
+                            }
                             HStack(spacing: UjsSpacing.sm) {
                                 Image(systemName: "magnifyingglass")
                                     .foregroundStyle(.secondary)
@@ -427,11 +489,12 @@ private struct BusLineRowCard: View {
                     }
                     Spacer()
                     VStack(alignment: .trailing, spacing: UjsSpacing.xs) {
-                        Text(line.stopsAway.map { "距 \($0.intValue) 站" } ?? (line.isLiveTelemetry ? "待发车" : "目录参考"))
+                        Text(vehicleStatus)
                             .font(.subheadline.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.tint)
-                        Text(line.etaMinutes.map { "约 \($0.intValue) 分钟" } ?? "暂无预计")
+                        Text(line.etaText
+                            ?? line.vehicles.first.map { "\($0.reportedTime) 上报" } ?? "暂无预计")
                             .font(.caption)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -439,6 +502,17 @@ private struct BusLineRowCard: View {
                 }
 
                 if isExpanded {
+                    ForEach(line.vehicles, id: \.markerId) { vehicle in
+                        Text("\(vehicle.reportedTime) · " + (vehicle.nextStopName.map { "下一站：\($0)" } ?? "已上报位置"))
+                            .font(.subheadline)
+                            .monospacedDigit()
+                        if let arrival = vehicle.arrivalText {
+                            Text(arrival)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     if !line.serviceHours.isEmpty {
                         Text("运营时间：\(line.serviceHours)")
                             .font(.caption)
@@ -466,10 +540,6 @@ private struct BusLineRowCard: View {
                             .font(.caption)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
-                    } else {
-                        Text("尚未接入实时校车坐标，地图仅展示江苏大学校园区域与站点")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -481,5 +551,15 @@ private struct BusLineRowCard: View {
             )
         }
         .buttonStyle(.plain)
+    }
+
+    private var vehicleStatus: String {
+        if let stops = line.stopsAway { return "距本站 \(stops.intValue) 站" }
+        if let notice = line.arrivalNotice { return notice }
+        if !line.vehicles.isEmpty { return "\(line.vehicles.count) 辆在线" }
+        if line.telemetryError != nil { return "定位异常" }
+        if line.isLiveTelemetry { return "实时更新" }
+        if line.nearestVehicleLocation != nil { return "历史位置" }
+        return "暂无定位"
     }
 }

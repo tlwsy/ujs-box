@@ -4,5 +4,7 @@
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">ehall.ujs.edu.cn</domain>
         <domain includeSubdomains="false">jwxt.ujs.edu.cn</domain>
+        <!-- LongYiXing public bus positions only; no credentials or device location. -->
+        <domain includeSubdomains="false">121.40.11.192</domain>
     </domain-config>
 </network-security-config>

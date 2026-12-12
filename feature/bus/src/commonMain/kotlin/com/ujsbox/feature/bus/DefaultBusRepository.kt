@@ -7,6 +7,8 @@ import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
@@ -170,6 +172,7 @@ internal val campusCatalog = listOf(
 @Serializable internal data class CustomBusPointJson(val lat: Double, val lon: Double)
 
 private const val customKey = "custom_campus_catalog.v1"
+private const val autoStopKey = "auto_boarding_stop.v1"
 private val catalogJson = Json { encodeDefaults = true }
 private class CatalogError(message: String) : IllegalArgumentException(message)
 private fun invalidCatalog(reason: String): Nothing = throw CatalogError(reason)
@@ -214,6 +217,8 @@ private fun encodeCatalog(lines: List<BusLineSummary>) = catalogJson.encodeToStr
 class DefaultBusRepository(private val transport: IsolatedHttpClient, private val cache: NamespacedCacheStore,
     private val endpoint: BusRealtimeEndpointConfig? = null, private val diagnostics: DiagnosticLogStore? = null) {
     init { require(transport.namespace == NetworkNamespace.BUS) }
+    internal fun autoStopEnabled() = cache.read(StorageNamespace.BUS, autoStopKey) == "true"
+    internal fun setAutoStopEnabled(enabled: Boolean) = cache.write(StorageNamespace.BUS, autoStopKey, enabled.toString())
     private val json = Json { ignoreUnknownKeys = true }
     fun activeCatalog(): Pair<List<BusLineSummary>, Boolean> {
         val raw = cache.read(StorageNamespace.BUS, customKey)
@@ -238,13 +243,17 @@ class DefaultBusRepository(private val transport: IsolatedHttpClient, private va
     }
     fun exportActiveCatalogJson(): String = encodeCatalog(activeCatalog().first)
 
+    // An explicitly configured HTTPS feed remains authoritative. Never send its data to LongYiXing.
+    internal fun observeVehicles(catalog: BusUiState.Content, boardingStop: String?): Flow<BusUiState.Content> =
+        if (endpoint == null) LongYiXing(transport).observe(catalog, boardingStop) else flowOf(catalog)
+
     suspend fun refresh(): BusUiState.Content {
         val (catalog, custom) = activeCatalog()
         fun merge(lines: List<BusLineSummary>) = if (!custom) lines else {
             val telemetry = lines.associateBy { it.lineId }
             catalog.map { telemetry[it.lineId] ?: it }
         }
-        val source = endpoint ?: return BusUiState.Content(catalog, isCustomCatalog = custom, inlineNotice = "显示江苏大学校内公交线路目录，尚未接入实时车辆定位。")
+        val source = endpoint ?: return BusUiState.Content(catalog, isCustomCatalog = custom, inlineNotice = "显示江苏大学校内公交线路目录。")
         val key = "feed:${source.url}"
         return try {
             val response = transport.client.get(source.url)

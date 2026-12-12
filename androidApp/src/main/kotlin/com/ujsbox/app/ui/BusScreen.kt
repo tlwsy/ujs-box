@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.BottomSheetScaffold
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -24,6 +26,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetScaffoldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -44,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.BuildConfig
@@ -136,12 +140,17 @@ fun BusScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    LifecycleResumeEffect(viewModel) {
+        viewModel.onEvent(BusUiEvent.SetTrackingVisible(true))
+        onPauseOrDispose { viewModel.onEvent(BusUiEvent.SetTrackingVisible(false)) }
+    }
     val scaffoldState = rememberBottomSheetScaffoldState()
     var searchText by rememberSaveable { mutableStateOf("") }
     var previousContentQuery by rememberSaveable { mutableStateOf("") }
     var recenterTrigger by remember { mutableIntStateOf(0) }
 
     val contentState = state as? BusUiState.Content
+    BusLocationEffect(contentState?.nearby?.request, viewModel)
     val contentQuery = contentState?.query
     LaunchedEffect(contentQuery) {
         if (contentQuery != null) {
@@ -155,7 +164,7 @@ fun BusScreen(
     val statusBadgeText = when (contentState) {
         null -> "OSM 校内底图 · 江苏大学校内公交"
         else -> when {
-            contentState.isLiveTelemetry -> "OSM 校内底图 · 校车实时位置"
+            contentState.mapLines.any { it.isLiveTelemetry } -> "OSM 校内底图 · 校车实时位置"
             contentState.isOfflineCached -> "OSM 校内底图 · 上次缓存位置"
             contentState.isCustomCatalog -> "OSM 校内底图 · 自定义标注线路"
             else -> "OSM 校内底图 · 博学线 / 求是线 / 明德线"
@@ -163,10 +172,8 @@ fun BusScreen(
     }
 
     val activeBounds = contentState?.campusBounds ?: UjsCampusMap.bounds
-    val displayedLines = contentState?.lines.orEmpty()
-    val focusedLine = contentState?.let { content ->
-        content.lines.firstOrNull { it.lineId == content.selectedLineId } ?: content.lines.firstOrNull()
-    }
+    val displayedLines = contentState?.mapLines.orEmpty()
+    val focusedLine = displayedLines.firstOrNull()
 
     BottomSheetScaffold(
         scaffoldState = scaffoldState,
@@ -180,12 +187,27 @@ fun BusScreen(
                     .fillMaxWidth()
                     .padding(bottom = UjsSpacing.lg),
             ) {
-                Text(
-                    text = "江大校内公交（只读）",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = UjsSpacing.lg),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "江大校内公交",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f).padding(vertical = UjsSpacing.sm),
+                    )
+                    if (contentState != null && contentState.boardingStops.isNotEmpty()) {
+                        TextButton(
+                            enabled = contentState.nearby.request == null,
+                            onClick = { viewModel.onEvent(BusUiEvent.LocateNearestStop) },
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text(if (contentState.nearby.automatic) "重新定位" else "自动选站")
+                        }
+                        BoardingStopMenu(contentState) { viewModel.onEvent(BusUiEvent.SelectBoardingStop(it)) }
+                    }
+                }
 
                 when (val current = state) {
                     BusUiState.Loading -> UjsLoadingSkeleton(itemCount = 2)
@@ -220,6 +242,14 @@ fun BusScreen(
                     is BusUiState.Maintenance -> UjsMaintenanceStateView(notice = current.notice)
 
                     is BusUiState.Content -> {
+                        current.nearby.notice?.let { notice ->
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xs),
+                            )
+                        }
                         OutlinedTextField(
                             value = searchText,
                             onValueChange = { next ->
@@ -425,6 +455,31 @@ fun BusScreen(
 }
 
 @Composable
+private fun BoardingStopMenu(content: BusUiState.Content, onSelect: (String?) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+        ) {
+            Text(content.boardingStop?.let { "本站：$it" } ?: "选择候车站")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text(if (content.nearby.automatic) "关闭自动选站，仅看车辆位置" else "仅看车辆位置") },
+                onClick = { expanded = false; onSelect(null) },
+            )
+            content.boardingStops.forEach { name ->
+                DropdownMenuItem(
+                    text = { Text(name) },
+                    onClick = { expanded = false; onSelect(name) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun BusLineCard(
     line: BusLineSummary,
     expanded: Boolean,
@@ -464,13 +519,19 @@ private fun BusLineCard(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = line.stopsAway?.let { "距 $it 站" }
-                            ?: if (line.isLiveTelemetry) "待发车" else "目录参考",
+                        text = line.stopsAway?.let { "距本站 $it 站" } ?: line.arrivalNotice ?: when {
+                            line.vehicles.isNotEmpty() -> "${line.vehicles.size} 辆在线"
+                            line.telemetryError != null -> "定位异常"
+                            line.isLiveTelemetry -> "实时更新"
+                            line.nearestVehicleLocation != null -> "历史位置"
+                            else -> "暂无定位"
+                        },
                         style = MaterialTheme.typography.titleSmall.tabularNumbers(),
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
-                        text = line.etaMinutes?.let { "约 $it 分钟" } ?: "暂无预计",
+                        text = line.etaText
+                            ?: line.vehicles.firstOrNull()?.let { "${it.reportedTime} 上报" } ?: "暂无预计",
                         style = MaterialTheme.typography.bodySmall.tabularNumbers(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -479,6 +540,28 @@ private fun BusLineCard(
 
             if (expanded) {
                 HorizontalDivider()
+                line.vehicles.forEach { vehicle ->
+                    Text(
+                        text = "${vehicle.reportedTime} · " + (vehicle.nextStopName?.let { "下一站：$it" } ?: "已上报位置"),
+                        style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    vehicle.arrivalText?.let { arrival ->
+                        Text(
+                            text = arrival,
+                            style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                line.nearestVehicleLocation?.let { loc ->
+                    val prefix = if (line.isLiveTelemetry) "实时车辆" else "历史记录位置"
+                    Text(
+                        text = "$prefix · ${formatWgs84Label(loc)}",
+                        style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (line.serviceHours.isNotBlank()) {
                     Text(
                         text = "运营时间：${line.serviceHours}",
@@ -503,15 +586,6 @@ private fun BusLineCard(
                         }
                     }
                 }
-                val locText = line.nearestVehicleLocation?.let { loc ->
-                    val prefix = if (line.isLiveTelemetry) "实时车辆" else "历史记录位置"
-                    "$prefix · ${formatWgs84Label(loc)}"
-                } ?: "尚未接入实时校车定位，地图仅展示江苏大学校园区域与站点"
-                Text(
-                    text = locText,
-                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
@@ -763,7 +837,8 @@ private fun buildStopsFeatureCollection(line: BusLineSummary?): FeatureCollectio
 
 private fun buildVehiclesFeatureCollection(lines: List<BusLineSummary>): FeatureCollection {
     val features = lines
-        .mapNotNull { line -> toWgs84GeoPoint(line.nearestVehicleLocation) }
+        .flatMap { line -> line.vehicles.map { it.location }.ifEmpty { listOfNotNull(line.nearestVehicleLocation) } }
+        .mapNotNull(::toWgs84GeoPoint)
         .map { point -> Feature.fromGeometry(Point.fromLngLat(point.longitude, point.latitude)) }
     return FeatureCollection.fromFeatures(features)
 }
