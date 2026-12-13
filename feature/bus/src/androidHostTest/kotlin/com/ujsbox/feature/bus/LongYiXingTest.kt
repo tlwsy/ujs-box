@@ -17,6 +17,7 @@ import kotlin.test.*
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 class LongYiXingTest {
@@ -96,6 +97,8 @@ class LongYiXingTest {
                 val result = withTimeout(3_000) { LongYiXing(transport, clock).observe(night, name).drop(1).first() }
                 val line = result.lines.single()
                 assertEquals(orders, engine.requestHistory.drop(before).map { it.url.parameters["stationOrderStr"] }.toSet())
+                assertEquals(1, line.diagnostics?.vehicleCount)
+                assertEquals(1, line.diagnostics?.gpsCount)
                 assertEquals(1, line.stopsAway)
                 assertEquals("1 分钟内", line.etaText)
                 assertEquals("距本站 1 站 · 1 分钟内", line.vehicles.single().arrivalText)
@@ -177,6 +180,8 @@ class LongYiXingTest {
             assertEquals(3, content.lines.size)
             val line = content.lines.first()
             assertEquals(listOf("12:00:00", "11:59:45"), line.vehicles.map { it.reportedTime })
+            assertEquals(2, line.diagnostics?.vehicleCount)
+            assertEquals(2, line.diagnostics?.liveCount)
             assertEquals("流体中心", line.vehicles.first().nextStopName)
             assertEquals(GeoPoint(32.203, 119.508, CoordinateSystem.WGS84), line.vehicles.first().location)
             assertNull(line.etaMinutes)
@@ -195,7 +200,7 @@ class LongYiXingTest {
     @Test fun rejectsBadFixesAndKeepsGoodLinesOnPartialFailure() = runBlocking {
         val valid = sample("0", "2026-01-01 12:00:00", "a")
         val cases = listOf(
-            valid.replace("12:00:00", "11:58:59"), valid.replace("12:00:00", "12:05:00"),
+            valid.replace("12:00:00", "11:56:59"), valid.replace("12:00:00", "12:05:00"),
             valid.replace("32.203", "NaN"), valid.replace("119.508", "118.508"),
             valid.replace("\"onboardid\":\"a\"", "\"onboardid\":\"b\""),
             valid.replace("8821", "8822"), valid.replace("12:00:00", "25:00:00"),
@@ -215,12 +220,79 @@ class LongYiXingTest {
                 assertEquals(payload == valid, result.lines.first().vehicles.isNotEmpty())
                 assertIs<DomainError.HttpFailure>(result.lines[1].telemetryError)
                 assertNotNull(result.inlineNotice)
-                assertEquals(campusCatalog.last(), result.lines.last())
+                assertEquals(campusCatalog.last(), result.lines.last().copy(diagnostics = null))
             } finally { transport.close() }
         }
     }
 
-    @Test fun pollingReplacesFixesAndDropsThemOnFailure() = runBlocking {
+    @Test fun ageBandsCountUniqueTripsAndSeparateMissingInvalidAndExpiredGps() = runBlocking {
+        val times = listOf("12:00:15", "12:00:00", "11:59:30", "11:59:00", "11:58:59", "11:58:00",
+            "11:57:59", "11:57:00", "11:56:59", "12:00:16", "12:00:00")
+        var payload = sample("0", "2026-01-01 STAMP", *times.indices.map { "bus$it" }.toTypedArray())
+        for (stamp in times) payload = payload.replaceFirst("STAMP", stamp)
+        payload = payload.replace("\"bus10\":{", "\"unmatched\":{")
+        val transport = client(MockEngine { request ->
+            respond(if (request.url.parameters["upOrDownStr"] == "0") payload else empty)
+        })
+        try {
+            val line = withTimeout(3_000) {
+                LongYiXing(transport, clock).observe(catalog.copy(lines = listOf(campusCatalog.first()))).drop(1).first().lines.single()
+            }
+            assertEquals(4, line.liveVehicleCount)
+            assertEquals(List(4) { BusFixStatus.LIVE } + List(2) { BusFixStatus.DELAYED } + List(2) { BusFixStatus.STALE },
+                line.vehicles.map { it.status })
+            val row = assertNotNull(line.diagnostics)
+            assertEquals(11, row.vehicleCount)
+            assertEquals(10, row.gpsCount)
+            assertEquals(1, row.missingCount)
+            assertEquals(1, row.invalidCount)
+            assertEquals(1, row.expiredCount)
+            assertEquals(2, row.delayedCount)
+            assertEquals(2, row.staleCount)
+            assertEquals("2026-01-01 12:00:00", row.requestTime)
+            assertTrue(row.requestStatus.contains("异常"))
+            assertTrue(line.positionNotice.orEmpty().contains("1 辆车暂无定位"))
+        } finally { transport.close() }
+    }
+
+    @Test fun tripsWithoutGpsAreNotReportedAsNoServiceOrParseFailure() = runBlocking {
+        val payload = sample("0", "2026-01-01 12:00:00", "a", "b").substringBefore(",\"gpsMap") + "}"
+        val transport = client(MockEngine { request ->
+            respond(if (request.url.parameters["upOrDownStr"] == "0") payload else empty)
+        })
+        try {
+            val line = withTimeout(3_000) {
+                LongYiXing(transport, clock).observe(catalog.copy(lines = listOf(campusCatalog.first())), "京江楼")
+                    .drop(1).first().lines.single()
+            }
+            assertEquals(2, line.diagnostics?.missingCount)
+            assertEquals("成功", line.diagnostics?.requestStatus)
+            assertEquals("暂无实时定位", line.arrivalNotice)
+            assertNull(line.telemetryError)
+            assertTrue(line.vehicles.isEmpty())
+        } finally { transport.close() }
+    }
+
+    @Test fun delayedForecastCannotBeatLiveVehicle() = runBlocking {
+        val payload = stationSample(6, 1 to "1.0", 4 to "7.0").replaceFirst("12:00:00", "11:58:59")
+        val transport = client(MockEngine { request ->
+            respond(if (request.url.parameters["upOrDownStr"] == "0") payload else empty)
+        })
+        try {
+            val line = withTimeout(3_000) {
+                LongYiXing(transport, clock).observe(catalog.copy(lines = listOf(campusCatalog.first())), "图书馆")
+                    .drop(1).first().lines.single()
+            }
+            assertEquals(7, line.etaMinutes)
+            assertEquals(4, line.stopsAway)
+            assertEquals(1, line.liveVehicleCount)
+            val delayed = line.vehicles.single { it.isDelayed }
+            assertNull(delayed.arrivalText)
+            assertNull(delayed.nextStopName)
+        } finally { transport.close() }
+    }
+
+    @Test fun pollingKeepsOnlyTheLastPositionOnFailure() = runBlocking {
         val round = AtomicInteger()
         val transport = client(MockEngine { request ->
             if (request.url.parameters["upOrDownStr"] == "1") respond(empty)
@@ -239,9 +311,63 @@ class LongYiXingTest {
                     .drop(1).distinctUntilChanged().take(3).toList()
             }
             assertTrue(updates.all { it.lines.last() == local && it.lines.first().lineNumber == line.lineNumber })
-            assertEquals(listOf(32.203, 32.204, null), updates.map { it.lines.first().vehicles.singleOrNull()?.location?.latitude })
+            assertEquals(listOf(32.203, 32.204, 32.204), updates.map { it.lines.first().vehicles.singleOrNull()?.location?.latitude })
             assertIs<DomainError.ParseFailure>(updates.last().lines.first().telemetryError)
             assertFalse(updates.last().isLiveTelemetry)
+            val last = updates.last().lines.first()
+            assertEquals(BusFixStatus.CACHED, last.vehicles.single().status)
+            assertEquals(1, last.diagnostics?.cachedCount)
+            assertEquals(0, last.diagnostics?.vehicleCount)
+            assertEquals(0, last.liveVehicleCount)
+        } finally { transport.close() }
+    }
+
+    @Test fun historyExpiresBetweenPollsWithoutASecondRequest() = runBlocking {
+        val elapsed = AtomicInteger()
+        val localClock = object : Clock {
+            override fun now() = clock.now() + elapsed.get().milliseconds
+        }
+        val engine = MockEngine { request ->
+            respond(if (request.url.parameters["upOrDownStr"] == "0") sample("0", "2026-01-01 11:57:00", "a") else empty)
+        }
+        val transport = client(engine)
+        try {
+            val lines = withTimeout(3_000) {
+                LongYiXing(transport, localClock).observe(catalog.copy(lines = listOf(campusCatalog.first())))
+                    .drop(1).map { it.lines.single() }.onEach { elapsed.set(1) }.take(2).toList()
+            }
+            assertEquals(BusFixStatus.STALE, lines.first().vehicles.single().status)
+            assertTrue(lines.last().vehicles.isEmpty())
+            assertEquals(1, lines.last().diagnostics?.expiredCount)
+            assertEquals(2, engine.requestHistory.size) // one per direction, no additional polling
+        } finally { transport.close() }
+    }
+
+    @Test fun failedRequestsDoNotRenewGpsAgeAndAuthoritativeEmptyClearsHistory() = runBlocking {
+        val rounds = AtomicInteger()
+        val localClock = object : Clock {
+            override fun now() = clock.now() + (if (rounds.get() >= 3) 181 else 0).seconds
+        }
+        val transport = client(MockEngine { request ->
+            if (request.url.parameters["upOrDownStr"] == "1") respond(empty)
+            else when (rounds.incrementAndGet()) {
+                1 -> respond(stationSample(6, 2 to "4"))
+                2, 3 -> respond("unavailable", HttpStatusCode.ServiceUnavailable)
+                4 -> respond(stationSample(6, 1 to "1", time = "2026-01-01 12:03:01"))
+                else -> respond(empty)
+            }
+        })
+        try {
+            val lines = withTimeout(4_000) {
+                LongYiXing(transport, localClock, 50.milliseconds)
+                    .observe(catalog.copy(lines = listOf(campusCatalog.first())), "图书馆").drop(1)
+                    .map { it.lines.single() }.distinctUntilChangedBy { it.vehicles }.take(5).toList()
+            }
+            assertEquals(listOf(4, null, null, 1, null), lines.map { it.etaMinutes })
+            assertEquals(listOf(1, 1, 0, 1, 0), lines.map { it.vehicles.size })
+            assertNull(lines[1].vehicles.single().arrivalText)
+            assertIs<DomainError.HttpFailure>(lines[1].telemetryError)
+            assertNull(lines.last().telemetryError)
         } finally { transport.close() }
     }
 
@@ -288,6 +414,7 @@ class LongYiXingTest {
         }
         try {
             awaitContent(false)
+            assertTrue(vm.diagnostics.value.lines.isEmpty())
             assertEquals(0, requests.get())
             vm.onEvent(BusUiEvent.SetTrackingVisible(true))
             awaitContent(true)
@@ -306,6 +433,9 @@ class LongYiXingTest {
             assertEquals(12, requests.get())
             vm.onEvent(BusUiEvent.SetTrackingVisible(false))
             assertTrue(awaitContent(false).lines.all { it.vehicles.isEmpty() })
+            val snapshot = vm.diagnostics.value
+            assertEquals(3, snapshot.lines.size)
+            assertEquals(1, snapshot.lines.first().liveCount)
             vm.onEvent(BusUiEvent.DebugSetState(BusPreset.CONTENT))
             vm.onEvent(BusUiEvent.SetTrackingVisible(true))
             assertFalse(awaitContent(false).isLiveTelemetry)

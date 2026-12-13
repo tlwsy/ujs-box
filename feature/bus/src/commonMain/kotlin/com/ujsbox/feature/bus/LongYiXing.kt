@@ -20,6 +20,8 @@ import kotlinx.io.readByteArray
 import kotlinx.serialization.json.*
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
@@ -54,7 +56,15 @@ private data class Forecast(val stops: Int, val minutes: Double?) {
 }
 private val byArrival = compareBy<Forecast> { it.minutes ?: Double.POSITIVE_INFINITY }.thenBy { it.stops }
 private data class Fix(val time: Instant, val vehicle: BusVehicleSummary, val forecast: Forecast?)
-private data class Update(val fixes: List<Fix> = emptyList(), val error: DomainError? = null)
+private data class Update(
+    val fixes: List<Fix> = emptyList(), val error: DomainError? = null,
+    val vehicles: Set<String> = emptySet(), val withGps: Set<String> = emptySet(),
+)
+private data class Reading(val update: Update, val received: Instant, val fallback: List<Fix>)
+private val liveLimit = 60.seconds
+private val delayedLimit = 120.seconds
+private val historyLimit = 180.seconds
+private val ageLimits = listOf(liveLimit, delayedLimit, historyLimit)
 private val invalidResponse = DomainError.ParseFailure("车辆定位数据格式异常")
 
 /** Cold stream: cancelling the map subscription also cancels requests and discards all fixes. */
@@ -63,6 +73,7 @@ internal class LongYiXing(
     private val clock: Clock = Clock.System,
     private val interval: Duration = 10.seconds,
 ) {
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observe(catalog: BusUiState.Content, boardingStop: String? = null): Flow<BusUiState.Content> {
         val stops = catalog.lines.flatMap { routes[it.lineId]?.stations.orEmpty() }.distinct()
         if (stops.isEmpty()) {
@@ -76,18 +87,31 @@ internal class LongYiXing(
             // The station endpoint includes GPS, so it replaces rather than supplements getLinePipe.
             val targets: List<Int?> = orders.ifEmpty { listOf(null) }
             val feeds = targets.flatMap { order -> listOf(direction(route, "0", order), direction(route, "1", order)) }
-            combine(feeds) { updates ->
-                summarize(line, updates, clock.now(), stop, orders.isNotEmpty())
-            }
+            combine(feeds) { it }.transformLatest { readings ->
+                // Age markers even during a timeout/backoff, without polling the server more often.
+                val times = readings.flatMap { it.update.fixes + it.fallback }.map { it.time }.distinct()
+                while (true) {
+                    val now = clock.now()
+                    emit(summarize(line, readings, now, stop, orders.isNotEmpty()))
+                    val next = times.mapNotNull { time ->
+                        val age = now - time
+                        ageLimits.firstOrNull { age <= it }?.minus(age)
+                    }.minOrNull() ?: break
+                    delay(next + 1.milliseconds)
+                }
+            }.distinctUntilChanged()
         }
         return combine(lines) { summaries ->
             val live = summaries.any { it.isLiveTelemetry }
             val error = summaries.firstNotNullOfOrNull { it.telemetryError }
+            val historical = summaries.any { line -> line.vehicles.any { !it.isLive } }
             val notice = when {
+                historical && error != null -> "部分数据暂不可用，历史位置不参与到站预报。正在自动重试。"
                 live && error != null -> "部分线路或方向的数据暂不可用，正在自动重试。"
                 error is DomainError.Timeout -> "车辆定位请求超时，正在自动重试。"
                 error is DomainError.ParseFailure -> "${error.userMessage}，正在自动重试。"
                 error != null -> "暂时无法获取车辆位置，正在自动重试。"
+                !live && historical -> "当前仅显示历史位置，不参与到站预报。"
                 !live -> "暂无车辆上报有效位置，线路和站点仍可查看。"
                 stop == "六食堂" -> "六食堂显示车辆抵达终点的预计时间，不是下一班发车时间。"
                 else -> null
@@ -98,9 +122,14 @@ internal class LongYiXing(
     }
 
     private fun direction(route: Route, direction: String, order: Int?) = flow {
+        // Scoped to one subscription, direction and stop visit. A successful empty list is authoritative.
+        var previous = emptyList<Fix>()
         while (currentCoroutineContext().isActive) {
             val update = request(route, direction, order)
-            emit(update)
+            val now = clock.now()
+            val failed = update.error != null && update.fixes.isEmpty()
+            previous = if (failed) previous.filter { now - it.time <= historyLimit } else update.fixes
+            emit(Reading(update, now, if (failed) previous else emptyList()))
             // Match the page's 10 s schedule for running buses, back off on inactive directions and failures.
             delay(if (update.fixes.isEmpty()) interval * 3 else interval)
         }
@@ -120,7 +149,7 @@ internal class LongYiXing(
                 }
                 val bytes = response.bodyAsChannel().readBuffer(MAX_BYTES + 1).readByteArray()
                 if (bytes.size > MAX_BYTES) return@execute Update(error = invalidResponse)
-                decode(bytes.decodeToString(), route, direction, order)
+                decode(bytes.decodeToString(), route, direction, order, clock.now())
             }
         } ?: Update(error = DomainError.Timeout)
     } catch (e: CancellationException) {
@@ -134,28 +163,71 @@ internal class LongYiXing(
     }
 }
 
-private fun summarize(line: BusLineSummary, updates: Array<Update>, now: Instant, stop: String?, served: Boolean): BusLineSummary {
-    val error = updates.firstNotNullOfOrNull { it.error }
-    val fixes = updates.flatMap { it.fixes }.filter { now - it.time in (-15).seconds..60.seconds }
-        .groupBy { it.vehicle.markerId }.values.map { reports ->
-            // One marker per vehicle. For a repeated stop take the next visit from the same GPS report.
-            val latest = reports.maxBy { it.time }
-            val forecasts = reports.filter { it.time == latest.time }.mapNotNull { it.forecast }
-            val next = forecasts.filter { it.stops > 0 }.minWithOrNull(byArrival) ?: forecasts.firstOrNull()
-            latest.copy(forecast = next)
-        }.sortedByDescending { it.time }
-    val nearest = fixes.mapNotNull { it.forecast }.filter { it.stops > 0 }.minWithOrNull(byArrival)
+private fun List<Fix>.latestByVehicle(): List<Fix> = groupBy { it.vehicle.markerId }.values.map { reports ->
+    // A stop may appear twice; only combine forecasts from the same GPS report.
+    val latest = reports.maxBy { it.time }
+    val forecasts = reports.filter { it.time == latest.time }.mapNotNull { it.forecast }
+    val next = forecasts.filter { it.stops > 0 }.minWithOrNull(byArrival) ?: forecasts.firstOrNull()
+    latest.copy(forecast = next)
+}
+
+private fun Fix.forDisplay(now: Instant, cached: Boolean): Fix? {
+    val age = now - time
+    val status = when {
+        age < (-15).seconds || age > historyLimit -> return null
+        age > delayedLimit -> BusFixStatus.STALE
+        age > liveLimit -> BusFixStatus.DELAYED
+        cached -> BusFixStatus.CACHED
+        else -> BusFixStatus.LIVE
+    }
+    return if (status == BusFixStatus.LIVE) copy(vehicle = vehicle.copy(arrivalText = forecast?.text))
+        else copy(vehicle = vehicle.copy(status = status, nextStopName = null, arrivalText = null), forecast = null)
+}
+
+private fun requestStatus(errors: List<DomainError>, total: Int): String {
+    val error = errors.firstOrNull() ?: return "成功"
+    val reason = when (error) {
+        DomainError.Timeout -> "请求超时"
+        is DomainError.HttpFailure -> "服务异常"
+        is DomainError.ParseFailure -> error.userMessage
+        else -> "网络不可用"
+    }
+    return if (errors.size < total) "部分异常 · $reason" else reason
+}
+
+private fun summarize(line: BusLineSummary, readings: Array<Reading>, now: Instant, stop: String?, served: Boolean): BusLineSummary {
+    val errors = readings.mapNotNull { it.update.error }
+    val ids = readings.flatMap { it.update.vehicles }.toSet()
+    val gps = readings.flatMap { it.update.withGps }.toSet()
+    val current = readings.flatMap { it.update.fixes }.latestByVehicle()
+    val reported = current.map { it.vehicle.markerId }.toSet()
+    val cached = readings.flatMap { it.fallback }.latestByVehicle().filterNot { it.vehicle.markerId in reported }
+    val visible = current.mapNotNull { it.forDisplay(now, cached = false) }
+    val history = cached.mapNotNull { it.forDisplay(now, cached = true) }
+    val vehicles = (visible + history).sortedByDescending { it.time }.map { it.vehicle }
+    val live = visible.filter { it.vehicle.isLive }
+    val nearest = live.mapNotNull { it.forecast }.filter { it.stops > 0 }.minWithOrNull(byArrival)
     val notice = when {
         stop == null || nearest != null -> null
         !served -> "不经本站"
-        error != null -> "预报暂不可用"
-        fixes.isEmpty() -> "暂无来车"
-        fixes.all { it.forecast != null && it.forecast.stops <= 0 } -> "已过本站"
+        errors.isNotEmpty() -> "预报暂不可用"
+        live.isEmpty() && ids.isEmpty() -> "暂无来车"
+        live.isEmpty() -> "暂无实时定位"
+        live.all { it.forecast != null && it.forecast.stops <= 0 } -> "已过本站"
         else -> "暂无预报"
     }
+    val diagnostics = BusLineDiagnostics(
+        lineId = line.lineId, lineNumber = line.lineNumber,
+        requestTime = (readings.maxOf { it.received } + 8.hours).toString().take(19).replace('T', ' '),
+        requestStatus = requestStatus(errors, readings.size),
+        vehicleCount = ids.size, gpsCount = gps.size, missingCount = ids.size - gps.size,
+        invalidCount = gps.size - current.size, liveCount = live.size,
+        delayedCount = visible.count { it.vehicle.isDelayed }, staleCount = visible.count { it.vehicle.status == BusFixStatus.STALE },
+        expiredCount = current.size - visible.size, cachedCount = history.size,
+    )
     return line.copy(
-        vehicles = fixes.map { it.vehicle.copy(arrivalText = it.forecast?.text) },
-        isLiveTelemetry = fixes.isNotEmpty(), telemetryError = error, arrivalNotice = notice,
+        vehicles = vehicles, diagnostics = diagnostics,
+        isLiveTelemetry = live.isNotEmpty(), telemetryError = errors.firstOrNull(), arrivalNotice = notice,
         stopsAway = nearest?.stops, etaMinutes = nearest?.minutes?.toInt(),
     )
 }
@@ -170,18 +242,24 @@ private fun JsonObject.forecast(id: String, order: Int): Forecast? {
     return Forecast(stops, minutes)
 }
 
-private fun decode(body: String, route: Route, direction: String, order: Int?): Update {
+private fun decode(body: String, route: Route, direction: String, order: Int?, now: Instant): Update {
     val root = Json.parseToJsonElement(body) as? JsonObject ?: return Update(error = invalidResponse)
     if (root.text("success") != "true") return Update(error = invalidResponse)
     val trips = root["linePipeBeans"] as? JsonArray ?: return Update(error = invalidResponse)
     if (trips.isEmpty()) return Update() // gpsMap is absent when no buses are running.
-    val positions = root[if (order == null) "gpsMap" else "busGPS"] as? JsonObject ?: return Update(error = invalidResponse)
-    val forecasts = root["busPosition"] as? JsonObject
-    val fixes = trips.mapNotNull { item ->
+    val ids = trips.mapNotNull { item ->
         val trip = item as? JsonObject ?: return@mapNotNull null
         if (trip.text("lineId") != route.id || trip.text("direction") != direction) return@mapNotNull null
-        val id = trip.text("vehicleId")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-        val gps = positions[id] as? JsonObject ?: return@mapNotNull null
+        trip.text("vehicleId")?.takeIf { it.isNotBlank() }
+    }.toSet()
+    if (ids.isEmpty()) return Update(error = invalidResponse)
+    val rawGps = root[if (order == null) "gpsMap" else "busGPS"]
+    val positions = rawGps as? JsonObject
+    if (positions == null && rawGps != null && rawGps !is JsonNull) return Update(error = invalidResponse, vehicles = ids)
+    val forecasts = root["busPosition"] as? JsonObject
+    val gpsRecords = positions.orEmpty().filter { (id, value) -> id in ids && value !is JsonNull }
+    val fixes = gpsRecords.mapNotNull { (id, value) ->
+        val gps = value as? JsonObject ?: return@mapNotNull null
         if (gps.text("onboardid") != id || gps.text("gprsid") != route.id) return@mapNotNull null
         val latitude = gps.text("latitude")?.toDoubleOrNull() ?: return@mapNotNull null
         val longitude = gps.text("longitude")?.toDoubleOrNull() ?: return@mapNotNull null
@@ -190,14 +268,16 @@ private fun decode(body: String, route: Route, direction: String, order: Int?): 
         val stamp = gps.text("occurtime")?.takeIf { it.length == 19 } ?: return@mapNotNull null
         val time = try { Instant.parse(stamp.replace(' ', 'T') + "+08:00") }
             catch (_: IllegalArgumentException) { return@mapNotNull null }
+        if (time - now > 15.seconds) return@mapNotNull null
         val next = gps.text("nextstopno")?.toIntOrNull()?.let { route.stations.getOrNull(it - 1) }
         val point = GeoPoint(latitude, longitude, CoordinateSystem.WGS84)
         val forecast = order?.let { (forecasts?.get(id) as? JsonObject)?.forecast(id, it) }
         Fix(time, BusVehicleSummary("${route.id}:$id", point, stamp.takeLast(8), next), forecast)
     }
-    return when {
-        fixes.isEmpty() -> Update(error = invalidResponse)
-        order != null && fixes.any { it.forecast == null } -> Update(fixes, DomainError.ParseFailure("到站预报数据异常"))
-        else -> Update(fixes)
+    val error = when {
+        fixes.size < gpsRecords.size -> invalidResponse
+        order != null && fixes.any { it.forecast == null } -> DomainError.ParseFailure("到站预报数据异常")
+        else -> null
     }
+    return Update(fixes, error, ids, gpsRecords.keys.toSet())
 }

@@ -6,7 +6,7 @@ import WebKit
 #if DEBUG
 private enum DeveloperTab: String, CaseIterable, Identifiable {
     case logs = "运行日志"
-    case busCatalog = "公交标注"
+    case busCatalog = "公交调试"
     case presets = "状态与熔断"
 
     var id: String { rawValue }
@@ -161,6 +161,7 @@ private struct DiagnosticsSheetView: View {
     let onOpenAuthSheet: () -> Void
     @State private var activeTab: DeveloperTab = .logs
     @State private var isCustomBus = false
+    @State private var busDiagnostics: BusDiagnostics?
     @State private var catalogFeedback: String?
     @State private var busJsonInput = ""
     @State private var maintenanceStates: [ModuleId: Bool] = [:]
@@ -346,6 +347,8 @@ private struct DiagnosticsSheetView: View {
                     .foregroundStyle(.secondary)
             }
 
+            busDiagnosticsSection
+
             Section("导入桌面网页标注 JSON") {
                 presetRow(items: [
                     ("粘贴剪贴板", {
@@ -403,6 +406,41 @@ private struct DiagnosticsSheetView: View {
                     .buttonStyle(.bordered)
                 }
             }
+        }
+        .task {
+            for await snapshot in session.busViewModel.diagnostics {
+                guard !Task.isCancelled else { return }
+                busDiagnostics = snapshot
+            }
+        }
+    }
+
+    private var busDiagnosticsSection: some View {
+        Section {
+            if let lines = busDiagnostics?.lines, !lines.isEmpty {
+                ForEach(lines, id: \.lineId) { line in
+                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                        Text(line.lineNumber)
+                            .font(.headline)
+                        Text("\(line.requestTime) · \(line.requestStatus)")
+                            .foregroundStyle(.secondary)
+                        Text("车辆 \(line.vehicleCount) · 有 GPS \(line.gpsCount) · 缺 GPS \(line.missingCount) · 无效 \(line.invalidCount)")
+                        Text("实时 \(line.liveCount) · 延迟 \(line.delayedCount) · 可能过期 \(line.staleCount) · 已过期 \(line.expiredCount)")
+                        Text("额外历史位置（缓存）\(line.cachedCount) 辆")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Label("暂无快照，请先打开公交页，等待车辆定位请求完成。", systemImage: "bus")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("公交页最近一次请求快照")
+        } footer: {
+            Text("这里只显示公交页已获取的数据，不会发起轮询。缓存位置不计入本次请求的车辆数。")
         }
     }
 

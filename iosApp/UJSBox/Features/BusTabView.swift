@@ -32,6 +32,21 @@ private enum BusDrawerDetent: CaseIterable {
     }
 }
 
+private extension BusVehicleSummary {
+    var markerTint: Color {
+        if isLive { return UjsSemanticColors.successTint }
+        if isDelayed { return UjsSemanticColors.warningTint }
+        return .secondary
+    }
+}
+
+private extension BusLineSummary {
+    // 自定义源可能只提供线路级的定位或到站预报。
+    var hasLiveData: Bool {
+        vehicles.isEmpty ? isLiveTelemetry : liveVehicleCount > 0
+    }
+}
+
 struct BusTabView: View {
     @Environment(UjsSession.self) private var session
     @Environment(\.scenePhase) private var scenePhase
@@ -72,11 +87,14 @@ struct BusTabView: View {
                     ForEach(vehicleMarkers, id: \.lineId) { line in
                         ForEach(line.vehicles, id: \.markerId) { vehicle in
                             if let coord = mapKitCoordinate(from: vehicle.location) {
-                                Marker(line.lineNumber, systemImage: "bus.fill", coordinate: coord)
+                                Marker("\(line.lineNumber) · \(vehicle.statusText)", systemImage: "bus.fill", coordinate: coord)
+                                    .tint(vehicle.markerTint)
                             }
                         }
                         if line.vehicles.isEmpty, let coord = mapKitCoordinate(from: line.nearestVehicleLocation) {
-                            Marker(line.lineNumber, systemImage: "bus.fill", coordinate: coord)
+                            let status = line.isLiveTelemetry ? "实时位置" : "历史位置"
+                            Marker("\(line.lineNumber) · \(status)", systemImage: "bus.fill", coordinate: coord)
+                                .tint(line.isLiveTelemetry ? UjsSemanticColors.successTint : Color.secondary)
                         }
                     }
                 }
@@ -195,8 +213,16 @@ struct BusTabView: View {
     private var topStatusText: String {
         guard let current = uiState else { return "Apple MapKit · 江苏大学校内公交" }
         if case .content(let content) = onEnum(of: current) {
-            if content.mapLines.contains(where: { $0.isLiveTelemetry }) {
-                return "Apple MapKit · 校车实时位置"
+            let lines = content.mapLines
+            let hasHistory = lines.contains { line in
+                line.vehicles.contains { !$0.isLive } ||
+                    (line.vehicles.isEmpty && line.nearestVehicleLocation != nil && !line.isLiveTelemetry)
+            }
+            if lines.contains(where: { $0.hasLiveData }) {
+                return hasHistory ? "实时与历史位置" : "校车实时更新"
+            }
+            if hasHistory {
+                return "校车历史位置"
             }
             if content.isOfflineCached {
                 return "Apple MapKit · 上次缓存位置"
@@ -354,80 +380,14 @@ private struct BusDrawerSheet: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
-                            if let notice = content.nearby.notice {
-                                Text(notice)
-                                    .font(.footnote)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, UjsSpacing.lg)
-                            }
-                            HStack(spacing: UjsSpacing.sm) {
-                                Image(systemName: "magnifyingglass")
-                                    .foregroundStyle(.secondary)
-                                TextField("搜索博学线、求是线、明德线或校内站点", text: $searchText)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                if !searchText.isEmpty {
-                                    Button(action: onClearSearch) {
-                                        Image(systemName: "xmark")
-                                            .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                            if detent != .collapsed { drawerControls(content) }
+                            ScrollView {
+                                VStack(spacing: UjsSpacing.sm) {
+                                    if detent == .collapsed {
+                                        collapsedNotices(content)
+                                        drawerControls(content)
                                     }
-                                    .accessibilityLabel("清空搜索")
-                                }
-                            }
-                            .padding(.horizontal, UjsSpacing.md)
-                            .frame(minHeight: UjsTouchTarget.minimum)
-                            .background(
-                                UjsSemanticColors.surfaceTertiary,
-                                in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                            )
-                            .padding(.horizontal, UjsSpacing.lg)
-
-                            if content.isCustomCatalog || content.isOfflineCached || !(content.inlineNotice ?? "").isEmpty {
-                                HStack(spacing: UjsSpacing.sm) {
-                                    if content.isCustomCatalog {
-                                        Text("自定义标注")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.tint)
-                                    }
-                                    if content.isOfflineCached {
-                                        Text("历史缓存")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(UjsSemanticColors.warningTint)
-                                    }
-                                    Text(content.inlineNotice.flatMap { $0.isEmpty ? nil : $0 } ?? "正在显示江苏大学校内公交线路。")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, UjsSpacing.lg)
-                            }
-
-                            if content.lines.isEmpty {
-                                UjsEmptyStateView(
-                                    systemImage: "bus",
-                                    title: content.query.isEmpty ? "暂无可用校内线路" : "未找到匹配「\(content.query)」的校内线路",
-                                    description: "可尝试搜索博学线、求是线、明德线或“六食堂”“图书馆”“三山楼”。",
-                                    actionTitle: content.query.isEmpty ? "刷新" : "清空搜索",
-                                    onAction: content.query.isEmpty ? onRefresh : onClearSearch
-                                )
-                            } else {
-                                ScrollView {
-                                    LazyVStack(spacing: UjsSpacing.md) {
-                                        ForEach(content.lines, id: \.lineId) { line in
-                                            let isExpanded = content.selectedLineId == line.lineId
-                                            BusLineRowCard(
-                                                line: line,
-                                                isExpanded: isExpanded,
-                                                onTap: {
-                                                    onToggleSelectLine(isExpanded ? nil : line.lineId)
-                                                }
-                                            )
-                                        }
-                                    }
-                                    .padding(.horizontal, UjsSpacing.lg)
-                                    .padding(.bottom, UjsSpacing.lg)
+                                    lineList(content)
                                 }
                             }
                         }
@@ -458,6 +418,99 @@ private struct BusDrawerSheet: View {
         .padding(.horizontal, UjsSpacing.sm)
         .padding(.bottom, UjsSpacing.sm)
     }
+
+    private func collapsedNotices(_ content: BusUiStateContent) -> some View {
+        ForEach(content.mapLines, id: \.lineId) { line in
+            if let notice = line.positionNotice {
+                Text("\(line.lineNumber) · \(notice)")
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, UjsSpacing.lg)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func drawerControls(_ content: BusUiStateContent) -> some View {
+        if let notice = content.nearby.notice {
+            Text(notice)
+                .font(.footnote)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, UjsSpacing.lg)
+        }
+        HStack(spacing: UjsSpacing.sm) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("搜索博学线、求是线、明德线或校内站点", text: $searchText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !searchText.isEmpty {
+                Button(action: onClearSearch) {
+                    Image(systemName: "xmark")
+                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                }
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, UjsSpacing.md)
+        .frame(minHeight: UjsTouchTarget.minimum)
+        .background(
+            UjsSemanticColors.surfaceTertiary,
+            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+        )
+        .padding(.horizontal, UjsSpacing.lg)
+
+        if content.isCustomCatalog || content.isOfflineCached || !(content.inlineNotice ?? "").isEmpty {
+            HStack(spacing: UjsSpacing.sm) {
+                if content.isCustomCatalog {
+                    Text("自定义标注")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tint)
+                }
+                if content.isOfflineCached {
+                    Text("历史缓存")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(UjsSemanticColors.warningTint)
+                }
+                Text(content.inlineNotice.flatMap { $0.isEmpty ? nil : $0 } ?? "正在显示江苏大学校内公交线路。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, UjsSpacing.lg)
+        }
+    }
+
+    @ViewBuilder
+    private func lineList(_ content: BusUiStateContent) -> some View {
+        if content.lines.isEmpty {
+            UjsEmptyStateView(
+                systemImage: "bus",
+                title: content.query.isEmpty ? "暂无可用校内线路" : "未找到匹配「\(content.query)」的校内线路",
+                description: "可尝试搜索博学线、求是线、明德线或“六食堂”“图书馆”“三山楼”。",
+                actionTitle: content.query.isEmpty ? "刷新" : "清空搜索",
+                onAction: content.query.isEmpty ? onRefresh : onClearSearch
+            )
+        } else {
+            LazyVStack(spacing: UjsSpacing.md) {
+                ForEach(content.lines, id: \.lineId) { line in
+                    let isExpanded = content.selectedLineId == line.lineId
+                    BusLineRowCard(
+                        line: line,
+                        isExpanded: isExpanded,
+                        onTap: {
+                            onToggleSelectLine(isExpanded ? nil : line.lineId)
+                        }
+                    )
+                }
+            }
+            .padding(.horizontal, UjsSpacing.lg)
+            .padding(.bottom, UjsSpacing.lg)
+        }
+    }
 }
 
 private struct BusLineRowCard: View {
@@ -484,25 +537,39 @@ private struct BusLineRowCard: View {
                             .font(.subheadline.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.tint)
-                        Text(line.etaText
-                            ?? line.vehicles.first.map { "\($0.reportedTime) 上报" } ?? "暂无预计")
+                        Text(vehicleDetail)
                             .font(.caption)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
 
+                if let notice = line.positionNotice {
+                    Label(notice, systemImage: "info.circle")
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 if isExpanded {
                     ForEach(line.vehicles, id: \.markerId) { vehicle in
-                        Text("\(vehicle.reportedTime) · " + (vehicle.nextStopName.map { "下一站：\($0)" } ?? "已上报位置"))
-                            .font(.subheadline)
-                            .monospacedDigit()
-                        if let arrival = vehicle.arrivalText {
-                            Text(arrival)
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                            Text("\(vehicle.statusText) · \(vehicle.reportedTime)")
+                                .font(.subheadline.weight(.medium))
+                            if vehicle.isLive {
+                                if let stop = vehicle.nextStopName {
+                                    Text("下一站：\(stop)")
+                                        .font(.subheadline)
+                                }
+                                if let arrival = vehicle.arrivalText {
+                                    Text(arrival)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         }
+                        .monospacedDigit()
                     }
                     if !line.serviceHours.isEmpty {
                         Text("运营时间：\(line.serviceHours)")
@@ -526,7 +593,7 @@ private struct BusLineRowCard: View {
                             }
                         }
                     }
-                    if let loc = line.nearestVehicleLocation {
+                    if line.vehicles.isEmpty, let loc = line.nearestVehicleLocation {
                         Text("\(line.isLiveTelemetry ? "实时车辆" : "历史位置") · \(loc.coordinateSystem.name): \(loc.latitude), \(loc.longitude)")
                             .font(.caption)
                             .monospacedDigit()
@@ -545,12 +612,20 @@ private struct BusLineRowCard: View {
     }
 
     private var vehicleStatus: String {
-        if let stops = line.stopsAway { return "距本站 \(stops.intValue) 站" }
+        if line.hasLiveData, let stops = line.stopsAway { return "距本站 \(stops.intValue) 站" }
         if let notice = line.arrivalNotice { return notice }
-        if !line.vehicles.isEmpty { return "\(line.vehicles.count) 辆在线" }
+        if line.liveVehicleCount > 0 { return "\(line.liveVehicleCount) 辆在线" }
         if line.telemetryError != nil { return "定位异常" }
-        if line.isLiveTelemetry { return "实时更新" }
-        if line.nearestVehicleLocation != nil { return "历史位置" }
+        if line.hasLiveData { return "实时更新" }
+        if !line.vehicles.isEmpty || line.nearestVehicleLocation != nil { return "历史位置" }
         return "暂无定位"
+    }
+
+    private var vehicleDetail: String {
+        if line.hasLiveData, let eta = line.etaText { return eta }
+        if let vehicle = line.vehicles.first(where: { $0.isLive }) ?? line.vehicles.first {
+            return "\(vehicle.statusText) · \(vehicle.reportedTime)"
+        }
+        return "暂无预计"
     }
 }

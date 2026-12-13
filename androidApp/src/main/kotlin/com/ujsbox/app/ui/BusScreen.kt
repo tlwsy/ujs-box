@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.BottomSheetScaffold
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,7 +48,10 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -61,6 +66,7 @@ import com.ujsbox.app.design.UjsErrorStateView
 import com.ujsbox.app.design.UjsLoadingSkeleton
 import com.ujsbox.app.design.UjsMaintenanceStateView
 import com.ujsbox.app.design.UjsRadius
+import com.ujsbox.app.design.UjsSemanticColors
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
@@ -72,6 +78,7 @@ import com.ujsbox.feature.bus.BusMapGeometry
 import com.ujsbox.feature.bus.BusPreset
 import com.ujsbox.feature.bus.BusUiEvent
 import com.ujsbox.feature.bus.BusUiState
+import com.ujsbox.feature.bus.BusVehicleSummary
 import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.bus.CampusMapBounds
 import com.ujsbox.feature.bus.UjsCampusMap
@@ -84,10 +91,11 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.Style
-import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
@@ -102,6 +110,41 @@ private const val VEHICLES_SOURCE_ID = "ujs-campus-vehicles-source"
 private const val ROUTE_LAYER_ID = "ujs-campus-route-layer"
 private const val STOPS_LAYER_ID = "ujs-campus-stops-layer"
 private const val VEHICLES_LAYER_ID = "ujs-campus-vehicles-layer"
+private const val VEHICLE_ICON = "vehicleIcon"
+
+private enum class VehicleMarkerKind(val label: String, val symbol: String) {
+    LIVE("实时", "●"),
+    DELAYED("延迟", "◉"),
+    HISTORY("历史", "○");
+
+    val imageId = "$VEHICLES_LAYER_ID-$name"
+
+    fun color(colors: ColorScheme, semantic: UjsSemanticColors) = when (this) {
+        LIVE -> semantic.onSuccessContainer
+        DELAYED -> semantic.onWarningContainer
+        HISTORY -> colors.outline
+    }
+}
+
+private val BusVehicleSummary.markerKind: VehicleMarkerKind
+    get() = when {
+        isLive -> VehicleMarkerKind.LIVE
+        isDelayed -> VehicleMarkerKind.DELAYED
+        else -> VehicleMarkerKind.HISTORY
+    }
+
+// Custom feeds can provide a line-level fix or forecast without individual vehicles.
+private val BusLineSummary.hasLiveSummary: Boolean
+    get() = vehicles.isEmpty() && isLiveTelemetry
+
+private data class VehicleMarker(val point: GeoPoint, val kind: VehicleMarkerKind)
+
+private fun vehicleMarkers(lines: List<BusLineSummary>) = lines.flatMap { line ->
+    line.vehicles.map { VehicleMarker(it.location, it.markerKind) }.ifEmpty {
+        val kind = if (line.hasLiveSummary) VehicleMarkerKind.LIVE else VehicleMarkerKind.HISTORY
+        listOfNotNull(line.nearestVehicleLocation?.let { VehicleMarker(it, kind) })
+    }
+}.sortedByDescending { it.kind.ordinal } // Draw live fixes last when vehicles overlap.
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -131,18 +174,12 @@ fun BusScreen(
         }
     }
 
-    val statusBadgeText = when (contentState) {
-        null -> "江大校园图 · 江苏大学校内公交"
-        else -> when {
-            contentState.mapLines.any { it.isLiveTelemetry } -> "江大校园图 · 校车实时位置"
-            contentState.isOfflineCached -> "江大校园图 · 上次缓存位置"
-            contentState.isCustomCatalog -> "江大校园图 · 自定义标注线路"
-            else -> "江大校园图 · 博学线 / 求是线 / 明德线"
-        }
-    }
-
     val activeBounds = contentState?.campusBounds ?: UjsCampusMap.bounds
     val displayedLines = contentState?.mapLines.orEmpty()
+    val markers = remember(displayedLines) { vehicleMarkers(displayedLines) }
+    val peekNotices = if (scaffoldState.bottomSheetState.currentValue == SheetValue.PartiallyExpanded) {
+        displayedLines.mapNotNull { line -> line.positionNotice?.let { "${line.lineNumber} · $it" } }
+    } else emptyList()
 
     BottomSheetScaffold(
         scaffoldState = scaffoldState,
@@ -355,7 +392,7 @@ fun BusScreen(
             UjsCampusOsmMap(
                 campusBounds = activeBounds,
                 geometry = contentState?.mapGeometry,
-                allLines = displayedLines,
+                markers = markers,
                 recenterTrigger = recenterTrigger,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -370,27 +407,21 @@ fun BusScreen(
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = UjsRadius.capsuleShape,
+                    shape = if (peekNotices.isEmpty()) UjsRadius.capsuleShape else UjsRadius.cardShape,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                    Column(
+                        modifier = Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_directions_bus),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(UjsSpacing.xl),
-                        )
-                        Text(
-                            text = statusBadgeText,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        BusMapBadge(contentState, markers)
+                        peekNotices.forEach { notice ->
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
 
@@ -419,6 +450,45 @@ fun BusScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BusMapBadge(content: BusUiState.Content?, markers: List<VehicleMarker>) {
+    val colors = MaterialTheme.colorScheme
+    val semantic = LocalUjsSemanticColors.current
+    if (markers.isNotEmpty()) {
+        Text(
+            text = buildAnnotatedString {
+                VehicleMarkerKind.entries.forEach { kind ->
+                    if (markers.none { it.kind == kind }) return@forEach
+                    if (length > 0) append("  ")
+                    withStyle(SpanStyle(color = kind.color(colors, semantic))) { append(kind.symbol) }
+                    append(" ${kind.label}")
+                }
+            },
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.onSurface,
+        )
+    } else {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_directions_bus),
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(UjsSpacing.xl),
+            )
+            Text(
+                text = if (content?.isCustomCatalog == true) "江大校园图 · 自定义标注线路" else "江大校园图 · 校内公交",
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -454,6 +524,21 @@ private fun BusLineCard(
     expanded: Boolean,
     onToggleExpand: () -> Unit,
 ) {
+    val liveCount = line.liveVehicleCount
+    val hasLiveData = liveCount > 0 || line.hasLiveSummary
+    val online = liveCount.takeIf { it > 0 }?.let { "$it 辆在线" }
+    val arrival = line.stopsAway?.takeIf { hasLiveData }?.let { "距本站 $it 站" } ?: line.arrivalNotice
+    val headline = arrival ?: online ?: when {
+        line.telemetryError != null -> "定位异常"
+        line.hasLiveSummary -> "实时更新"
+        line.vehicles.isNotEmpty() || line.nearestVehicleLocation != null -> "仅历史位置"
+        else -> "暂无定位"
+    }
+    val detail = listOfNotNull(
+        online?.takeIf { arrival != null },
+        line.etaText?.takeIf { hasLiveData }
+            ?: line.vehicles.firstOrNull { it.isLive && arrival == null }?.let { "${it.reportedTime} 上报" },
+    ).joinToString(" · ")
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = UjsRadius.cardShape,
@@ -469,7 +554,7 @@ private fun BusLineCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
@@ -486,45 +571,57 @@ private fun BusLineCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Column(horizontalAlignment = Alignment.End) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.End,
+                ) {
                     Text(
-                        text = line.stopsAway?.let { "距本站 $it 站" } ?: line.arrivalNotice ?: when {
-                            line.vehicles.isNotEmpty() -> "${line.vehicles.size} 辆在线"
-                            line.telemetryError != null -> "定位异常"
-                            line.isLiveTelemetry -> "实时更新"
-                            line.nearestVehicleLocation != null -> "历史位置"
-                            else -> "暂无定位"
-                        },
+                        text = headline,
                         style = MaterialTheme.typography.titleSmall.tabularNumbers(),
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (hasLiveData) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        text = line.etaText
-                            ?: line.vehicles.firstOrNull()?.let { "${it.reportedTime} 上报" } ?: "暂无预计",
-                        style = MaterialTheme.typography.bodySmall.tabularNumbers(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            if (expanded) {
-                HorizontalDivider()
-                line.vehicles.forEach { vehicle ->
-                    Text(
-                        text = "${vehicle.reportedTime} · " + (vehicle.nextStopName?.let { "下一站：$it" } ?: "已上报位置"),
-                        style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    vehicle.arrivalText?.let { arrival ->
+                    if (detail.isNotEmpty()) {
                         Text(
-                            text = arrival,
+                            text = detail,
                             style = MaterialTheme.typography.bodySmall.tabularNumbers(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                line.nearestVehicleLocation?.let { loc ->
-                    val prefix = if (line.isLiveTelemetry) "实时车辆" else "历史记录位置"
+            }
+
+            line.positionNotice?.let { notice ->
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (expanded) {
+                HorizontalDivider()
+                line.vehicles.forEach { vehicle ->
+                    val status = when (vehicle.markerKind) {
+                        VehicleMarkerKind.HISTORY -> "${vehicle.statusText}（历史）"
+                        else -> vehicle.statusText
+                    }
+                    val nextStop = if (vehicle.isLive) vehicle.nextStopName?.let { "下一站：$it" } else null
+                    Text(
+                        text = listOfNotNull(status, vehicle.reportedTime, nextStop).joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (vehicle.isLive) {
+                        vehicle.arrivalText?.let { arrivalText ->
+                            Text(
+                                text = arrivalText,
+                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                line.nearestVehicleLocation?.takeIf { line.vehicles.isEmpty() }?.let { loc ->
+                    val prefix = if (line.hasLiveSummary) "实时位置" else "历史位置"
                     Text(
                         text = "$prefix · ${formatWgs84Label(loc)}",
                         style = MaterialTheme.typography.bodySmall.tabularNumbers(),
@@ -564,7 +661,7 @@ private fun BusLineCard(
 private fun UjsCampusOsmMap(
     campusBounds: CampusMapBounds,
     geometry: BusMapGeometry?,
-    allLines: List<BusLineSummary>,
+    markers: List<VehicleMarker>,
     recenterTrigger: Int,
     modifier: Modifier = Modifier,
 ) {
@@ -573,10 +670,6 @@ private fun UjsCampusOsmMap(
     val semantic = LocalUjsSemanticColors.current
     val colors = MaterialTheme.colorScheme
     val campusStyle = remember(colors, semantic) { CampusMapStyle(colors, semantic) }
-    val routeColorInt = colors.primary.toArgb()
-    val stopFillColorInt = MaterialTheme.colorScheme.surface.toArgb()
-    val vehicleColorInt = MaterialTheme.colorScheme.tertiary.toArgb()
-    val vehicleStrokeInt = MaterialTheme.colorScheme.onTertiary.toArgb()
     val placeholderBackgroundInt = semantic.mapPlaceholderBackground.toArgb()
 
     val mapView = remember {
@@ -601,7 +694,7 @@ private fun UjsCampusOsmMap(
             stop.location?.let { Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)) }
         })
     }
-    val vehiclesCollection = remember(allLines) { buildVehiclesFeatureCollection(allLines) }
+    val vehiclesCollection = remember(markers) { buildVehiclesFeatureCollection(markers) }
 
     DisposableEffect(lifecycleOwner, mapView) {
         var started = false
@@ -658,7 +751,7 @@ private fun UjsCampusOsmMap(
         val map = mapController ?: return@LaunchedEffect
         loadedStyle = null
         map.setStyle(Style.Builder().fromJson(campusStyle.json())) { style ->
-            installCampusOverlayLayers(style, routeColorInt, stopFillColorInt, vehicleColorInt, vehicleStrokeInt)
+            installCampusOverlayLayers(style, colors, semantic)
             loadedStyle = style
             campusStyle.addSurroundings(style)
         }
@@ -714,11 +807,11 @@ private fun applyCampusBoundsCamera(
 
 private fun installCampusOverlayLayers(
     style: Style,
-    routeColorInt: Int,
-    stopFillColorInt: Int,
-    vehicleColorInt: Int,
-    vehicleStrokeInt: Int,
+    colors: ColorScheme,
+    semantic: UjsSemanticColors,
 ) {
+    val routeColorInt = colors.primary.toArgb()
+    val surface = colors.surface.toArgb()
     // Keep even short bends at campus zoom. The source is tiny and already road-matched.
     val routeOptions = GeoJsonOptions().withMaxZoom(19).withTolerance(0f)
     style.addSource(GeoJsonSource(ROUTE_SOURCE_ID, routeOptions))
@@ -739,8 +832,11 @@ private fun installCampusOverlayLayers(
     }
     // Symbols participate in MapLibre collision placement. Unlike CircleLayer, these
     // reserve their footprint so a station/vehicle cannot cover half of a street name.
-    fun markers(id: String, source: String, fill: Int, border: Int, radius: Float, stroke: Float) {
-        val size = 64
+    val size = 64
+    fun markerImage(
+        id: String, fill: Int, border: Int, radius: Float, stroke: Float,
+        kind: VehicleMarkerKind? = null,
+    ) {
         val icon = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(icon)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -748,26 +844,57 @@ private fun installCampusOverlayLayers(
         paint.color = border
         canvas.drawCircle(center, center, center, paint)
         paint.color = fill
-        canvas.drawCircle(center, center, center * radius / (radius + stroke), paint)
+        val unit = center / (radius + stroke)
+        canvas.drawCircle(center, center, unit * radius, paint)
+        // Match the legend even when the user cannot distinguish the status colors.
+        if (kind == VehicleMarkerKind.DELAYED || kind == VehicleMarkerKind.HISTORY) {
+            paint.color = border
+            canvas.drawCircle(center, center, unit * (radius - stroke), paint)
+            if (kind == VehicleMarkerKind.DELAYED) {
+                paint.color = fill
+                canvas.drawCircle(center, center, unit * (radius - 2 * stroke), paint)
+            }
+        }
         // MapLibre divides bitmap density by the baseline DPI; keep a 1:1 style pixel ratio.
         icon.density = android.util.DisplayMetrics.DENSITY_DEFAULT
         style.addImage(id, icon)
+    }
+    fun markerLayer(id: String, source: String, radius: Float, stroke: Float) {
+        val image = if (id == VEHICLES_LAYER_ID) {
+            PropertyFactory.iconImage(Expression.get(VEHICLE_ICON))
+        } else {
+            PropertyFactory.iconImage(id)
+        }
         style.addLayer(SymbolLayer(id, source).withProperties(
-            PropertyFactory.iconImage(id),
+            image,
             PropertyFactory.iconSize(2f * (radius + stroke) / size),
             PropertyFactory.iconAllowOverlap(true),
             PropertyFactory.iconIgnorePlacement(false),
         ))
     }
-    markers(STOPS_LAYER_ID, STOPS_SOURCE_ID, stopFillColorInt, routeColorInt, 5f, 2f)
-    markers(VEHICLES_LAYER_ID, VEHICLES_SOURCE_ID, vehicleColorInt, vehicleStrokeInt, 8f, 2f)
+    val stopRadius = 5f
+    val vehicleRadius = 8f
+    val stroke = 2f
+    markerImage(STOPS_LAYER_ID, surface, routeColorInt, stopRadius, stroke)
+    markerLayer(STOPS_LAYER_ID, STOPS_SOURCE_ID, stopRadius, stroke)
+    VehicleMarkerKind.entries.forEach { kind ->
+        val border = when (kind) {
+            VehicleMarkerKind.LIVE -> semantic.successContainer
+            VehicleMarkerKind.DELAYED -> semantic.warningContainer
+            VehicleMarkerKind.HISTORY -> colors.surface
+        }
+        markerImage(kind.imageId, kind.color(colors, semantic).toArgb(), border.toArgb(), vehicleRadius, stroke, kind)
+    }
+    markerLayer(VEHICLES_LAYER_ID, VEHICLES_SOURCE_ID, vehicleRadius, stroke)
 }
 
-private fun buildVehiclesFeatureCollection(lines: List<BusLineSummary>): FeatureCollection {
-    val features = lines
-        .flatMap { line -> line.vehicles.map { it.location }.ifEmpty { listOfNotNull(line.nearestVehicleLocation) } }
-        .mapNotNull(::toWgs84GeoPoint)
-        .map { point -> Feature.fromGeometry(Point.fromLngLat(point.longitude, point.latitude)) }
+private fun buildVehiclesFeatureCollection(markers: List<VehicleMarker>): FeatureCollection {
+    val features = markers.mapNotNull { marker ->
+        val point = toWgs84GeoPoint(marker.point) ?: return@mapNotNull null
+        Feature.fromGeometry(Point.fromLngLat(point.longitude, point.latitude)).apply {
+            addStringProperty(VEHICLE_ICON, marker.kind.imageId)
+        }
+    }
     return FeatureCollection.fromFeatures(features)
 }
 

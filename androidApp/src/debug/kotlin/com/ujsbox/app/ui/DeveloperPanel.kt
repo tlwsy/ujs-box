@@ -37,11 +37,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
+import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.core.common.MaintenanceNotice
 import com.ujsbox.core.common.ModuleAvailability
 import com.ujsbox.core.common.ModuleId
 import com.ujsbox.feature.academic.AcademicPreset
 import com.ujsbox.feature.academic.AcademicUiEvent
+import com.ujsbox.feature.bus.BusDiagnostics
 import com.ujsbox.feature.bus.BusPreset
 import com.ujsbox.feature.bus.BusUiEvent
 import com.ujsbox.feature.bus.BusUiState
@@ -56,7 +58,7 @@ import com.ujsbox.schoolauth.CampusAuthUiEvent
 
 private enum class DeveloperTab(val label: String) {
     LOGS("运行日志"),
-    BUS_CATALOG("公交标注"),
+    BUS_CATALOG("公交调试"),
     PRESETS("状态与熔断"),
 }
 
@@ -81,7 +83,7 @@ internal fun DeveloperPanel.Content() {
             color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
-            text = "查看会话和日志、导入公交线路，或模拟业务状态与维护模式。",
+            text = "查看会话、日志和公交定位快照，导入公交线路，或模拟业务状态与维护模式。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -141,6 +143,9 @@ internal fun DeveloperPanel.Content() {
         }
 
         DeveloperTab.BUS_CATALOG -> {
+            val diagnostics by busViewModel.diagnostics.collectAsStateWithLifecycle()
+            BusDiagnosticsCard(diagnostics)
+
             val isCustomActive = (busState as? BusUiState.Content)?.isCustomCatalog == true
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -335,6 +340,55 @@ internal fun DeveloperPanel.Content() {
                             },
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BusDiagnosticsCard(diagnostics: BusDiagnostics) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = UjsRadius.cardShape,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(UjsSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+        ) {
+            Text("公交页最近一次定位快照", style = MaterialTheme.typography.titleSmall)
+            val detailStyle = MaterialTheme.typography.bodySmall.tabularNumbers()
+            val detailColor = MaterialTheme.colorScheme.onSurfaceVariant
+            if (diagnostics.lines.isEmpty()) {
+                Text(
+                    text = "暂无快照。请先打开公交页，等待车辆定位请求完成后再返回。",
+                    style = detailStyle,
+                    color = detailColor,
+                )
+            }
+            diagnostics.lines.forEach { line ->
+                Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                    Text(
+                        text = "${line.lineNumber} · ${line.requestStatus}",
+                        style = MaterialTheme.typography.labelLarge.tabularNumbers(),
+                    )
+                    Text("请求时间：${line.requestTime}", style = detailStyle, color = detailColor)
+                    Text(
+                        text = "车辆 ${line.vehicleCount} · 有 GPS ${line.gpsCount} · 缺 GPS ${line.missingCount} · 无效 ${line.invalidCount}",
+                        style = detailStyle,
+                        color = detailColor,
+                    )
+                    Text(
+                        text = "实时 ${line.liveCount} · 延迟 ${line.delayedCount} · 陈旧 ${line.staleCount} · 已过期 ${line.expiredCount}",
+                        style = detailStyle,
+                        color = detailColor,
+                    )
+                    Text(
+                        text = "额外历史缓存：${line.cachedCount} 辆（不计入本次车辆数）",
+                        style = detailStyle,
+                        color = detailColor,
+                    )
                 }
             }
         }

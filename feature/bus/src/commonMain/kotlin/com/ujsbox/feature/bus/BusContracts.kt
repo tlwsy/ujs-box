@@ -17,14 +17,39 @@ object UjsCampusMap {
 }
 
 data class BusStopSummary(val stopId: String, val name: String, val location: GeoPoint?)
-/** A fresh WGS84 fix. reportedTime is the vehicle's campus-local clock (HH:mm:ss). */
+enum class BusFixStatus { LIVE, DELAYED, STALE, CACHED }
+
+/** Aggregate only: no coordinates, vehicle identifiers, or passenger location. */
+data class BusLineDiagnostics(
+    val lineId: String, val lineNumber: String, val requestTime: String, val requestStatus: String,
+    val vehicleCount: Int, val gpsCount: Int, val missingCount: Int, val invalidCount: Int,
+    val liveCount: Int, val delayedCount: Int, val staleCount: Int, val expiredCount: Int, val cachedCount: Int,
+)
+data class BusDiagnostics(val lines: List<BusLineDiagnostics> = emptyList())
+
+/** A WGS84 fix. reportedTime is the vehicle's campus-local clock (HH:mm:ss). */
 data class BusVehicleSummary(val markerId: String, val location: GeoPoint, val reportedTime: String, val nextStopName: String?,
-    val arrivalText: String? = null)
+    val arrivalText: String? = null, val status: BusFixStatus = BusFixStatus.LIVE) {
+    val isLive: Boolean get() = status == BusFixStatus.LIVE
+    val isDelayed: Boolean get() = status == BusFixStatus.DELAYED
+    val statusText: String get() = when (status) {
+        BusFixStatus.LIVE -> "实时位置"
+        BusFixStatus.DELAYED -> "定位延迟"
+        BusFixStatus.STALE -> "位置可能已过期"
+        BusFixStatus.CACHED -> "上次位置"
+    }
+}
 internal fun formatBusEta(minutes: Int) = if (minutes == 0) "1 分钟内" else "约 $minutes 分钟"
 data class BusLineSummary(val lineId: String, val lineNumber: String, val directionLabel: String, val stopsAway: Int?, val etaMinutes: Int?, val nearestVehicleLocation: GeoPoint?,
     val stops: List<BusStopSummary> = emptyList(), val serviceHours: String = "", val isLiveTelemetry: Boolean = false,
     val routePath: List<GeoPoint> = emptyList(), val vehicles: List<BusVehicleSummary> = emptyList(),
-    val telemetryError: DomainError? = null, val arrivalNotice: String? = null) {
+    val telemetryError: DomainError? = null, val arrivalNotice: String? = null,
+    val diagnostics: BusLineDiagnostics? = null) {
+    val liveVehicleCount: Int get() = vehicles.count { it.isLive }
+    val positionNotice: String? get() = listOfNotNull(
+        (vehicles.size - liveVehicleCount).takeIf { it > 0 }?.let { "显示 $it 辆车的历史位置" },
+        diagnostics?.missingCount?.takeIf { it > 0 }?.let { "$it 辆车暂无定位" },
+    ).takeIf { it.isNotEmpty() }?.joinToString(" · ")
     val etaText: String? get() = etaMinutes?.let(::formatBusEta)
 }
 class BusModuleEntry(config: RemoteConfigStore) : CampusModuleEntry {
@@ -64,6 +89,8 @@ sealed interface BusUiEvent {
 }
 class BusViewModel(private val entry: BusModuleEntry, private val repository: DefaultBusRepository?) : ViewModel() {
     constructor(entry: BusModuleEntry) : this(entry, null)
+    private val latestDiagnostics = MutableStateFlow(BusDiagnostics())
+    val diagnostics: StateFlow<BusDiagnostics> = latestDiagnostics.asStateFlow()
     private val query = MutableStateFlow("")
     private val selected = MutableStateFlow<String?>(null)
     private var refreshJob: Job? = null
@@ -82,7 +109,11 @@ class BusViewModel(private val entry: BusModuleEntry, private val repository: De
         if (active && sample == null && base is BusUiState.Content && repository != null) {
             repository.observeVehicles(base, stop)
         } else flowOf(base)
-    }.flatMapLatest { it }
+    }.flatMapLatest { it }.onEach { local ->
+        // Capture before search/selection. Retain counts only when the map leaves the foreground.
+        val rows = (local as? BusUiState.Content)?.lines?.mapNotNull { it.diagnostics }.orEmpty()
+        if (rows.isNotEmpty()) latestDiagnostics.value = BusDiagnostics(rows)
+    }
 
     val state: StateFlow<BusUiState> = combine(displayed, query, selected, locator.state) { local, q, id, nearby ->
         if (local is BusUiState.Content) {
@@ -145,6 +176,7 @@ class BusViewModel(private val entry: BusModuleEntry, private val repository: De
                         }
                         result.second?.let {
                             val replacingLiveCatalog = (state.value as? BusUiState.Content)?.boardingStops?.isNotEmpty() == true
+                            latestDiagnostics.value = BusDiagnostics()
                             screen.value = it
                             preview.value = null
                             if (replacingLiveCatalog && trackingVisible.value) locator.invalidateCatalog()
