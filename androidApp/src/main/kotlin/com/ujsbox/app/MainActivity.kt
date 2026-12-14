@@ -1,9 +1,14 @@
 package com.ujsbox.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModel
@@ -21,9 +26,13 @@ import com.ujsbox.shared.AppContainer
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private var deepLinkHost by mutableStateOf<String?>(null)
+    private var deepLinkNonce by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        consumeDeepLink(intent)
 
         val app = application as UjsBoxApplication
         val container = app.container
@@ -61,9 +70,25 @@ class MainActivity : ComponentActivity() {
                     pangguaiViewModel = pangguaiViewModel,
                     quzhiViewModel = quzhiViewModel,
                     busViewModel = busViewModel,
+                    initialRouteHost = deepLinkHost,
+                    routeNonce = deepLinkNonce,
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeDeepLink(intent)
+    }
+
+    private fun consumeDeepLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (!data.scheme.equals("ujsbox", ignoreCase = true)) return
+        val host = data.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return
+        deepLinkHost = host
+        deepLinkNonce += 1
     }
 }
 

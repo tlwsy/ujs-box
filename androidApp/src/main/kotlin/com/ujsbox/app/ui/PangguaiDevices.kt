@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -12,10 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -85,16 +84,21 @@ internal fun PangguaiDeviceList(
                     IconButton(
                         enabled = !content.isRefreshing,
                         onClick = { onEvent(PangguaiUiEvent.Refresh) },
+                        modifier = Modifier.defaultMinSize(minWidth = UjsTouchTarget.minimum, minHeight = UjsTouchTarget.minimum),
                     ) {
                         Icon(painterResource(R.drawable.ic_refresh), stringResource(R.string.cd_refresh))
                     }
-                    TextButton(onClick = { if (signedIn) onEvent(PangguaiUiEvent.SignOut) else onLogin() }) {
+                    TextButton(
+                        onClick = { if (signedIn) onEvent(PangguaiUiEvent.SignOut) else onLogin() },
+                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
                         Text(if (signedIn) "退出登录" else "登录")
                     }
                 }
                 if (content.isRefreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Button(
                     onClick = if (signedIn) onScan else onLogin,
+                    shape = UjsRadius.capsuleShape,
                     modifier = Modifier.fillMaxWidth().heightIn(min = UjsTouchTarget.minimum),
                 ) {
                     Icon(painterResource(R.drawable.ic_qr_code_scanner), null, Modifier.size(UjsSpacing.xl))
@@ -185,7 +189,10 @@ private fun DeviceCard(device: LaundryDeviceSummary, onCancel: () -> Unit, onAct
                     )
                 }
                 if (device.isSaved) {
-                    IconButton(onClick = { onAction(DeviceAction.Remove) }) {
+                    IconButton(
+                        onClick = { onAction(DeviceAction.Remove) },
+                        modifier = Modifier.defaultMinSize(minWidth = UjsTouchTarget.minimum, minHeight = UjsTouchTarget.minimum),
+                    ) {
                         Icon(painterResource(R.drawable.ic_delete), stringResource(R.string.cd_delete_device))
                     }
                 }
@@ -206,7 +213,10 @@ private fun DeviceCard(device: LaundryDeviceSummary, onCancel: () -> Unit, onAct
                             Text("$kind · $mode", style = type.labelMedium)
                             Text(timer.countdownText, style = type.titleLarge.tabularNumbers())
                         }
-                        TextButton(onClick = onCancel) { Text("取消提醒") }
+                        TextButton(
+                            onClick = onCancel,
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) { Text("取消提醒") }
                     }
                 }
             }
@@ -224,10 +234,20 @@ private fun DeviceCard(device: LaundryDeviceSummary, onCancel: () -> Unit, onAct
                     )
                 }
                 if (device.isLocalOnly) {
-                    TextButton(onClick = { onAction(DeviceAction.Rename) }) { Text("命名") }
-                    TextButton(onClick = { onAction(DeviceAction.Link) }) { Text("关联设备") }
+                    TextButton(
+                        onClick = { onAction(DeviceAction.Rename) },
+                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) { Text("命名") }
+                    TextButton(
+                        onClick = { onAction(DeviceAction.Link) },
+                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) { Text("关联设备") }
                 }
-                FilledTonalButton(onClick = { onAction(DeviceAction.Reminder) }) {
+                FilledTonalButton(
+                    onClick = { onAction(DeviceAction.Reminder) },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
                     Text(if (device.reminder == null) "设置提醒" else "更改提醒")
                 }
             }
@@ -275,16 +295,24 @@ private fun LinkDialog(
         shape = UjsRadius.cardShape,
         title = { Text("关联在线设备") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
+            Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
                 if (targets.isEmpty()) {
                     Text("列表中还没有在线设备。请刷新使用记录或扫描在线设备码，再回来关联。")
                 } else {
                     Text("请选择与「${device.name}」对应的同一台设备。确认后两条记录将合并，请先核对名称和位置。")
-                    Column(Modifier.selectableGroup()) {
-                        targets.forEach { candidate ->
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = UjsSpacing.xxxl * 10)
+                            .selectableGroup(),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                    ) {
+                        items(targets, key = { it.deviceId }) { candidate ->
                             val checked = selected == candidate.deviceId
                             Row(
-                                modifier = Modifier.fillMaxWidth().heightIn(min = UjsTouchTarget.minimum)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = UjsTouchTarget.minimum)
                                     .selectable(checked, role = Role.RadioButton) { selected = candidate.deviceId }
                                     .padding(vertical = UjsSpacing.sm),
                                 verticalAlignment = Alignment.CenterVertically,

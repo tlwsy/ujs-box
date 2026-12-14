@@ -20,6 +20,7 @@ final class UjsSession {
     let portalViewModel: PortalViewModel
     let pangguaiViewModel: PangguaiViewModel
     let pangguaiNotifications = PangguaiNotifications()
+    let liveActivities = LiveActivityCoordinator()
     let quzhiViewModel: QuzhiViewModel
     let busViewModel: BusViewModel
 

@@ -25,6 +25,9 @@ func domainErrorMessage(_ error: DomainError) -> String {
 }
 
 struct UjsLoadingSkeletonView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isPulsing = false
+
     var count: Int = 3
 
     var body: some View {
@@ -38,6 +41,7 @@ struct UjsLoadingSkeletonView: View {
                         .fill(UjsSemanticColors.surfaceTertiary)
                         .frame(maxWidth: .infinity, minHeight: UjsSpacing.md, maxHeight: UjsSpacing.md)
                 }
+                .opacity(reduceMotion ? 1.0 : (isPulsing ? 0.55 : 1.0))
                 .padding(UjsSpacing.lg)
                 .background(
                     UjsSemanticColors.surfaceSecondary,
@@ -47,6 +51,12 @@ struct UjsLoadingSkeletonView: View {
             Spacer()
         }
         .padding(UjsSpacing.lg)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                isPulsing = true
+            }
+        }
     }
 }
 
@@ -68,7 +78,8 @@ struct UjsEmptyStateView: View {
                     Text(actionTitle)
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
-                .ujsGlassButton(prominent: true)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
             }
         }
         .padding(UjsSpacing.lg)
@@ -90,7 +101,8 @@ struct UjsErrorStateView: View {
                 Text(retryLabel)
                     .frame(minHeight: UjsTouchTarget.minimum)
             }
-            .ujsGlassButton(prominent: true)
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
         }
         .padding(UjsSpacing.lg)
     }
@@ -120,14 +132,16 @@ struct UjsVpnConflictStateView: View {
                     Text("重试")
                         .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                 }
-                .ujsGlassButton(prominent: true)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
 
                 if error.canIgnore {
                     Button(action: onIgnoreAndContinue) {
                         Text("忽略并继续尝试")
                             .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                     }
-                    .ujsGlassButton(prominent: false)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
                 }
             }
         }
@@ -165,7 +179,8 @@ struct UjsMaintenanceStateView: View {
                     Text("前往原版服务")
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
-                .ujsGlassButton(prominent: true)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
             }
         }
         .padding(UjsSpacing.xxl)

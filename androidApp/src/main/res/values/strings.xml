@@ -19,4 +19,7 @@
     <string name="cd_recenter_campus">回到江苏大学校园区域</string>
     <string name="cd_scan_qr">扫描二维码</string>
     <string name="cd_pick_qr_image">从相册选择二维码图片</string>
+    <string name="cd_toggle_timetable_view">切换课表网格与列表视图</string>
+    <string name="cd_expand_drawer">展开公交抽屉</string>
+    <string name="cd_collapse_drawer">收起公交抽屉</string>
 </resources>

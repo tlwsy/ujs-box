@@ -77,13 +77,23 @@ struct RootTabView: View {
             .tag(UjsSession.AppTab.bus)
         }
         .task {
+            session.liveActivities.refreshTrackedIdsFromSystem()
+            for await waterState in session.quzhiViewModel.state {
+                guard !Task.isCancelled else { return }
+                session.liveActivities.syncWaterState(waterState)
+            }
+        }
+        .task {
             for await plan in session.pangguaiViewModel.reminderPlan {
                 guard !Task.isCancelled else { return }
                 session.pangguaiNotifications.receive(plan)
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { session.pangguaiNotifications.retry() }
+            if phase == .active {
+                session.pangguaiNotifications.retry()
+                session.liveActivities.refreshTrackedIdsFromSystem()
+            }
         }
         .task {
             session.campusAuthViewModel.onEvent(event: CampusAuthUiEventRefreshSession.shared)

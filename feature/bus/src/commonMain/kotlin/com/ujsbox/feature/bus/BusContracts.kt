@@ -17,6 +17,22 @@ object UjsCampusMap {
 }
 
 data class BusStopSummary(val stopId: String, val name: String, val location: GeoPoint?)
+
+/** Read-only Live Activity payload; no passenger/vehicle coordinates or vehicle identifiers. */
+data class BusLiveActivitySnapshot(
+    val lineId: String,
+    val lineNumber: String,
+    val directionLabel: String,
+    val boardingStop: String?,
+    val stopsAway: Int?,
+    val etaMinutes: Int?,
+    val etaText: String?,
+    val statusSummary: String,
+    val updatedAtText: String,
+    val isLive: Boolean,
+    val isError: Boolean,
+)
+
 enum class BusFixStatus { LIVE, DELAYED, STALE, CACHED }
 
 /** Aggregate only: no coordinates, vehicle identifiers, or passenger location. */

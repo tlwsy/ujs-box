@@ -139,6 +139,23 @@ private struct UjsBottomBarModifier<BarContent: View>: ViewModifier {
     }
 }
 
+private struct UjsGlassEffectIDModifier<ID: Hashable & Sendable>: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let id: ID
+    let namespace: Namespace.ID
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), !reduceTransparency, !reduceMotion {
+            content.glassEffectID(id, in: namespace)
+        } else {
+            content
+        }
+    }
+}
+
 extension View {
     /// Applies Liquid Glass on iOS 26+ and degrades to `.ultraThinMaterial` or opaque system surfaces.
     func ujsGlassSurface(
@@ -151,6 +168,14 @@ extension View {
             interactive: interactive,
             tint: tint
         ))
+    }
+
+    /// Applies `.glassEffectID` on iOS 26+ when transparency and motion are enabled.
+    func ujsGlassEffectID<ID: Hashable & Sendable>(
+        _ id: ID,
+        in namespace: Namespace.ID
+    ) -> some View {
+        modifier(UjsGlassEffectIDModifier(id: id, namespace: namespace))
     }
 
     /// Applies `.glass` / `.glassProminent` button styles on iOS 26+ with system fallbacks.

@@ -112,6 +112,8 @@ fun UjsBoxRootScreen(
     pangguaiViewModel: PangguaiViewModel,
     quzhiViewModel: QuzhiViewModel,
     busViewModel: BusViewModel,
+    initialRouteHost: String? = null,
+    routeNonce: Int = 0,
 ) {
     val context = LocalContext.current
     val devPrefs = remember(context) {
@@ -125,6 +127,15 @@ fun UjsBoxRootScreen(
     var showDevSheet by remember { mutableStateOf(false) }
     var showAuthSheet by remember { mutableStateOf(false) }
     val authState by campusAuthViewModel.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(initialRouteHost, routeNonce) {
+        when (initialRouteHost?.lowercase()) {
+            "academic", "schedule" -> selectedTab = RootDestination.ACADEMIC
+            "portal" -> selectedTab = RootDestination.PORTAL
+            "life", "water" -> selectedTab = RootDestination.LIFE
+            "bus" -> selectedTab = RootDestination.BUS
+        }
+    }
 
     fun setPanelVisible(enabled: Boolean) {
         developerModeEnabled = enabled

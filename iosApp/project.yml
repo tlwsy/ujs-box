@@ -20,6 +20,7 @@ targets:
       - path: UJSBox
         excludes:
           - Info.plist
+      - path: SharedLiveActivities
     dependencies:
       - target: UJSBoxWidgets
       - sdk: MapKit.framework
@@ -54,6 +55,7 @@ targets:
       - path: UJSBoxWidgets
         excludes:
           - Info.plist
+      - path: SharedLiveActivities
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ujsbox.app.widgets
@@ -61,6 +63,7 @@ targets:
         INFOPLIST_FILE: UJSBoxWidgets/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) UJSBOX_WIDGET_EXTENSION
 
 schemes:
   UJSBox:

@@ -75,7 +75,7 @@ private struct QuzhiWaterSection: View {
                     }
                 case .idle(let idle):
                     ScrollView {
-                        VStack(spacing: UjsSpacing.lg) {
+                        LazyVStack(spacing: UjsSpacing.lg) {
                             WaterChannelHeaderCard(
                                 channel: nil,
                                 statusText: "4G 云端主通道就绪（蓝牙关闭不阻断出水）",
@@ -106,7 +106,8 @@ private struct QuzhiWaterSection: View {
                                     Label("扫码绑定饮水机", systemImage: "qrcode.viewfinder")
                                         .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
                                 }
-                                .ujsGlassButton(prominent: true)
+                                .buttonStyle(.borderedProminent)
+                                .buttonBorderShape(.capsule)
 
                                 DisclosureGroup("手动输入 MAC 或蓝牙检索", isExpanded: $showManualTools) {
                                     VStack(alignment: .leading, spacing: UjsSpacing.md) {
@@ -229,7 +230,8 @@ private struct QuzhiWaterSection: View {
                                         Text("开启出水（4G 主通道）")
                                             .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
                                     }
-                                    .ujsGlassButton(prominent: true)
+                                    .buttonStyle(.borderedProminent)
+                                    .buttonBorderShape(.capsule)
                                 }
                                 .padding(UjsSpacing.lg)
                                 .background(
@@ -310,7 +312,19 @@ private struct QuzhiWaterSection: View {
                                 Text(reconciling.error.map(domainErrorMessage) ?? "请完成幂等订单核对；若已按机身停止键，联网或重连后将自动补结算。")
                                     .font(.body)
                                     .foregroundStyle(.secondary)
-
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(UjsSpacing.lg)
+                            .background(
+                                UjsSemanticColors.warningTint.opacity(0.14),
+                                in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                            )
+                        }
+                        .padding(UjsSpacing.lg)
+                    }
+                    .ujsBottomBar {
+                        UjsGlassContainer(spacing: UjsSpacing.sm) {
+                            VStack(spacing: UjsSpacing.sm) {
                                 Button {
                                     hapticCount += 1
                                     session.quzhiViewModel.onEvent(event: WaterSessionUiEventReconcile.shared)
@@ -328,13 +342,9 @@ private struct QuzhiWaterSection: View {
                                 }
                                 .ujsGlassButton(prominent: false)
                             }
-                            .padding(UjsSpacing.lg)
-                            .background(
-                                UjsSemanticColors.warningTint.opacity(0.14),
-                                in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                            )
+                            .padding(.horizontal, UjsSpacing.lg)
+                            .padding(.vertical, UjsSpacing.sm)
                         }
-                        .padding(UjsSpacing.lg)
                     }
 
                 case .blePermissionNeeded(let ble):
@@ -356,7 +366,19 @@ private struct QuzhiWaterSection: View {
                                 Text(domainErrorMessage(ble.reason))
                                     .font(.body)
                                     .foregroundStyle(.secondary)
-
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(UjsSpacing.lg)
+                            .background(
+                                UjsSemanticColors.warningTint.opacity(0.14),
+                                in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                            )
+                        }
+                        .padding(UjsSpacing.lg)
+                    }
+                    .ujsBottomBar {
+                        UjsGlassContainer(spacing: UjsSpacing.sm) {
+                            VStack(spacing: UjsSpacing.sm) {
                                 Button {
                                     hapticCount += 1
                                     session.quzhiViewModel.onEvent(event: WaterSessionUiEventSwitchToBleFallback.shared)
@@ -374,13 +396,9 @@ private struct QuzhiWaterSection: View {
                                 }
                                 .ujsGlassButton(prominent: false)
                             }
-                            .padding(UjsSpacing.lg)
-                            .background(
-                                UjsSemanticColors.warningTint.opacity(0.14),
-                                in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                            )
+                            .padding(.horizontal, UjsSpacing.lg)
+                            .padding(.vertical, UjsSpacing.sm)
                         }
-                        .padding(UjsSpacing.lg)
                     }
 
                 case .settled(let settled):
@@ -409,25 +427,32 @@ private struct QuzhiWaterSection: View {
                                 UjsSemanticColors.successTint.opacity(0.14),
                                 in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
                             )
-
-                            Button {
-                                hapticCount += 1
-                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventStart(deviceId: settled.session.deviceId))
-                            } label: {
-                                Text("再次使用当前设备")
-                                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
-                            }
-                            .ujsGlassButton(prominent: true)
-
-                            Button {
-                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventDismissSettled.shared)
-                            } label: {
-                                Text("返回设备列表")
-                                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                            }
-                            .ujsGlassButton(prominent: false)
                         }
                         .padding(UjsSpacing.lg)
+                    }
+                    .ujsBottomBar {
+                        UjsGlassContainer(spacing: UjsSpacing.sm) {
+                            VStack(spacing: UjsSpacing.sm) {
+                                Button {
+                                    hapticCount += 1
+                                    session.quzhiViewModel.onEvent(event: WaterSessionUiEventStart(deviceId: settled.session.deviceId))
+                                } label: {
+                                    Text("再次使用当前设备")
+                                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
+                                }
+                                .ujsGlassButton(prominent: true)
+
+                                Button {
+                                    session.quzhiViewModel.onEvent(event: WaterSessionUiEventDismissSettled.shared)
+                                } label: {
+                                    Text("返回设备列表")
+                                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                }
+                                .ujsGlassButton(prominent: false)
+                            }
+                            .padding(.horizontal, UjsSpacing.lg)
+                            .padding(.vertical, UjsSpacing.sm)
+                        }
                     }
                 }
             } else {
@@ -823,6 +848,27 @@ private struct ActiveWaterView: View {
                         .font(.body)
                         .foregroundStyle(.secondary)
 
+                    if let onSwitchBle, !isBle(session.channel) {
+                        Button(action: onSwitchBle) {
+                            Text("弱网时切至蓝牙兜底通道")
+                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(UjsSpacing.lg)
+                .background(
+                    UjsSemanticColors.surfaceSecondary,
+                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                )
+            }
+            .padding(UjsSpacing.lg)
+        }
+        .ujsBottomBar {
+            UjsGlassContainer(spacing: UjsSpacing.sm) {
+                VStack(spacing: UjsSpacing.sm) {
                     Button(action: onPrimary) {
                         Text(primaryTitle)
                             .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
@@ -835,21 +881,10 @@ private struct ActiveWaterView: View {
                             .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                     }
                     .ujsGlassButton(prominent: false)
-
-                    if let onSwitchBle, !isBle(session.channel) {
-                        Button(action: onSwitchBle) {
-                            Text("弱网时切至蓝牙兜底通道")
-                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                        }
-                    }
                 }
-                .padding(UjsSpacing.lg)
-                .background(
-                    UjsSemanticColors.surfaceSecondary,
-                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                )
+                .padding(.horizontal, UjsSpacing.lg)
+                .padding(.vertical, UjsSpacing.sm)
             }
-            .padding(UjsSpacing.lg)
         }
     }
 
@@ -893,6 +928,8 @@ private struct PangguaiSection: View {
                         Button { sheet = .login } label: {
                             Text("短信登录胖乖生活").frame(minHeight: UjsTouchTarget.minimum)
                         }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
                     }
                 case .maintenance(let state):
                     UjsMaintenanceStateView(notice: state.notice)

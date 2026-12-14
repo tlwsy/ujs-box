@@ -47,6 +47,15 @@ private val routes = mapOf(
         "五棵松", "流体中心", "三岔口", "C区8栋", "新1区", "D区9栋", "G区", "六食堂"))
 )
 
+internal fun validatedBusStop(lineId: String, stop: String?): String? =
+    stop?.takeIf { routes[lineId]?.stations?.contains(it) == true }
+
+// When no station is selected use the line endpoint, otherwise query every distinct visit.
+private fun <T> directionQueries(orders: List<Int>, query: (String, Int?) -> T): List<T> {
+    val targets: List<Int?> = orders.ifEmpty { listOf(null) }
+    return targets.flatMap { order -> listOf(query("0", order), query("1", order)) }
+}
+
 private data class Forecast(val stops: Int, val minutes: Double?) {
     val text: String get() = when {
         stops <= 0 -> "已过本站"
@@ -73,6 +82,19 @@ internal class LongYiXing(
     private val clock: Clock = Clock.System,
     private val interval: Duration = 10.seconds,
 ) {
+    /** One parallel round only. No subscription, retained fixes or retries. */
+    internal suspend fun fetchOnce(line: BusLineSummary, boardingStop: String?): BusLineSummary {
+        val route = routes[line.lineId] ?: return line
+        val stop = validatedBusStop(line.lineId, boardingStop)
+        val orders = route.arrivalsAt(stop)
+        return coroutineScope {
+            val readings = directionQueries(orders) { direction, order ->
+                async { Reading(request(route, direction, order), clock.now(), emptyList()) }
+            }.awaitAll()
+            summarize(line, readings.toTypedArray(), clock.now(), stop, orders.isNotEmpty())
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observe(catalog: BusUiState.Content, boardingStop: String? = null): Flow<BusUiState.Content> {
         val stops = catalog.lines.flatMap { routes[it.lineId]?.stations.orEmpty() }.distinct()
@@ -85,8 +107,7 @@ internal class LongYiXing(
             val route = routes[line.lineId] ?: return@map flowOf(line)
             val orders = route.arrivalsAt(stop)
             // The station endpoint includes GPS, so it replaces rather than supplements getLinePipe.
-            val targets: List<Int?> = orders.ifEmpty { listOf(null) }
-            val feeds = targets.flatMap { order -> listOf(direction(route, "0", order), direction(route, "1", order)) }
+            val feeds = directionQueries(orders) { dir, order -> direction(route, dir, order) }
             combine(feeds) { it }.transformLatest { readings ->
                 // Age markers even during a timeout/backoff, without polling the server more often.
                 val times = readings.flatMap { it.update.fixes + it.fallback }.map { it.time }.distinct()

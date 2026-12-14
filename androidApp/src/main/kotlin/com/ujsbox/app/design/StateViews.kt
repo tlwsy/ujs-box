@@ -2,7 +2,13 @@ package com.ujsbox.app.design
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,9 +27,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
@@ -51,6 +60,32 @@ fun UjsLoadingSkeleton(
     modifier: Modifier = Modifier,
     itemCount: Int = 3,
 ) {
+    val context = LocalContext.current
+    val animationsEnabled = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) != 0f
+        }.getOrDefault(true)
+    }
+    val pulseAlpha = if (animationsEnabled) {
+        val transition = rememberInfiniteTransition(label = "skeletonPulse")
+        val animated by transition.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "skeletonAlpha",
+        )
+        animated
+    } else {
+        1f
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -71,6 +106,7 @@ fun UjsLoadingSkeleton(
                         modifier = Modifier
                             .fillMaxWidth(0.55f)
                             .height(UjsSpacing.lg)
+                            .graphicsLayer { alpha = pulseAlpha }
                             .clip(UjsRadius.smallShape)
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                     )
@@ -78,6 +114,7 @@ fun UjsLoadingSkeleton(
                         modifier = Modifier
                             .fillMaxWidth(0.85f)
                             .height(UjsSpacing.md)
+                            .graphicsLayer { alpha = pulseAlpha }
                             .clip(UjsRadius.smallShape)
                             .background(MaterialTheme.colorScheme.surfaceContainer),
                     )

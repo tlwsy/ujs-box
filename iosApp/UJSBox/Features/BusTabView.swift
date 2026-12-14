@@ -9,7 +9,7 @@ private enum BusDrawerDetent: CaseIterable {
 
     func height(in totalHeight: CGFloat) -> CGFloat {
         switch self {
-        case .collapsed: return max(UjsSpacing.xxl * 6, totalHeight * 0.22)
+        case .collapsed: return max(UjsSpacing.xxxl * 6, totalHeight * 0.22)
         case .medium: return totalHeight * 0.46
         case .expanded: return totalHeight * 0.84
         }
@@ -32,18 +32,45 @@ private enum BusDrawerDetent: CaseIterable {
     }
 }
 
-private extension BusVehicleSummary {
-    var markerTint: Color {
+private struct VehicleAnnotationItem: Identifiable {
+    let id: String
+    let coordinate: CLLocationCoordinate2D
+    let shortLineName: String
+    let statusTitle: String
+    let isLive: Bool
+    let isDelayed: Bool
+
+    var priorityOrder: Int {
+        if isLive { return 3 }
+        if isDelayed { return 2 }
+        return 1
+    }
+
+    var accentColor: Color {
         if isLive { return UjsSemanticColors.successTint }
         if isDelayed { return UjsSemanticColors.warningTint }
         return .secondary
     }
 }
 
+private struct StopAnnotationItem: Identifiable {
+    let id: String
+    let name: String
+    let coordinate: CLLocationCoordinate2D
+    let isSelected: Bool
+}
+
 private extension BusLineSummary {
     // 自定义源可能只提供线路级的定位或到站预报。
     var hasLiveData: Bool {
         vehicles.isEmpty ? isLiveTelemetry : liveVehicleCount > 0
+    }
+
+    var shortBadgeLabel: String {
+        if lineId == "campus-boxue" || lineNumber.contains("博学") { return "博学" }
+        if lineId == "campus-qiushi" || lineNumber.contains("求是") { return "求是" }
+        if lineId == "campus-mingde" || lineNumber.contains("明德") { return "明德" }
+        return String(lineNumber.prefix(2))
     }
 }
 
@@ -61,16 +88,20 @@ struct BusTabView: View {
     @State private var cameraPosition: MapCameraPosition = .region(
         Self.campusRegion(for: UjsCampusMap.shared.bounds)
     )
+    @Namespace private var busGlassNamespace
 
     var body: some View {
         let bounds = activeBounds
         let geometry = mapGeometry
+        let selectedBoardingStop = activeBoardingStop
         let region = Self.campusRegion(for: bounds)
         let cameraBounds = MapCameraBounds(
             centerCoordinateBounds: region,
             minimumDistance: 350,
             maximumDistance: 3200
         )
+        let stopItems = buildStopAnnotations(geometry: geometry, selectedBoardingStop: selectedBoardingStop)
+        let vehicleItems = buildVehicleAnnotations(lines: vehicleMarkers)
 
         GeometryReader { proxy in
             ZStack(alignment: .bottom) {
@@ -79,23 +110,59 @@ struct BusTabView: View {
                         MapPolyline(coordinates: path.points.compactMap { mapKitCoordinate(from: $0) })
                             .stroke(.tint, lineWidth: 5)
                     }
-                    ForEach(geometry?.stops ?? [], id: \.stopId) { stop in
-                        if let coord = mapKitCoordinate(from: stop.location) {
-                            Marker(stop.name, systemImage: "mappin.circle.fill", coordinate: coord)
-                        }
-                    }
-                    ForEach(vehicleMarkers, id: \.lineId) { line in
-                        ForEach(line.vehicles, id: \.markerId) { vehicle in
-                            if let coord = mapKitCoordinate(from: vehicle.location) {
-                                Marker("\(line.lineNumber) · \(vehicle.statusText)", systemImage: "bus.fill", coordinate: coord)
-                                    .tint(vehicle.markerTint)
+
+                    ForEach(stopItems) { stop in
+                        Annotation(stop.name, coordinate: stop.coordinate, anchor: .center) {
+                            if stop.isSelected {
+                                HStack(spacing: UjsSpacing.xs) {
+                                    Image(systemName: "mappin.and.ellipse")
+                                        .font(.caption2.weight(.bold))
+                                    Text(stop.name)
+                                        .font(.caption2.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, UjsSpacing.sm)
+                                .padding(.vertical, UjsSpacing.xs)
+                                .background(UjsSemanticColors.surfaceSecondary, in: Capsule())
+                                .overlay(Capsule().stroke(Color.accentColor, lineWidth: 2))
+                                .accessibilityLabel("当前候车站 \(stop.name)")
+                            } else {
+                                Circle()
+                                    .fill(UjsSemanticColors.surfaceSecondary)
+                                    .frame(width: 10, height: 10)
+                                    .overlay(Circle().stroke(Color.accentColor, lineWidth: 2))
+                                    .accessibilityLabel("站点 \(stop.name)")
                             }
                         }
-                        if line.vehicles.isEmpty, let coord = mapKitCoordinate(from: line.nearestVehicleLocation) {
-                            let status = line.isLiveTelemetry ? "实时位置" : "历史位置"
-                            Marker("\(line.lineNumber) · \(status)", systemImage: "bus.fill", coordinate: coord)
-                                .tint(line.isLiveTelemetry ? UjsSemanticColors.successTint : Color.secondary)
+                        .annotationTitles(.hidden)
+                    }
+
+                    ForEach(vehicleItems) { vehicle in
+                        Annotation("\(vehicle.shortLineName) · \(vehicle.statusTitle)", coordinate: vehicle.coordinate, anchor: .center) {
+                            HStack(spacing: UjsSpacing.xs) {
+                                Image(systemName: "bus.fill")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(vehicle.accentColor)
+                                Text(vehicle.shortLineName)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(vehicle.isLive || vehicle.isDelayed ? .primary : .secondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, UjsSpacing.sm)
+                            .padding(.vertical, UjsSpacing.xs)
+                            .background(UjsSemanticColors.surfaceSecondary, in: Capsule())
+                            .overlay(
+                                Capsule().stroke(
+                                    vehicle.accentColor,
+                                    style: StrokeStyle(
+                                        lineWidth: vehicle.isLive ? 2 : 1.5,
+                                        dash: vehicle.isDelayed ? [3, 2] : []
+                                    )
+                                )
+                            )
                         }
+                        .annotationTitles(.hidden)
                     }
                 }
                 .ignoresSafeArea(edges: .top)
@@ -110,6 +177,7 @@ struct BusTabView: View {
                                 .padding(.horizontal, UjsSpacing.lg)
                                 .padding(.vertical, UjsSpacing.sm)
                                 .ujsGlassSurface()
+                                .ujsGlassEffectID("busStatus", in: busGlassNamespace)
 
                             Spacer(minLength: UjsSpacing.xs)
 
@@ -122,6 +190,7 @@ struct BusTabView: View {
                             }
                             .accessibilityLabel("回到江苏大学校园区域")
                             .ujsGlassButton(prominent: false)
+                            .ujsGlassEffectID("busRecenter", in: busGlassNamespace)
 
                             Button {
                                 refreshTrigger += 1
@@ -132,6 +201,7 @@ struct BusTabView: View {
                             }
                             .accessibilityLabel("刷新校内公交")
                             .ujsGlassButton(prominent: false)
+                            .ujsGlassEffectID("busRefresh", in: busGlassNamespace)
                         }
                     }
                     .padding(.horizontal, UjsSpacing.lg)
@@ -145,6 +215,8 @@ struct BusTabView: View {
                     searchText: $searchText,
                     drawerHeight: detent.height(in: proxy.size.height),
                     reduceMotion: reduceMotion,
+                    trackedBusLineId: session.liveActivities.trackedBusLineId,
+                    liveActivityNotice: session.liveActivities.busActivityNotice,
                     onRefresh: {
                         session.busViewModel.onEvent(event: BusUiEventRefresh.shared)
                     },
@@ -160,6 +232,9 @@ struct BusTabView: View {
                     },
                     onLocate: {
                         session.busViewModel.onEvent(event: BusUiEventLocateNearestStop.shared)
+                    },
+                    onToggleLiveActivity: { line, boardingStop in
+                        session.liveActivities.toggleBusActivity(line: line, boardingStop: boardingStop)
                     },
                     onLoadSample: {
                         #if DEBUG
@@ -177,6 +252,7 @@ struct BusTabView: View {
                         searchText = ""
                     }
                     previousContentQuery = content.query
+                    session.liveActivities.syncBusContent(content)
                 }
             }
         }
@@ -189,7 +265,6 @@ struct BusTabView: View {
         .onDisappear {
             locationBridge.cancel()
             session.busViewModel.onEvent(event: BusUiEventSetTrackingVisible(visible: false))
-            uiState = nil
         }
         .onChange(of: searchText) { _, nextQuery in
             session.busViewModel.onEvent(event: BusUiEventUpdateQuery(query: nextQuery))
@@ -210,8 +285,14 @@ struct BusTabView: View {
         return UjsCampusMap.shared.bounds
     }
 
+    private var activeBoardingStop: String? {
+        guard let current = uiState,
+              case .content(let content) = onEnum(of: current) else { return nil }
+        return content.boardingStop
+    }
+
     private var topStatusText: String {
-        guard let current = uiState else { return "Apple MapKit · 江苏大学校内公交" }
+        guard let current = uiState else { return "江大校园图 · 校内公交" }
         if case .content(let content) = onEnum(of: current) {
             let lines = content.mapLines
             let hasHistory = lines.contains { line in
@@ -225,14 +306,14 @@ struct BusTabView: View {
                 return "校车历史位置"
             }
             if content.isOfflineCached {
-                return "Apple MapKit · 上次缓存位置"
+                return "江大校园图 · 上次缓存位置"
             }
             if content.isCustomCatalog {
-                return "Apple MapKit · 自定义标注线路"
+                return "江大校园图 · 自定义标注线路"
             }
-            return "Apple MapKit · 博学线 / 求是线 / 明德线"
+            return "江大校园图 · 博学线 / 求是线 / 明德线"
         }
-        return "Apple MapKit · 江苏大学校内公交"
+        return "江大校园图 · 校内公交"
     }
 
     private var mapGeometry: BusMapGeometry? {
@@ -247,6 +328,59 @@ struct BusTabView: View {
             return []
         }
         return content.mapLines
+    }
+
+    private func buildStopAnnotations(
+        geometry: BusMapGeometry?,
+        selectedBoardingStop: String?
+    ) -> [StopAnnotationItem] {
+        let items: [StopAnnotationItem] = (geometry?.stops ?? []).compactMap { stop in
+            guard let coord = mapKitCoordinate(from: stop.location) else { return nil }
+            let selected = isSelectedBoardingStop(stop.name, selected: selectedBoardingStop)
+            return StopAnnotationItem(id: stop.stopId, name: stop.name, coordinate: coord, isSelected: selected)
+        }
+        // Source order governs z-order in iOS 17 MapKit: place selected stop last.
+        return items.sorted { lhs, rhs in
+            !lhs.isSelected && rhs.isSelected
+        }
+    }
+
+    private func buildVehicleAnnotations(lines: [BusLineSummary]) -> [VehicleAnnotationItem] {
+        var items: [VehicleAnnotationItem] = []
+        for line in lines {
+            let shortName = line.shortBadgeLabel
+            if line.vehicles.isEmpty {
+                if let coord = mapKitCoordinate(from: line.nearestVehicleLocation) {
+                    items.append(
+                        VehicleAnnotationItem(
+                            id: "summary-\(line.lineId)",
+                            coordinate: coord,
+                            shortLineName: shortName,
+                            statusTitle: line.isLiveTelemetry ? "实时位置" : "历史位置",
+                            isLive: line.isLiveTelemetry,
+                            isDelayed: false
+                        )
+                    )
+                }
+            } else {
+                for vehicle in line.vehicles {
+                    if let coord = mapKitCoordinate(from: vehicle.location) {
+                        items.append(
+                            VehicleAnnotationItem(
+                                id: vehicle.markerId,
+                                coordinate: coord,
+                                shortLineName: shortName,
+                                statusTitle: vehicle.statusText,
+                                isLive: vehicle.isLive,
+                                isDelayed: vehicle.isDelayed
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        // Render history first and live fixes last so live buses stay on top.
+        return items.sorted { $0.priorityOrder < $1.priorityOrder }
     }
 
     private func recenterCamera(to region: MKCoordinateRegion) {
@@ -291,60 +425,81 @@ private struct BusDrawerSheet: View {
     @Binding var searchText: String
     let drawerHeight: CGFloat
     let reduceMotion: Bool
+    let trackedBusLineId: String?
+    let liveActivityNotice: String?
     let onRefresh: () -> Void
     let onClearSearch: () -> Void
     let onToggleSelectLine: (String?) -> Void
     let onSelectBoardingStop: (String?) -> Void
     let onLocate: () -> Void
+    let onToggleLiveActivity: (BusLineSummary, String?) -> Void
     let onLoadSample: () -> Void
 
     var body: some View {
         VStack(spacing: UjsSpacing.sm) {
-            Capsule()
-                .fill(Color.secondary.opacity(0.4))
-                .frame(width: UjsSpacing.xxxl, height: UjsSpacing.xs)
-                .padding(.top, UjsSpacing.sm)
+            VStack(spacing: UjsSpacing.xs) {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.4))
+                    .frame(width: UjsSpacing.xxxl, height: UjsSpacing.xs)
+                    .padding(.top, UjsSpacing.sm)
 
-            HStack {
-                if let uiState, case .content(let content) = onEnum(of: uiState), !content.boardingStops.isEmpty {
-                    Button(action: onLocate) {
-                        Label(content.nearby.automatic ? "重新定位" : "自动选站", systemImage: "location.fill")
-                            .font(.subheadline)
-                            .frame(minHeight: UjsTouchTarget.minimum)
-                    }
-                    .disabled(content.nearby.request != nil)
-                    Spacer()
-                    Menu {
-                        Button(content.nearby.automatic ? "关闭自动选站，仅看车辆位置" : "仅看车辆位置") {
-                            onSelectBoardingStop(nil)
+                HStack {
+                    if let uiState, case .content(let content) = onEnum(of: uiState), !content.boardingStops.isEmpty {
+                        Button(action: onLocate) {
+                            Label(content.nearby.automatic ? "重新定位" : "自动选站", systemImage: "location.fill")
+                                .font(.subheadline)
+                                .frame(minHeight: UjsTouchTarget.minimum)
                         }
-                        ForEach(content.boardingStops, id: \.self) { name in
-                            Button(name) { onSelectBoardingStop(name) }
+                        .disabled(content.nearby.request != nil)
+                        Spacer()
+                        Menu {
+                            Button(content.nearby.automatic ? "关闭自动选站，仅看车辆位置" : "仅看车辆位置") {
+                                onSelectBoardingStop(nil)
+                            }
+                            ForEach(content.boardingStops, id: \.self) { name in
+                                Button(name) { onSelectBoardingStop(name) }
+                            }
+                        } label: {
+                            Label(content.boardingStop.map { "本站：\($0)" } ?? "选择候车站", systemImage: "chevron.down")
+                                .font(.subheadline)
+                                .frame(minHeight: UjsTouchTarget.minimum)
+                        }
+                    } else {
+                        Text("校内公交")
+                            .font(.headline)
+                        Spacer()
+                    }
+                    Button {
+                        let target: BusDrawerDetent = switch detent {
+                        case .collapsed: .medium
+                        case .medium: .expanded
+                        case .expanded: .collapsed
+                        }
+                        if reduceMotion {
+                            detent = target
+                        } else {
+                            withAnimation(.snappy) { detent = target }
                         }
                     } label: {
-                        Label(content.boardingStop.map { "本站：\($0)" } ?? "选择候车站", systemImage: "chevron.down")
-                            .font(.subheadline)
-                            .frame(minHeight: UjsTouchTarget.minimum)
+                        Text(detent == .expanded ? "收起" : "展开")
+                            .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
                     }
-                } else {
-                    Text("校内公交")
-                        .font(.headline)
-                    Spacer()
+                    .font(.subheadline)
                 }
-                Button {
-                    let target: BusDrawerDetent = detent == .expanded ? .collapsed : .expanded
-                    if reduceMotion {
-                        detent = target
-                    } else {
-                        withAnimation(.snappy) { detent = target }
-                    }
-                } label: {
-                    Text(detent == .expanded ? "收起" : "展开")
-                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
-                }
-                .font(.subheadline)
+                .padding(.horizontal, UjsSpacing.lg)
             }
-            .padding(.horizontal, UjsSpacing.lg)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 20)
+                    .onEnded { value in
+                        let next = value.translation.height < -30 ? detent.nextHigher() : (value.translation.height > 30 ? detent.nextLower() : detent)
+                        if reduceMotion {
+                            detent = next
+                        } else {
+                            withAnimation(.snappy) { detent = next }
+                        }
+                    }
+            )
 
             Group {
                 if let current = uiState {
@@ -380,6 +535,13 @@ private struct BusDrawerSheet: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                            if let liveActivityNotice {
+                                Text(liveActivityNotice)
+                                    .font(.footnote)
+                                    .foregroundStyle(UjsSemanticColors.warningTint)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, UjsSpacing.lg)
+                            }
                             if detent != .collapsed { drawerControls(content) }
                             ScrollView {
                                 VStack(spacing: UjsSpacing.sm) {
@@ -403,17 +565,6 @@ private struct BusDrawerSheet: View {
         .background(
             UjsSemanticColors.surfaceSecondary,
             in: RoundedRectangle(cornerRadius: UjsRadius.sheet, style: .continuous)
-        )
-        .gesture(
-            DragGesture(minimumDistance: 20)
-                .onEnded { value in
-                    let next = value.translation.height < -30 ? detent.nextHigher() : (value.translation.height > 30 ? detent.nextLower() : detent)
-                    if reduceMotion {
-                        detent = next
-                    } else {
-                        withAnimation(.snappy) { detent = next }
-                    }
-                }
         )
         .padding(.horizontal, UjsSpacing.sm)
         .padding(.bottom, UjsSpacing.sm)
@@ -501,8 +652,13 @@ private struct BusDrawerSheet: View {
                     BusLineRowCard(
                         line: line,
                         isExpanded: isExpanded,
+                        boardingStop: content.boardingStop,
+                        isTrackedOnLiveActivity: trackedBusLineId == line.lineId,
                         onTap: {
                             onToggleSelectLine(isExpanded ? nil : line.lineId)
+                        },
+                        onToggleLiveActivity: {
+                            onToggleLiveActivity(line, content.boardingStop)
                         }
                     )
                 }
@@ -516,99 +672,141 @@ private struct BusDrawerSheet: View {
 private struct BusLineRowCard: View {
     let line: BusLineSummary
     let isExpanded: Bool
+    let boardingStop: String?
+    let isTrackedOnLiveActivity: Bool
     let onTap: () -> Void
+    let onToggleLiveActivity: () -> Void
 
     var body: some View {
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: UjsSpacing.sm) {
-                HStack {
-                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                        Text(line.lineNumber)
-                            .font(.headline)
-                            .monospacedDigit()
-                            .foregroundStyle(.primary)
-                        Text(line.directionLabel)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: UjsSpacing.xs) {
-                        Text(vehicleStatus)
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(.tint)
-                        Text(vehicleDetail)
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if let notice = line.positionNotice {
-                    Label(notice, systemImage: "info.circle")
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if isExpanded {
-                    ForEach(line.vehicles, id: \.markerId) { vehicle in
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            Button(action: onTap) {
+                VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                    HStack {
                         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                            Text("\(vehicle.statusText) · \(vehicle.reportedTime)")
-                                .font(.subheadline.weight(.medium))
-                            if vehicle.isLive {
-                                if let stop = vehicle.nextStopName {
-                                    Text("下一站：\(stop)")
-                                        .font(.subheadline)
-                                }
-                                if let arrival = vehicle.arrivalText {
-                                    Text(arrival)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
+                            Text(line.lineNumber)
+                                .font(.headline)
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
+                            Text(line.directionLabel)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: UjsSpacing.xs) {
+                            Text(vehicleStatus)
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.tint)
+                            Text(vehicleDetail)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if let notice = line.positionNotice {
+                        Label(notice, systemImage: "info.circle")
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                Divider()
+
+                ForEach(line.vehicles, id: \.markerId) { vehicle in
+                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                        Text("\(vehicle.statusText) · \(vehicle.reportedTime)")
+                            .font(.subheadline.weight(.medium))
+                        if vehicle.isLive {
+                            if let stop = vehicle.nextStopName {
+                                Text("下一站：\(stop)")
+                                    .font(.subheadline)
+                            }
+                            if let arrival = vehicle.arrivalText {
+                                Text(arrival)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
                         }
+                    }
+                    .monospacedDigit()
+                }
+
+                if !line.serviceHours.isEmpty {
+                    Text("运营时间：\(line.serviceHours)")
+                        .font(.caption)
                         .monospacedDigit()
-                    }
-                    if !line.serviceHours.isEmpty {
-                        Text("运营时间：\(line.serviceHours)")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                    if !line.stops.isEmpty {
-                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                            ForEach(line.stops, id: \.stopId) { stop in
+                        .foregroundStyle(.secondary)
+                }
+
+                if !line.stops.isEmpty {
+                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                        ForEach(line.stops, id: \.stopId) { stop in
+                            let selected = isSelectedBoardingStop(stop.name, selected: boardingStop)
+                            HStack(spacing: UjsSpacing.sm) {
+                                #if DEBUG
                                 if let loc = stop.location {
                                     Text(String(format: "• %@ (%@ %.5f, %.5f)", stop.name, loc.coordinateSystem.name, loc.latitude, loc.longitude))
                                         .font(.caption)
                                         .monospacedDigit()
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(selected ? Color.accentColor : .secondary)
                                 } else {
                                     Text("• \(stop.name)")
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                }
+                                #else
+                                Text("• \(stop.name)")
+                                    .font(.caption)
+                                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                #endif
+
+                                if selected {
+                                    Text("当前候车站")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.tint)
+                                        .padding(.horizontal, UjsSpacing.xs)
+                                        .background(
+                                            Color.accentColor.opacity(0.14),
+                                            in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                                        )
                                 }
                             }
                         }
                     }
-                    if line.vehicles.isEmpty, let loc = line.nearestVehicleLocation {
-                        Text("\(line.isLiveTelemetry ? "实时车辆" : "历史位置") · \(loc.coordinateSystem.name): \(loc.latitude), \(loc.longitude)")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
                 }
+
+                #if DEBUG
+                if line.vehicles.isEmpty, let loc = line.nearestVehicleLocation {
+                    Text("\(line.isLiveTelemetry ? "实时车辆" : "历史位置") · \(loc.coordinateSystem.name): \(loc.latitude), \(loc.longitude)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                #endif
+
+                Button(action: onToggleLiveActivity) {
+                    Label(
+                        isTrackedOnLiveActivity ? "停止灵动岛追踪" : "在灵动岛追踪此线路",
+                        systemImage: isTrackedOnLiveActivity ? "pin.slash" : "pin"
+                    )
+                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
             }
-            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
-            .padding(UjsSpacing.lg)
-            .background(
-                UjsSemanticColors.surfaceTertiary,
-                in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-            )
         }
-        .buttonStyle(.plain)
+        .padding(UjsSpacing.lg)
+        .background(
+            UjsSemanticColors.surfaceTertiary,
+            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+        )
     }
 
     private var vehicleStatus: String {
@@ -628,4 +826,9 @@ private struct BusLineRowCard: View {
         }
         return "暂无预计"
     }
+}
+
+private func isSelectedBoardingStop(_ stopName: String, selected: String?) -> Bool {
+    guard let selected, !selected.isEmpty else { return false }
+    return stopName == selected || stopName.replacingOccurrences(of: "（终点）", with: "") == selected
 }

@@ -1,0 +1,47 @@
+import ActivityKit
+import Foundation
+
+struct CourseLiveActivityAttributes: ActivityAttributes {
+    struct ContentState: Codable, Hashable, Sendable {
+        var courseTitle: String
+        var room: String
+        var periodLabel: String
+        var startTime: Date
+        var endTime: Date
+        var isOngoing: Bool
+    }
+
+    var courseId: String
+    var semesterLabel: String
+}
+
+struct WaterLiveActivityAttributes: ActivityAttributes {
+    struct ContentState: Codable, Hashable, Sendable {
+        var deviceId: String
+        var channelLabel: String
+        var phaseLabel: String
+        var startedAt: Date
+        var chargeText: String
+        var isUnsettledWarning: Bool
+        var isSettled: Bool
+        var stopTriggerLabel: String?
+    }
+
+    var orderId: String
+}
+
+struct BusLiveActivityAttributes: ActivityAttributes {
+    struct ContentState: Codable, Hashable, Sendable {
+        var boardingStop: String?
+        var stopsAway: Int?
+        var etaText: String?
+        var statusSummary: String
+        var updatedAtText: String
+        var isLive: Bool
+        var isError: Bool
+    }
+
+    var lineId: String
+    var lineNumber: String
+    var directionLabel: String
+}

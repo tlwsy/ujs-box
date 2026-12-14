@@ -3,14 +3,23 @@ package com.ujsbox.feature.bus
 import com.ujsbox.core.common.*
 import com.ujsbox.core.network.*
 import com.ujsbox.core.storage.*
+import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.network.sockets.SocketTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
 
 class BusRealtimeEndpointConfig(val url: String) {
     init { val parsed = Url(url); require(parsed.protocol == URLProtocol.HTTPS && parsed.host.isNotBlank() && parsed.user == null && parsed.password == null && parsed.parameters.isEmpty() && parsed.fragment.isEmpty()) }
@@ -62,6 +71,14 @@ class BusRealtimeEndpointConfig(val url: String) {
 }
 @Serializable private data class Feed(val lines: List<VehicleLine>) {
     fun campusLines(live: Boolean, catalog: List<BusLineSummary>) = lines.mapNotNull { it.summary(live, catalog) }.distinctBy { it.lineId }
+}
+
+private val feedJson = Json { ignoreUnknownKeys = true }
+private class FeedHttpFailure(val status: Int) : Exception()
+private suspend fun IsolatedHttpClient.fetchFeed(source: BusRealtimeEndpointConfig, catalog: List<BusLineSummary>): List<BusLineSummary> {
+    val response = client.get(source.url)
+    if (!response.status.isSuccess()) throw FeedHttpFailure(response.status.value)
+    return feedJson.decodeFromString<Feed>(response.bodyAsText()).campusLines(true, catalog)
 }
 
 private fun wgs(lat: Double, lon: Double) = GeoPoint(lat, lon, CoordinateSystem.WGS84)
@@ -151,7 +168,6 @@ class DefaultBusRepository(private val transport: IsolatedHttpClient, private va
     init { require(transport.namespace == NetworkNamespace.BUS) }
     internal fun autoStopEnabled() = cache.read(StorageNamespace.BUS, autoStopKey) == "true"
     internal fun setAutoStopEnabled(enabled: Boolean) = cache.write(StorageNamespace.BUS, autoStopKey, enabled.toString())
-    private val json = Json { ignoreUnknownKeys = true }
     fun activeCatalog(): Pair<List<BusLineSummary>, Boolean> {
         val raw = cache.read(StorageNamespace.BUS, customKey)
         if (!raw.isNullOrEmpty()) try { return decodeCatalog(raw) to true } catch (_: CatalogError) {
@@ -179,6 +195,26 @@ class DefaultBusRepository(private val transport: IsolatedHttpClient, private va
     internal fun observeVehicles(catalog: BusUiState.Content, boardingStop: String?): Flow<BusUiState.Content> =
         if (endpoint == null) LongYiXing(transport).observe(catalog, boardingStop) else flowOf(catalog)
 
+    suspend fun fetchLiveActivitySnapshot(lineId: String, boardingStop: String? = null): BusLiveActivitySnapshot =
+        withContext(Dispatchers.Default) {
+            val catalog = try { activeCatalog().first }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { return@withContext snapshotError(lineId, "无法读取公交线路目录") }
+            fetchSnapshot(transport, catalog, endpoint, lineId, boardingStop)
+        }
+
+    companion object {
+        /** Background entry point: no repository instance, cache, platform dependencies or custom feed. */
+        @OptIn(kotlin.experimental.ExperimentalObjCRefinement::class)
+        @kotlin.native.HiddenFromObjC
+        suspend fun fetchCampusLiveActivitySnapshot(
+            transport: IsolatedHttpClient, lineId: String, boardingStop: String?,
+        ): BusLiveActivitySnapshot {
+            require(transport.namespace == NetworkNamespace.BUS)
+            return fetchSnapshot(transport, campusCatalog, null, lineId, boardingStop)
+        }
+    }
+
     suspend fun refresh(): BusUiState.Content {
         val (catalog, custom) = activeCatalog()
         fun merge(lines: List<BusLineSummary>) = if (!custom) lines else {
@@ -188,23 +224,75 @@ class DefaultBusRepository(private val transport: IsolatedHttpClient, private va
         val source = endpoint ?: return BusUiState.Content(catalog, isCustomCatalog = custom, inlineNotice = "显示江苏大学校内公交线路目录。")
         val key = "feed:${source.url}"
         return try {
-            val response = transport.client.get(source.url)
-            check(response.status.isSuccess())
-            val feed = json.decodeFromString<Feed>(response.bodyAsText())
-            val lines = feed.campusLines(true, catalog)
+            val lines = transport.fetchFeed(source, catalog)
             val snapshot = Feed(lines.map { line ->
                 VehicleLine(line.lineId, line.lineNumber, line.directionLabel, nearestVehicleLocation =
                     line.nearestVehicleLocation?.let { Location(it.latitude, it.longitude, it.coordinateSystem) })
             })
-            cache.write(StorageNamespace.BUS, key, json.encodeToString(snapshot))
+            cache.write(StorageNamespace.BUS, key, feedJson.encodeToString(snapshot))
             if (lines.isEmpty()) return BusUiState.Content(catalog, isCustomCatalog = custom, inlineNotice = "实时源暂未返回校内公交车辆，当前显示校内线路目录。")
             BusUiState.Content(merge(lines), isCustomCatalog = custom, isLiveTelemetry = lines.any { it.isLiveTelemetry }, inlineNotice = if (lines.none { it.isLiveTelemetry }) "当前无车辆上报。" else null)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) {
-            val previous = try { cache.read(StorageNamespace.BUS, key)?.let { json.decodeFromString<Feed>(it).campusLines(false, catalog).takeIf { lines -> lines.isNotEmpty() } } }
+            val previous = try { cache.read(StorageNamespace.BUS, key)?.let { feedJson.decodeFromString<Feed>(it).campusLines(false, catalog).takeIf { lines -> lines.isNotEmpty() } } }
                 catch (_: IllegalArgumentException) { null }
             BusUiState.Content(previous?.let(::merge) ?: catalog, isCustomCatalog = custom, isOfflineCached = previous != null,
                 inlineNotice = if (previous == null) "实时服务不可用，显示线路目录。" else "实时服务不可用，显示上次车辆位置。")
         }
     }
+}
+
+// Same campus-local clock as the LongYiXing diagnostics (UTC+08:00).
+private fun snapshotTime() = (Clock.System.now() + 8.hours).toString().substring(11, 19)
+
+private fun snapshotError(lineId: String, message: String) = BusLiveActivitySnapshot(
+    lineId, "", "", null, null, null, null, message, snapshotTime(), isLive = false, isError = true,
+)
+
+private suspend fun fetchSnapshot(
+    transport: IsolatedHttpClient, catalog: List<BusLineSummary>, endpoint: BusRealtimeEndpointConfig?,
+    lineId: String, boardingStop: String?,
+): BusLiveActivitySnapshot {
+    val line = catalog.firstOrNull { it.lineId == lineId } ?: return snapshotError(lineId, "未找到对应校内公交线路")
+    val stop = if (endpoint == null) validatedBusStop(lineId, boardingStop)
+        else boardingStop?.takeIf { name -> line.stops.any { it.name == name } }
+    val updated = if (endpoint == null) LongYiXing(transport).fetchOnce(line, stop) else try {
+        // The configured source is authoritative, including empty responses and failures. No cache fallback/write.
+        withTimeoutOrNull(8.seconds) {
+            transport.fetchFeed(endpoint, catalog).firstOrNull { it.lineId == lineId } ?: line
+        } ?: line.copy(telemetryError = DomainError.Timeout)
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (e: Exception) {
+        line.copy(telemetryError = when (e) {
+            is FeedHttpFailure -> DomainError.HttpFailure(e.status, "车辆定位服务不可用")
+            is HttpRequestTimeoutException, is ConnectTimeoutException, is SocketTimeoutException -> DomainError.Timeout
+            is IllegalArgumentException -> DomainError.ParseFailure("车辆定位数据格式异常")
+            else -> DomainError.NetworkUnavailable
+        })
+    }
+    return buildBusLiveActivitySnapshot(updated, stop, snapshotTime())
+}
+
+internal fun buildBusLiveActivitySnapshot(
+    line: BusLineSummary, boardingStop: String?, updatedAtText: String,
+): BusLiveActivitySnapshot {
+    // The HTTPS feed only supplies aggregate telemetry. When individual fixes exist they must be fresh.
+    val liveCount = line.liveVehicleCount
+    val hasLive = liveCount > 0 || (line.vehicles.isEmpty() && line.isLiveTelemetry)
+    val error = line.telemetryError != null && !hasLive
+    val status = when {
+        error -> line.arrivalNotice ?: "定位服务暂不可用"
+        line.stopsAway != null && hasLive -> "距${boardingStop ?: "本站"} ${line.stopsAway} 站 · ${line.etaText.orEmpty()}".trim(' ', '·')
+        !line.arrivalNotice.isNullOrBlank() -> line.arrivalNotice
+        liveCount > 0 -> "$liveCount 辆实时运行中"
+        hasLive -> line.etaText ?: "已获取实时定位"
+        line.vehicles.isNotEmpty() -> "暂无实时定位，仅见历史位置"
+        else -> "暂无车辆上报实时定位"
+    }
+    return BusLiveActivitySnapshot(
+        line.lineId, line.lineNumber, line.directionLabel, boardingStop,
+        line.stopsAway.takeIf { hasLive }, line.etaMinutes.takeIf { hasLive }, line.etaText.takeIf { hasLive },
+        status, updatedAtText, isLive = hasLive, isError = error,
+    )
 }

@@ -65,6 +65,14 @@ struct PortalTabView: View {
                                     session.portalViewModel.onEvent(event: PortalUiEventOpenService(serviceId: service.serviceId))
                                 } label: {
                                     HStack(spacing: UjsSpacing.md) {
+                                        Image(systemName: portalServiceSymbol(service.serviceId))
+                                            .font(.title3)
+                                            .foregroundStyle(.tint)
+                                            .frame(width: UjsTouchTarget.minimum, height: UjsTouchTarget.minimum)
+                                            .background(
+                                                UjsSemanticColors.surfaceSecondary,
+                                                in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                                            )
                                         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                                             Text(service.title)
                                                 .font(.headline)
@@ -118,6 +126,16 @@ struct PortalTabView: View {
             ) {
                 session.portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
             }
+        }
+    }
+    private func portalServiceSymbol(_ serviceId: String) -> String {
+        switch serviceId {
+        case "jwxt": return "graduationcap"
+        case "ehall": return "building.columns"
+        case "jwc": return "calendar"
+        case "lib": return "books.vertical"
+        case "cas": return "lock.shield"
+        default: return "square.grid.2x2"
         }
     }
 }

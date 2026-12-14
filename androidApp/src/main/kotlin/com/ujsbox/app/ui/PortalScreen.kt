@@ -7,6 +7,7 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -165,8 +166,22 @@ fun PortalScreen(
                                         .fillMaxWidth()
                                         .padding(UjsSpacing.lg),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md),
                                 ) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        shape = UjsRadius.smallShape,
+                                        modifier = Modifier.size(UjsTouchTarget.minimum),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                painter = painterResource(portalServiceIconRes(service.serviceId)),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(UjsSpacing.xxl),
+                                            )
+                                        }
+                                    }
                                     Column(
                                         modifier = Modifier.weight(1f),
                                         verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
@@ -400,6 +415,16 @@ private fun CampusPortalWebViewDialog(
             }
         }
     }
+}
+
+@DrawableRes
+private fun portalServiceIconRes(serviceId: String): Int = when (serviceId) {
+    "jwxt" -> R.drawable.ic_school
+    "ehall" -> R.drawable.ic_account_balance
+    "jwc" -> R.drawable.ic_calendar_today
+    "lib" -> R.drawable.ic_local_library
+    "cas" -> R.drawable.ic_lock
+    else -> R.drawable.ic_apps
 }
 
 private fun cookieOriginUrl(cookie: SyncedWebCookie, fallbackUrl: String): String {

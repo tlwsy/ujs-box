@@ -85,6 +85,8 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     fun makePangguaiViewModel(): PangguaiViewModel = PangguaiViewModel(laundry, laundryRepository)
     fun makeQuzhiViewModel(): QuzhiViewModel = QuzhiViewModel(waterController, water)
     fun makeBusViewModel(): BusViewModel = BusViewModel(bus, busRepository)
+    suspend fun fetchBusLiveActivitySnapshot(lineId: String, boardingStop: String? = null): BusLiveActivitySnapshot =
+        busRepository.fetchLiveActivitySnapshot(lineId, boardingStop)
     fun httpClientIdentityMap(): Map<NetworkNamespace, Int> = clients.mapValues { it.value.client.hashCode() }
     // The container takes ownership of the cache. Let outstanding recovery finish canceling first.
     private val cache = platformDependencies.cache
