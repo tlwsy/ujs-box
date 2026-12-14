@@ -296,7 +296,7 @@ internal fun DeveloperPanel.Content() {
             PresetSection("趣智控水 (Quzhi)", WaterPreset.entries.map { it.name }) { name ->
                 quzhiViewModel.onEvent(WaterSessionUiEvent.DebugSetState(WaterPreset.valueOf(name)))
             }
-            PresetSection("胖乖洗衣 (Pangguai)", PangguaiPreset.entries.map { it.name }) { name ->
+            PresetSection("胖乖生活 (Pangguai)", PangguaiPreset.entries.map { it.name }) { name ->
                 pangguaiViewModel.onEvent(PangguaiUiEvent.DebugSetState(PangguaiPreset.valueOf(name)))
             }
             PresetSection("校内公交 (Bus)", BusPreset.entries.map { it.name }) { name ->

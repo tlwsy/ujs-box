@@ -15,6 +15,7 @@ private enum DeveloperTab: String, CaseIterable, Identifiable {
 
 struct RootTabView: View {
     @Environment(UjsSession.self) private var session
+    @Environment(\.scenePhase) private var scenePhase
     #if DEBUG
     @AppStorage("ujs_developer_mode_enabled") private var diagnosticsEntryEnabled = true
     #else
@@ -74,6 +75,15 @@ struct RootTabView: View {
                 Label("公交", systemImage: "bus")
             }
             .tag(UjsSession.AppTab.bus)
+        }
+        .task {
+            for await plan in session.pangguaiViewModel.reminderPlan {
+                guard !Task.isCancelled else { return }
+                session.pangguaiNotifications.receive(plan)
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { session.pangguaiNotifications.retry() }
         }
         .task {
             session.campusAuthViewModel.onEvent(event: CampusAuthUiEventRefreshSession.shared)
@@ -503,7 +513,7 @@ private struct DiagnosticsSheetView: View {
                 ])
             }
 
-            Section("胖乖洗衣 (Pangguai)") {
+            Section("胖乖生活 (Pangguai)") {
                 presetRow(items: [
                     ("Loading", { session.pangguaiViewModel.onEvent(event: PangguaiUiEventDebugSetState(preset: .loading)) }),
                     ("Empty", { session.pangguaiViewModel.onEvent(event: PangguaiUiEventDebugSetState(preset: .empty)) }),
@@ -523,7 +533,7 @@ private struct DiagnosticsSheetView: View {
 
             Section("远程熔断 Maintenance 切换") {
                 maintenanceToggle(moduleId: .quzhi, label: "趣智饮水维护态")
-                maintenanceToggle(moduleId: .pangguai, label: "胖乖洗衣维护态")
+                maintenanceToggle(moduleId: .pangguai, label: "胖乖生活维护态")
                 maintenanceToggle(moduleId: .bus, label: "实时公交维护态")
             }
         }

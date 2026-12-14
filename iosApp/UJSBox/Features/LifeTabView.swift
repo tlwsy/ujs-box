@@ -9,7 +9,7 @@ struct LifeTabView: View {
         var title: String {
             switch self {
             case .quzhi: return "趣智饮水"
-            case .pangguai: return "胖乖洗衣"
+            case .pangguai: return "胖乖生活"
             }
         }
     }
@@ -31,7 +31,7 @@ struct LifeTabView: View {
             case .quzhi:
                 QuzhiWaterSection()
             case .pangguai:
-                PangguaiLaundrySection()
+                PangguaiSection()
             }
         }
     }
@@ -716,7 +716,7 @@ private struct QuzhiLoginSheetView: View {
                         .disabled(!isPhoneValid || password.isEmpty)
                     }
                 } footer: {
-                    Text("凭据仅经由系统 Keychain 加密保存在 QUZHI 命名空间，与校内认证及胖乖洗衣完全隔离。")
+                    Text("凭据仅经由系统 Keychain 加密保存在 QUZHI 命名空间，与校内认证及胖乖生活完全隔离。")
                 }
             }
             .navigationTitle("登录趣智校园")
@@ -861,232 +861,210 @@ private struct ActiveWaterView: View {
     }
 }
 
-private struct PangguaiLaundrySection: View {
+private struct PangguaiSection: View {
+    private enum Sheet: Hashable, Identifiable {
+        case login, device(String), reminder(String)
+        var id: Self { self }
+    }
+
     @Environment(UjsSession.self) private var session
+    @Environment(\.scenePhase) private var scenePhase
     @State private var uiState: PangguaiUiState?
     @State private var authState: PangguaiAuthState?
-    @State private var showSmsLoginSheet = false
+    @State private var sheet: Sheet?
     @State private var showQrScanner = false
+
+    private var viewModel: PangguaiViewModel { session.pangguaiViewModel }
+    private var monitoring: Bool {
+        scenePhase == .active && session.selectedTab == .life && sheet == nil && !showQrScanner
+    }
 
     var body: some View {
         Group {
-            if let current = uiState {
-                switch onEnum(of: current) {
+            if let uiState {
+                switch onEnum(of: uiState) {
                 case .loading:
                     UjsLoadingSkeletonView()
                 case .empty:
-                    VStack(spacing: UjsSpacing.md) {
-                        UjsEmptyStateView(
-                            systemImage: "washer",
-                            title: "暂无洗衣设备状态",
-                            description: "使用独立胖乖账号短信登录后，可扫码绑定洗衣机并同步最近使用设备与余额。",
-                            actionTitle: "短信登录胖乖账号"
-                        ) {
-                            showSmsLoginSheet = true
+                    emptyState
+                case .error(let failure):
+                    VStack(spacing: UjsSpacing.sm) {
+                        UjsErrorStateView(error: failure.error, onRetry: refresh)
+                        Button { sheet = .login } label: {
+                            Text("短信登录胖乖生活").frame(minHeight: UjsTouchTarget.minimum)
                         }
-
-                        Button {
-                            session.pangguaiViewModel.onEvent(event: PangguaiUiEventRefresh.shared)
-                        } label: {
-                            Text("刷新设备列表")
-                                .frame(minHeight: UjsTouchTarget.minimum)
-                        }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-
-                        #if DEBUG
-                        Button {
-                            session.pangguaiViewModel.onEvent(event: PangguaiUiEventDebugSetState(preset: .content))
-                        } label: {
-                            Text("加载示例设备")
-                                .frame(minHeight: UjsTouchTarget.minimum)
-                        }
-                        #endif
                     }
-                case .error(let err):
-                    VStack(spacing: UjsSpacing.md) {
-                        UjsErrorStateView(error: err.error) {
-                            session.pangguaiViewModel.onEvent(event: PangguaiUiEventRefresh.shared)
-                        }
-                        Button {
-                            showSmsLoginSheet = true
-                        } label: {
-                            Text("短信登录胖乖")
-                                .frame(minHeight: UjsTouchTarget.minimum)
-                        }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                    }
-                case .maintenance(let m):
-                    UjsMaintenanceStateView(notice: m.notice)
+                case .maintenance(let state):
+                    UjsMaintenanceStateView(notice: state.notice)
                 case .content(let content):
-                    List {
-                        Section {
-                            HStack {
-                                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                                    Text(isSignedIn ? "胖乖账号已登录" : "胖乖设备预览")
-                                        .font(.headline)
-                                    Text(content.balanceText.map { "余额 ¥\($0)" } ?? "余额未同步")
-                                        .font(.subheadline)
-                                        .monospacedDigit()
-                                        .foregroundStyle(.tint)
-                                }
-                                Spacer()
-                                Button {
-                                    session.pangguaiViewModel.onEvent(event: PangguaiUiEventRefresh.shared)
-                                } label: {
-                                    Image(systemName: "arrow.clockwise")
-                                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
-                                }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("刷新胖乖设备")
-
-                                if isSignedIn {
-                                    Button {
-                                        session.pangguaiViewModel.onEvent(event: PangguaiUiEventSignOut.shared)
-                                    } label: {
-                                        Text("退出")
-                                            .frame(minHeight: UjsTouchTarget.minimum)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .buttonBorderShape(.capsule)
-                                } else {
-                                    Button {
-                                        showSmsLoginSheet = true
-                                    } label: {
-                                        Text("登录")
-                                            .frame(minHeight: UjsTouchTarget.minimum)
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .buttonBorderShape(.capsule)
-                                }
-                            }
-                            .frame(minHeight: UjsTouchTarget.minimum)
-
-                            if content.isOfflineCached || !(content.inlineNotice ?? "").isEmpty {
-                                HStack(spacing: UjsSpacing.sm) {
-                                    if content.isOfflineCached {
-                                        Text("离线缓存")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(UjsSemanticColors.warningTint)
-                                    }
-                                    Text(content.inlineNotice.flatMap { $0.isEmpty ? nil : $0 } ?? "正在展示上次缓存的洗衣设备。")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-
-                        Section {
-                            VStack(alignment: .leading, spacing: UjsSpacing.sm) {
-                                Button {
-                                    showQrScanner = true
-                                } label: {
-                                    Label("扫码绑定胖乖设备", systemImage: "qrcode.viewfinder")
-                                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                                }
-                                .ujsGlassButton(prominent: true)
-
-                                Text("使用步骤：① 短信登录胖乖账号 → ② 点击上方按钮扫描洗衣机/烘干机机身二维码 → ③ 实时查看空闲状态与剩余时长。")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-
-                        Section("洗衣设备") {
-                            if content.devices.isEmpty {
-                                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                                    Text("暂无已绑定或最近使用的设备")
-                                        .font(.subheadline.weight(.medium))
-                                    Text("点击上方「扫码绑定胖乖设备」扫描机身二维码，或下拉刷新同步记录。")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.vertical, UjsSpacing.xs)
-                            } else {
-                                ForEach(content.devices, id: \.deviceId) { device in
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                                            Text(device.name)
-                                                .font(.headline)
-                                            let meta = [
-                                                device.available ? "空闲可用" : "运行中",
-                                                device.categoryLabel,
-                                                device.locationLabel,
-                                            ].filter { !$0.isEmpty }.joined(separator: " · ")
-                                            Text(meta)
-                                                .font(.subheadline)
-                                                .foregroundStyle(device.available ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                                        }
-                                        Spacer()
-                                        Text(device.remainingMinutes.map { "剩余 \($0.intValue) 分钟" } ?? "可预约")
-                                            .font(.subheadline.weight(.medium))
-                                            .monospacedDigit()
-
-                                        Button(role: .destructive) {
-                                            session.pangguaiViewModel.onEvent(
-                                                event: PangguaiUiEventRemoveSavedDevice(deviceId: device.deviceId)
-                                            )
-                                        } label: {
-                                            Image(systemName: "trash")
-                                                .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
-                                        }
-                                        .buttonStyle(.borderless)
-                                        .accessibilityLabel("移除已绑定设备")
-                                    }
-                                    .frame(minHeight: UjsTouchTarget.minimum)
-                                }
-                            }
-                        }
-                    }
-                    .refreshable {
-                        session.pangguaiViewModel.onEvent(event: PangguaiUiEventRefresh.shared)
-                    }
+                    deviceList(content)
                 }
             } else {
                 UjsLoadingSkeletonView()
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if let issue = session.pangguaiNotifications.issue {
+                PangguaiNotificationNotice(issue: issue, retry: session.pangguaiNotifications.retry)
+                    .padding(.horizontal, UjsSpacing.lg)
+                    .background(UjsSemanticColors.surfaceSecondary)
+            }
+        }
         .task {
-            for await next in session.pangguaiViewModel.state {
+            for await next in viewModel.state {
+                guard !Task.isCancelled else { return }
                 uiState = next
+                if case .maintenance = onEnum(of: next) {
+                    sheet = nil
+                    showQrScanner = false
+                }
             }
         }
         .task {
-            for await nextAuth in session.pangguaiViewModel.authState {
-                authState = nextAuth
-                if case .signedIn = onEnum(of: nextAuth) {
-                    showSmsLoginSheet = false
-                }
+            for await next in viewModel.authState {
+                guard !Task.isCancelled else { return }
+                authState = next
+                if sheet == .login, case .signedIn = onEnum(of: next) { sheet = nil }
             }
         }
-        .sheet(isPresented: $showSmsLoginSheet) {
-            PangguaiSmsLoginSheetView(
-                authState: authState,
-                onSendCode: { phone in
-                    session.pangguaiViewModel.onEvent(event: PangguaiUiEventSendSmsCode(phone: phone))
-                },
-                onVerifyLogin: { phone, code in
-                    session.pangguaiViewModel.onEvent(event: PangguaiUiEventVerifySmsLogin(phone: phone, code: code))
+        .onChange(of: monitoring, initial: true) { _, active in
+            viewModel.setMonitoring(active: active)
+        }
+        .onDisappear { viewModel.setMonitoring(active: false) }
+        .sheet(item: $sheet) { destination in
+            switch destination {
+            case .login:
+                PangguaiSmsLoginSheetView(
+                    authState: authState,
+                    onSendCode: { phone in
+                        viewModel.onEvent(event: PangguaiUiEventSendSmsCode(phone: phone))
+                    },
+                    onVerifyLogin: { phone, code in
+                        viewModel.onEvent(event: PangguaiUiEventVerifySmsLogin(phone: phone, code: code))
+                    }
+                )
+            case .device(let id), .reminder(let id):
+                if let uiState, case .content(let content) = onEnum(of: uiState),
+                   let device = content.devices.first(where: { $0.deviceId == id }) {
+                    if case .reminder = destination {
+                        PangguaiReminderEditor(device: device)
+                    } else {
+                        PangguaiDeviceEditor(device: device, devices: content.devices)
+                    }
+                } else {
+                    ContentUnavailableView("设备已不在列表中", systemImage: "questionmark.folder")
                 }
-            )
+            }
         }
         .fullScreenCover(isPresented: $showQrScanner) {
             UjsQrScannerSheetView(
-                title: "扫描胖乖设备二维码",
-                hint: "请对准胖乖生活洗衣机、烘干机或洗鞋机机身二维码。"
+                title: "添加胖乖生活设备",
+                hint: "请对准设备机身上的胖乖生活二维码。每次识别一台，可重复扫码添加多台设备。"
             ) { rawContent in
-                session.pangguaiViewModel.onEvent(event: PangguaiUiEventBindDeviceByQr(qrContent: rawContent))
+                viewModel.onEvent(event: PangguaiUiEventBindDeviceByQr(qrContent: rawContent))
             }
         }
     }
 
-    private var isSignedIn: Bool {
-        guard let authState else { return false }
-        if case .signedIn = onEnum(of: authState) {
-            return true
+    private var emptyState: some View {
+        VStack(spacing: UjsSpacing.sm) {
+            UjsEmptyStateView(
+                systemImage: "qrcode.viewfinder",
+                title: "添加胖乖生活设备",
+                description: "短信登录后，扫描机身二维码，查看设备状态并设置排队或取衣提醒。",
+                actionTitle: "短信登录胖乖生活"
+            ) { sheet = .login }
+            Button(action: refresh) {
+                Label("刷新设备列表", systemImage: "arrow.clockwise")
+                    .frame(minHeight: UjsTouchTarget.minimum)
+            }
+            #if DEBUG
+            Button("加载示例设备") {
+                viewModel.onEvent(event: PangguaiUiEventDebugSetState(preset: .content))
+            }
+            #endif
         }
-        return false
+    }
+
+    private func deviceList(_ content: PangguaiUiStateContent) -> some View {
+        List {
+            Section {
+                HStack(spacing: UjsSpacing.sm) {
+                    Button { showQrScanner = true } label: {
+                        Label("扫码添加", systemImage: "qrcode.viewfinder")
+                            .font(.headline)
+                            .frame(minHeight: UjsTouchTarget.minimum)
+                    }
+                    Spacer(minLength: 0)
+                    Button(action: refresh) {
+                        Group {
+                            if content.isRefreshing { ProgressView() }
+                            else { Image(systemName: "arrow.clockwise") }
+                        }
+                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .disabled(content.isRefreshing)
+                    .accessibilityLabel(content.isRefreshing ? "正在刷新" : "刷新设备状态")
+                    accountMenu(balance: content.balanceText)
+                }
+                .buttonStyle(.borderless)
+
+                if content.isOfflineCached || !(content.inlineNotice ?? "").isEmpty {
+                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                        if content.isOfflineCached {
+                            Label("正在显示缓存，设备状态可能已变化", systemImage: "wifi.slash")
+                                .foregroundStyle(UjsSemanticColors.warningTint)
+                        }
+                        if let notice = content.inlineNotice, !notice.isEmpty {
+                            Text(notice).foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.footnote)
+                }
+            }
+
+            Section("我的设备") {
+                if content.devices.isEmpty {
+                    ContentUnavailableView(
+                        "还没有设备", systemImage: "qrcode",
+                        description: Text("扫码添加设备，或下拉刷新最近使用的设备。")
+                    )
+                } else {
+                    ForEach(content.devices, id: \.deviceId) { device in
+                        PangguaiDeviceRow(
+                            device: device,
+                            edit: { sheet = .device(device.deviceId) },
+                            setReminder: { sheet = .reminder(device.deviceId) }
+                        )
+                    }
+                }
+            }
+        }
+        .refreshable { await MainActor.run { refresh() } }
+    }
+
+    @ViewBuilder
+    private func accountMenu(balance: String?) -> some View {
+        if let authState, case .signedIn = onEnum(of: authState) {
+            Menu {
+                Button("退出胖乖账号", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                    viewModel.onEvent(event: PangguaiUiEventSignOut.shared)
+                }
+            } label: {
+                Label(balance.map { "¥\($0)" } ?? "账号", systemImage: "person.crop.circle")
+                    .monospacedDigit()
+                    .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+            }
+            .accessibilityLabel(balance.map { "胖乖账号，余额 \($0) 元" } ?? "胖乖账号")
+        } else {
+            Button { sheet = .login } label: {
+                Text("登录").frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+            }
+        }
+    }
+
+    private func refresh() {
+        viewModel.onEvent(event: PangguaiUiEventRefresh.shared)
     }
 }
 
@@ -1160,7 +1138,7 @@ private struct PangguaiSmsLoginSheetView: View {
                         smsCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     )
                 } footer: {
-                    Text("凭据与令牌仅通过系统 Keychain 保存在 PANGGUAI 命名空间；由于胖乖接口要求服务商签名凭据，未注入签名凭据的公开构建无法拉取在线余额与设备。")
+                    Text("验证码仅用于登录胖乖生活，不会保存。登录凭证加密保存在本机。")
                 }
             }
             .navigationTitle("胖乖生活短信登录")

@@ -13,6 +13,8 @@ import org.maplibre.android.module.http.HttpRequestUtil
  * Owns the single shared KMP dependency container and MapLibre runtime setup for Android.
  */
 class UjsBoxApplication : Application() {
+    internal val pangguaiAlarms by lazy { PangguaiAlarms(this) }
+
     val container: AppContainer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         AppContainer(
             PlatformDependencies(

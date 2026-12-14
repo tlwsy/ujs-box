@@ -31,7 +31,7 @@ for await devices in water.bleScanResults {
 }
 ```
 
-`LaundryDeviceSummary` adds `locationLabel: String = ""` and `categoryLabel: String = ""`. `PangguaiUiState.Content` adds `balanceText: String? = null`, `isOfflineCached: Boolean = false`, and `inlineNotice: String? = null`. An online read caches the device summaries and balance together. SMS credentials and tokens use `StorageNamespace.PANGGUAI` secure storage. Signing uses the supplied `QiekjRequestSigner(secret)` for authenticated requests. The stock two-argument bootstrap requires deployment provisioning for signed device and balance reads.
+`LaundryDeviceSummary` adds `locationLabel: String = ""` and `categoryLabel: String = ""`. `PangguaiUiState.Content` adds `balanceText: String? = null`, `isOfflineCached: Boolean = false`, and `inlineNotice: String? = null`. The phone number and token use `StorageNamespace.PANGGUAI` secure storage; the SMS code is not persisted. The stock bootstrap uses the `qiekj-android` token flow. Supplying `QiekjRequestSigner` selects the signed protocol without retrying rejected requests in another mode. Device and balance reads refresh independently. Non-authentication failures preserve `SignedIn` and surface via `inlineNotice`.
 
 ## Bus
 

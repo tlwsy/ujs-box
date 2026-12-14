@@ -19,6 +19,7 @@ final class UjsSession {
     let academicViewModel: AcademicViewModel
     let portalViewModel: PortalViewModel
     let pangguaiViewModel: PangguaiViewModel
+    let pangguaiNotifications = PangguaiNotifications()
     let quzhiViewModel: QuzhiViewModel
     let busViewModel: BusViewModel
 

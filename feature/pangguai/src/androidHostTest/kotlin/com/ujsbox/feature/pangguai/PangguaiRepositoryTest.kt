@@ -13,6 +13,147 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class PangguaiRepositoryTest {
+    private suspend fun withDefaultClient(
+        engine: MockEngine,
+        test: suspend (PangguaiRepository, SecureStorage, NamespacedCacheStore) -> Unit,
+    ) {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        UjsBoxCache.Schema.create(driver)
+        val cache = NamespacedCacheStore(driver)
+        val secure = InMemorySecureStorage()
+        val http = HttpClient(engine)
+        val transport = IsolatedHttpClient(NetworkNamespace.PANGGUAI, http, ConstantCookiesStorage())
+        try {
+            test(PangguaiRepository(QiekjApiClient(transport, null), secure, cache), secure, cache)
+        } finally {
+            http.close()
+            cache.close()
+        }
+    }
+
+    @Test fun defaultClientUsesSmsThenAccountTokenForReadsAndBinding() = runBlocking {
+        val engine = MockEngine { request ->
+            assertEquals("userapi.qiekj.com", request.url.host)
+            assertEquals(URLProtocol.HTTPS, request.url.protocol)
+            assertEquals("1.59.3", request.headers["Version"])
+            assertNull(request.headers["sign"])
+            val fields = parseQueryString(request.body.toByteArray().decodeToString())
+            val path = request.url.encodedPath
+            if (path == "/common/sms/sendCode" || path == "/user/reg") {
+                assertEquals("android_app", request.headers["channel"])
+                assertNull(request.headers["Authorization"])
+                assertNull(request.headers["token"])
+                assertNull(fields["token"])
+                assertEquals("fixture-phone", fields["phone"])
+            } else {
+                assertEquals("channel", request.headers["channel"])
+                assertEquals("fixture-session", request.headers["token"])
+                assertEquals("fixture-session", request.headers["Authorization"])
+                assertEquals("fixture-session", fields["token"])
+                assertNull(fields["phone"])
+                assertNull(fields["verify"])
+            }
+            val data = when (path) {
+                "/common/sms/sendCode" -> {
+                    assertEquals("reg", fields["template"])
+                    "null"
+                }
+                "/user/reg" -> {
+                    assertEquals("android_app", fields["channel"])
+                    assertEquals("fixture-code", fields["verify"])
+                    """{"token":"fixture-session"}"""
+                }
+                "/goods/latestUsed" -> """[{"goodsId":"recent"}]"""
+                "/user/balance" -> """{"tokenCoin":250}"""
+                "/goods/normal/details" -> """{"goodsId":"1234"}"""
+                else -> fail("Unexpected request: $path")
+            }
+            respond("""{"code":0,"data":$data}""")
+        }
+        withDefaultClient(engine) { repo, secure, cache ->
+            repo.handle(PangguaiUiEvent.SendSmsCode("fixture-phone"))
+            assertIs<PangguaiAuthState.CodeSent>(repo.authState.value)
+            repo.handle(PangguaiUiEvent.VerifySmsLogin("fixture-phone", "fixture-code"))
+            assertIs<PangguaiAuthState.SignedIn>(repo.authState.value)
+            assertNotNull(secure.read(StorageNamespace.PANGGUAI, "account"))
+            assertFalse(cache.read(StorageNamespace.PANGGUAI, "snapshot").orEmpty().contains("fixture-session"))
+            repo.handle(PangguaiUiEvent.BindDeviceByQr("1234"))
+            val content = assertIs<PangguaiUiState.Content>(repo.state.value)
+            assertEquals("2.50", content.balanceText)
+            assertEquals(listOf("1234", "recent"), content.devices.map { it.deviceId })
+        }
+    }
+
+    @Test fun failedSyncPreservesLoginAndSuccessfulReadsUntilSessionExpires() = runBlocking {
+        var devicesStatus = HttpStatusCode.ServiceUnavailable
+        var balanceStatus = HttpStatusCode.ServiceUnavailable
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/user/reg" -> respond("""{"code":0,"data":{"token":"fixture-session"}}""")
+                "/goods/latestUsed" -> respond("""{"code":0,"data":[{"goodsId":"recent"}]}""", devicesStatus)
+                "/goods/normal/details" -> respond("""{"code":0,"data":{"goodsId":"recent","available":false,"remainingSeconds":317}}""")
+                "/user/balance" -> respond("""{"code":0,"data":{"tokenCoin":250}}""", balanceStatus)
+                else -> fail("Unexpected request")
+            }
+        }
+        withDefaultClient(engine) { repo, secure, cache ->
+            fun content() = assertIs<PangguaiUiState.Content>(repo.state.value)
+            repo.handle(PangguaiUiEvent.VerifySmsLogin("fixture-phone", "fixture-code"))
+            assertIs<PangguaiAuthState.SignedIn>(repo.authState.value)
+            assertNotNull(secure.read(StorageNamespace.PANGGUAI, "account"))
+            assertNull(cache.read(StorageNamespace.PANGGUAI, "snapshot"))
+            assertFalse(content().isOfflineCached)
+            assertNotNull(content().inlineNotice)
+
+            balanceStatus = HttpStatusCode.OK
+            repo.handle(PangguaiUiEvent.Refresh)
+            assertEquals("2.50", content().balanceText)
+            assertContains(content().inlineNotice.orEmpty(), "设备")
+            devicesStatus = HttpStatusCode.OK
+            balanceStatus = HttpStatusCode.ServiceUnavailable
+            repo.handle(PangguaiUiEvent.Refresh)
+            assertEquals("recent", content().devices.single().deviceId)
+            assertTrue(content().devices.single().canFollow)
+            assertEquals(6, content().devices.single().remainingMinutes)
+            val device = content().devices.single()
+            assertEquals(device.lastUpdatedMillis + 317_000, LaundryTimer.start(device, true, 0, device.lastUpdatedMillis)?.endMillis)
+            assertEquals("2.50", content().balanceText)
+            assertTrue(content().isOfflineCached)
+            assertContains(content().inlineNotice.orEmpty(), "余额")
+
+            balanceStatus = HttpStatusCode.OK
+            repo.handle(PangguaiUiEvent.Refresh)
+            assertNull(content().inlineNotice)
+            assertFalse(content().isOfflineCached)
+            assertEquals(1, engine.requestHistory.count { it.url.encodedPath == "/user/reg" })
+
+            balanceStatus = HttpStatusCode.Unauthorized
+            repo.handle(PangguaiUiEvent.Refresh)
+            assertIs<DomainError.AuthExpired>(assertIs<PangguaiAuthState.Error>(repo.authState.value).error)
+            assertIs<PangguaiUiState.Error>(repo.state.value)
+            assertNull(secure.read(StorageNamespace.PANGGUAI, "account"))
+        }
+    }
+
+    @Test fun rejectedOrIncompleteSmsLoginNeverCreatesASession() = runBlocking {
+        var body = """{"code":1,"msg":"invalid fixture-code"}"""
+        val engine = MockEngine { request ->
+            assertEquals("/user/reg", request.url.encodedPath)
+            respond(body)
+        }
+        withDefaultClient(engine) { repo, secure, _ ->
+            val login = PangguaiUiEvent.VerifySmsLogin("fixture-phone", "fixture-code")
+            repo.handle(login)
+            val error = assertIs<PangguaiAuthState.Error>(repo.authState.value)
+            assertFalse(error.toString().contains("fixture-code"))
+            assertNull(secure.read(StorageNamespace.PANGGUAI, "account"))
+            body = """{"code":0,"data":{"token":" "}}"""
+            repo.handle(login)
+            assertIs<DomainError.ParseFailure>(assertIs<PangguaiAuthState.Error>(repo.authState.value).error)
+            assertNull(secure.read(StorageNamespace.PANGGUAI, "account"))
+        }
+    }
+
     @Test fun signingVector() {
         assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",sha256("abc"))
         assertEquals("7fe4757ca31acc39c5726a4844468808a050fbfd45d1bc89fa5bef662663e399",QiekjRequestSigner("fixture").sign("channel","123","session","1","/path"))
@@ -58,7 +199,10 @@ class PangguaiRepositoryTest {
             repo.handle(login); repo.handle(bind)
             assertEquals("已绑定设备：绑定", content().inlineNotice)
             assertEquals(listOf("1234", "2345"), content().devices.map { it.deviceId })
-            assertTrue(content().devices.all { it.available }); assertEquals("1.23", content().balanceText)
+            assertTrue(content().devices.first().available)
+            assertFalse(content().devices.last().statusKnown)
+            assertFalse(content().devices.last().available)
+            assertEquals("1.23", content().balanceText)
             repo = repository(); repo.handle(PangguaiUiEvent.Refresh)
             val devices = content().devices
             repo.handle(PangguaiUiEvent.BindDeviceByQr("coupon"))

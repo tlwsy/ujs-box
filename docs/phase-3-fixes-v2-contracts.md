@@ -14,9 +14,16 @@ Android 与 iOS 扫描器将原始二维码字符串交给对应的 ViewModel。
 
 两端继续用 `onEvent`（Swift 为 `onEvent(event:)`）派发事件。已移除 `QUZHI_ALIPAY_MINIPROGRAM_URI` 及 Swift 的 `WaterContractsKt.QUZHI_ALIPAY_MINIPROGRAM_URI`。趣智支持机身 `KLCXKJ-Water,M,...`、独立 MAC 和带设备参数的 HTTP(S) 链接，统一生成 12 位大写十六进制 MAC。无效 QR 通过 `QuzhiAccountState.Error(ParseFailure)` 提示，成功查询后恢复 `SignedIn(balanceText)`。绑定只保存设备，开始供水仍需独立的 `Start` 事件。
 
-胖乖支持链接中的设备查询参数、`/goods/<id>`、`/device/<id>` 及 4 至 32 位数字贴纸。登录后绑定成功会保存设备并通过 `Content.inlineNotice` 显示设备名称。`PANGGUAI/bound_devices` 排在最近使用记录之前，两者按 `deviceId` 去重。移除绑定后，最近使用列表中仍有的设备回到原排序。退出会清理胖乖命名空间。格式错误或临时查询失败时保留已有 `Content` 的余额和列表。认证过期时通过 `AuthExpired` 提示重新短信登录。
+胖乖支持 `qiekj.com` 及其子域链接中的设备查询参数、`/goods/<id>`、`/device/<id>` 及 4 至 32 位数字贴纸。登录后绑定成功会保存设备并通过 `Content.inlineNotice` 显示设备名称。`PANGGUAI/bound_devices` 排在最近使用记录之前，两者按 `deviceId` 去重。移除绑定后，最近使用列表中仍有的设备回到原排序。退出会清理胖乖命名空间。格式错误或临时查询失败时保留已有 `Content` 的余额和列表。认证过期时通过 `AuthExpired` 提示重新短信登录。
 
-`QiekjApiClient.deviceDetails(token: String, goodsId: String): LaundryDeviceSummary` 是模块内的挂起函数。绑定读取设备详情即可完成，服务端可省略 SKU、名称及可用状态。胖乖使用 `PlatformDependencies.laundrySigner` 注入 `QiekjRequestSigner(secret: String)`。`defaultAndroidClient()` 未导出，默认构造路径的已认证请求仍需为本集成配置签名凭据。原生壳无需调用签名函数。
+`QiekjApiClient.deviceDetails(token: String, goodsId: String): LaundryDeviceSummary` 是模块内的挂起函数。绑定读取设备详情即可完成，服务端可省略 SKU、名称及可用状态。默认构建按 `qiekj-android` 的令牌流程查询；通过 `PlatformDependencies.laundrySigner` 注入 `QiekjRequestSigner` 时沿用签名流程。短信验证成功并安全保存令牌后即进入 `SignedIn`。设备和余额分别同步，非鉴权错误通过 `Content.inlineNotice` 提示，不要求重新登录。
+
+### 胖乖生活：识别、状态与提醒
+
+- `https://h5.qiekj.com/skip` 机身码以 `NQT` 标识设备，可能附带厂商参数。共享层只保存该标识的摘要，不访问二维码链接，不将标识当作 `goodsId`。仅当设备记录提供匹配标识时自动关联；其余可通过 `RenameDevice` 命名和 `LinkDevice` 手动确认关联，不按设备名或顺序猜测。
+- 双端在页面处于前台时调用 `setMonitoring(true)`，退出或转入后台时停止。共享层每约 30 秒更新最近使用和已保存的在线设备，缺失状态不代表空闲。距上次采样超过 90 秒或同步失败时不允许依据旧数据新建跟随提醒。
+- `StartReminder(deviceId, isPickup, minutes)` 的 `minutes=0` 使用可用的设备估时，`1..240` 为手动计时。排队提前 3 分钟提醒，取衣另在预计结束时提醒；同一设备重新设置会替换，`CancelReminder`、移除、退出与鉴权过期会清理对应提醒。计时不会产生订单、扣款或启动设备。
+- 系统桥接在应用根部订阅 `reminderPlan`。`ready=false` 表示尚未恢复，不应清空系统通知。`ready=true` 的 `alerts` 为全量待调度计划；同一 `key` 的截止时间、标题或正文可能发生变化。离开页面后按最后一次估时发送本地通知，不代表服务器确认洗衣完成。
 
 ## 校内网页认证
 

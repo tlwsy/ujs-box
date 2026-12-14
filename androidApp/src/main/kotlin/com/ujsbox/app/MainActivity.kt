@@ -4,8 +4,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import com.ujsbox.app.design.UjsBoxTheme
 import com.ujsbox.app.ui.UjsBoxRootScreen
 import com.ujsbox.feature.academic.AcademicViewModel
@@ -15,13 +18,15 @@ import com.ujsbox.feature.portal.PortalViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.schoolauth.CampusAuthViewModel
 import com.ujsbox.shared.AppContainer
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val container = (application as UjsBoxApplication).container
+        val app = application as UjsBoxApplication
+        val container = app.container
         val factory = SharedViewModelFactory(container)
         val provider = ViewModelProvider(this, factory)
 
@@ -31,6 +36,18 @@ class MainActivity : ComponentActivity() {
         val quzhiViewModel = provider[QuzhiViewModel::class.java]
         val busViewModel = provider[BusViewModel::class.java]
         val campusAuthViewModel = provider[CampusAuthViewModel::class.java]
+
+        // A plan can change after leaving Life, even while the activity is stopped.
+        lifecycleScope.launch {
+            pangguaiViewModel.reminderPlan.collect(app.pangguaiAlarms::reconcile)
+        }
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onResume(owner: LifecycleOwner) {
+                // Alarm access is a Settings toggle, not a runtime permission with a result callback.
+                val plan = pangguaiViewModel.reminderPlan.value
+                if (plan.alerts.isNotEmpty()) app.pangguaiAlarms.reconcile(plan)
+            }
+        })
 
         setContent {
             UjsBoxTheme {

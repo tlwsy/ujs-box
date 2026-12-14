@@ -7,7 +7,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,8 +15,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -50,12 +47,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.R
+import com.ujsbox.app.UjsBoxApplication
 import com.ujsbox.app.design.LocalUjsSemanticColors
 import com.ujsbox.app.design.UjsEmptyStateView
 import com.ujsbox.app.design.UjsErrorStateView
@@ -94,7 +94,7 @@ fun LifeServicesScreen(
     modifier: Modifier = Modifier,
 ) {
     var selectedSegment by rememberSaveable { mutableIntStateOf(0) }
-    val segments = listOf("趣智饮水", "胖乖洗衣")
+    val segments = listOf("趣智饮水", "胖乖生活")
 
     Column(modifier = modifier.fillMaxSize()) {
         SingleChoiceSegmentedButtonRow(
@@ -1055,7 +1055,7 @@ private fun QuzhiLoginSheetContent(
         }
 
         Text(
-            text = "凭据仅经由系统安全存储加密保存在 QUZHI 命名空间，不与校内账号或胖乖洗衣互通。",
+            text = "凭据仅经由系统安全存储加密保存在 QUZHI 命名空间，不与校内账号或胖乖生活互通。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1224,6 +1224,13 @@ private fun PangguaiLaundryPane(viewModel: PangguaiViewModel) {
     var showSmsLoginSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
 
+    if (!showQrScanner && !showSmsLoginSheet && state !is PangguaiUiState.Maintenance) {
+        LifecycleResumeEffect(viewModel) {
+            viewModel.setMonitoring(true)
+            onPauseOrDispose { viewModel.setMonitoring(false) }
+        }
+    }
+
     LaunchedEffect(authState) {
         if (authState is PangguaiAuthState.SignedIn) {
             showSmsLoginSheet = false
@@ -1242,8 +1249,8 @@ private fun PangguaiLaundryPane(viewModel: PangguaiViewModel) {
         ) {
             UjsEmptyStateView(
                 iconRes = R.drawable.ic_local_laundry_service,
-                title = "暂无洗衣设备状态",
-                description = "使用独立胖乖账号短信登录后，可扫码绑定洗衣机并同步最近使用设备与余额。",
+                title = "还没有胖乖设备",
+                description = "短信登录后，扫描洗衣机、吹风机等设备的机身码，查看状态或设置排队、取衣提醒。",
                 actionLabel = "短信登录胖乖账号",
                 onAction = { showSmsLoginSheet = true },
             )
@@ -1285,234 +1292,19 @@ private fun PangguaiLaundryPane(viewModel: PangguaiViewModel) {
 
         is PangguaiUiState.Maintenance -> UjsMaintenanceStateView(notice = current.notice)
 
-        is PangguaiUiState.Content -> {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(UjsSpacing.lg),
-                verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
-            ) {
-                item(key = "pangguai-account") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = UjsRadius.cardShape,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(UjsSpacing.lg),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
-                                Text(
-                                    text = if (authState is PangguaiAuthState.SignedIn) "胖乖账号已登录" else "胖乖设备预览",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = current.balanceText?.let { "余额 ¥$it" } ?: "余额未同步",
-                                    style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
-                                IconButton(
-                                    onClick = { viewModel.onEvent(PangguaiUiEvent.Refresh) },
-                                    modifier = Modifier.defaultMinSize(
-                                        minWidth = UjsTouchTarget.minimum,
-                                        minHeight = UjsTouchTarget.minimum,
-                                    ),
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_refresh),
-                                        contentDescription = stringResource(R.string.cd_refresh),
-                                    )
-                                }
-                                if (authState is PangguaiAuthState.SignedIn) {
-                                    TextButton(
-                                        onClick = { viewModel.onEvent(PangguaiUiEvent.SignOut) },
-                                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                                    ) {
-                                        Text("退出")
-                                    }
-                                } else {
-                                    TextButton(
-                                        onClick = { showSmsLoginSheet = true },
-                                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                                    ) {
-                                        Text("登录")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                item(key = "pangguai-scan-bind") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = UjsRadius.cardShape,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(UjsSpacing.lg),
-                            verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-                        ) {
-                            Button(
-                                onClick = { showQrScanner = true },
-                                shape = UjsRadius.capsuleShape,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_qr_code_scanner),
-                                        contentDescription = stringResource(R.string.cd_scan_qr),
-                                        modifier = Modifier.size(UjsSpacing.xl),
-                                    )
-                                    Text("扫码绑定胖乖设备")
-                                }
-                            }
-                            Text(
-                                text = "使用步骤：① 短信登录胖乖账号 → ② 点击上方按钮扫描洗衣机/烘干机机身二维码 → ③ 实时查看空闲状态与剩余时长。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-
-                if (current.isOfflineCached || !current.inlineNotice.isNullOrBlank()) {
-                    item(key = "pangguai-notice") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = UjsRadius.cardShape,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-                            ) {
-                                if (current.isOfflineCached) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.secondaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        shape = UjsRadius.smallShape,
-                                    ) {
-                                        Text(
-                                            text = "离线缓存",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = current.inlineNotice?.takeIf { it.isNotBlank() } ?: "正在展示上次缓存的洗衣设备。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (current.devices.isEmpty()) {
-                    item(key = "pangguai-empty-devices") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = UjsRadius.cardShape,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(UjsSpacing.lg),
-                                verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
-                            ) {
-                                Text(
-                                    text = "暂无已绑定或最近使用的设备",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = "点击上方「扫码绑定胖乖设备」扫描机身二维码，或点击右上角刷新同步记录。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                items(current.devices, key = { it.deviceId }) { device ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = UjsRadius.cardShape,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(UjsSpacing.lg),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
-                            ) {
-                                Text(
-                                    text = device.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                val subtitle = listOfNotNull(
-                                    if (device.available) "空闲可用" else "运行中",
-                                    device.categoryLabel.takeIf { it.isNotBlank() },
-                                    device.locationLabel.takeIf { it.isNotBlank() },
-                                ).joinToString(" · ")
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (device.available) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
-                            ) {
-                                Text(
-                                    text = device.remainingMinutes?.let { "剩余 $it 分钟" } ?: "可预约",
-                                    style = MaterialTheme.typography.titleSmall.tabularNumbers(),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                IconButton(
-                                    onClick = { viewModel.onEvent(PangguaiUiEvent.RemoveSavedDevice(device.deviceId)) },
-                                    modifier = Modifier.defaultMinSize(
-                                        minWidth = UjsTouchTarget.minimum,
-                                        minHeight = UjsTouchTarget.minimum,
-                                    ),
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_delete),
-                                        contentDescription = stringResource(R.string.cd_delete_device),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+        is PangguaiUiState.Content -> Column {
+            val alarms = (LocalContext.current.applicationContext as UjsBoxApplication).pangguaiAlarms
+            PangguaiAlertStatus(alarms, hasReminder = current.devices.any { it.reminder != null }) {
+                alarms.retry(viewModel.reminderPlan.value)
             }
+            PangguaiDeviceList(
+                content = current,
+                signedIn = authState is PangguaiAuthState.SignedIn,
+                onLogin = { showSmsLoginSheet = true },
+                onScan = { showQrScanner = true },
+                onEvent = viewModel::onEvent,
+                alarms = alarms,
+            )
         }
     }
 
@@ -1533,8 +1325,8 @@ private fun PangguaiLaundryPane(viewModel: PangguaiViewModel) {
 
     if (showQrScanner) {
         QrScannerDialog(
-            title = "扫描胖乖设备二维码",
-            hint = "请对准胖乖生活洗衣机、烘干机或洗鞋机机身二维码。",
+            title = "识别胖乖生活设备",
+            hint = "对准洗衣机、吹风机等设备的机身二维码，每次扫一台。",
             onScanned = { rawContent ->
                 showQrScanner = false
                 viewModel.onEvent(PangguaiUiEvent.BindDeviceByQr(rawContent))
@@ -1569,7 +1361,7 @@ private fun PangguaiSmsLoginSheetContent(
             color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
-            text = "凭据与令牌仅加密保存在 PANGGUAI 命名空间；由于胖乖接口要求服务商签名凭据，未注入签名凭据的公开构建无法拉取在线余额与设备。",
+            text = "验证码仅用于登录胖乖生活，不会保存。登录凭证加密保存在本机。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
