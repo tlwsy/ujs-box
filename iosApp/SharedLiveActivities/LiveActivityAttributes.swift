@@ -1,7 +1,7 @@
 import ActivityKit
 import Foundation
 
-struct CourseLiveActivityAttributes: ActivityAttributes {
+struct CourseLiveActivityAttributes: ActivityAttributes, Sendable {
     struct ContentState: Codable, Hashable, Sendable {
         var courseTitle: String
         var room: String
@@ -15,7 +15,7 @@ struct CourseLiveActivityAttributes: ActivityAttributes {
     var semesterLabel: String
 }
 
-struct WaterLiveActivityAttributes: ActivityAttributes {
+struct WaterLiveActivityAttributes: ActivityAttributes, Sendable {
     struct ContentState: Codable, Hashable, Sendable {
         var deviceId: String
         var channelLabel: String
@@ -30,7 +30,7 @@ struct WaterLiveActivityAttributes: ActivityAttributes {
     var orderId: String
 }
 
-struct BusLiveActivityAttributes: ActivityAttributes {
+struct BusLiveActivityAttributes: ActivityAttributes, Sendable {
     struct ContentState: Codable, Hashable, Sendable {
         var boardingStop: String?
         var stopsAway: Int?

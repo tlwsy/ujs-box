@@ -30,8 +30,8 @@ final class LiveActivityCoordinator {
     func toggleCourseActivity(window: CourseLiveWindow, semesterLabel: String) {
         if activeCourseId == window.courseId {
             activeCourseId = nil
-            Task { @MainActor in
-                await endAllCourseActivities()
+            Task {
+                await LiveActivityBridgeOps.endAllCourseActivities()
             }
             return
         }
@@ -59,24 +59,20 @@ final class LiveActivityCoordinator {
             courseId: targetCourseId,
             semesterLabel: semesterLabel
         )
-        let content = ActivityContent(state: state, staleDate: endDate)
 
         Task { @MainActor in
-            await endAllCourseActivities()
             do {
-                _ = try Activity.request(attributes: attributes, content: content, pushType: nil)
+                try await LiveActivityBridgeOps.replaceCourseActivity(
+                    attributes: attributes,
+                    state: state,
+                    staleDate: endDate
+                )
             } catch {
                 if activeCourseId == targetCourseId {
                     activeCourseId = nil
                 }
                 courseActivityNotice = "暂无法启动课程灵动岛，请稍后重试。"
             }
-        }
-    }
-
-    private func endAllCourseActivities() async {
-        for activity in Activity<CourseLiveActivityAttributes>.activities {
-            await activity.end(nil, dismissalPolicy: .immediate)
         }
     }
 
@@ -99,10 +95,8 @@ final class LiveActivityCoordinator {
         case .idle, .maintenance:
             waterStartDates.removeAll()
             lastWaterStates.removeAll()
-            Task { @MainActor in
-                for activity in Activity<WaterLiveActivityAttributes>.activities {
-                    await activity.end(nil, dismissalPolicy: .immediate)
-                }
+            Task {
+                await LiveActivityBridgeOps.endAllWaterActivities()
             }
         case .loading, .error:
             break
@@ -136,18 +130,13 @@ final class LiveActivityCoordinator {
         lastWaterStates[orderId] = state
 
         let attributes = WaterLiveActivityAttributes(orderId: orderId)
-        let content = ActivityContent(state: state, staleDate: nil)
 
-        Task { @MainActor in
-            let existing = Activity<WaterLiveActivityAttributes>.activities
-            for activity in existing where activity.attributes.orderId != orderId {
-                await activity.end(nil, dismissalPolicy: .immediate)
-            }
-            if let current = existing.first(where: { $0.attributes.orderId == orderId }) {
-                await current.update(content)
-            } else {
-                _ = try? Activity.request(attributes: attributes, content: content, pushType: nil)
-            }
+        Task {
+            await LiveActivityBridgeOps.upsertWaterActivity(
+                orderId: orderId,
+                attributes: attributes,
+                state: state
+            )
         }
     }
 
@@ -166,17 +155,14 @@ final class LiveActivityCoordinator {
             isSettled: true,
             stopTriggerLabel: stopTriggerLabel(session.stopTrigger)
         )
-        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(30))
+        let dismissAt = Date().addingTimeInterval(30)
 
-        Task { @MainActor in
-            let existing = Activity<WaterLiveActivityAttributes>.activities
-            for activity in existing {
-                if activity.attributes.orderId == orderId {
-                    await activity.end(content, dismissalPolicy: .after(Date().addingTimeInterval(30)))
-                } else {
-                    await activity.end(nil, dismissalPolicy: .immediate)
-                }
-            }
+        Task {
+            await LiveActivityBridgeOps.settleWaterActivity(
+                orderId: orderId,
+                state: state,
+                dismissAt: dismissAt
+            )
         }
     }
 
@@ -187,8 +173,8 @@ final class LiveActivityCoordinator {
         if trackedBusLineId == line.lineId {
             trackedBusLineId = nil
             lastBusStates.removeValue(forKey: line.lineId)
-            Task { @MainActor in
-                await endAllBusActivities()
+            Task {
+                await LiveActivityBridgeOps.endAllBusActivities()
             }
             return
         }
@@ -198,24 +184,28 @@ final class LiveActivityCoordinator {
             return
         }
 
+        let targetLineId = line.lineId
         busActivityNotice = nil
-        trackedBusLineId = line.lineId
+        trackedBusLineId = targetLineId
         let state = makeBusContentState(line: line, boardingStop: boardingStop)
-        lastBusStates[line.lineId] = state
+        lastBusStates[targetLineId] = state
 
         let attributes = BusLiveActivityAttributes(
-            lineId: line.lineId,
+            lineId: targetLineId,
             lineNumber: line.lineNumber,
             directionLabel: line.directionLabel
         )
-        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(90))
+        let staleDate = Date().addingTimeInterval(90)
 
         Task { @MainActor in
-            await endAllBusActivities()
             do {
-                _ = try Activity.request(attributes: attributes, content: content, pushType: nil)
+                try await LiveActivityBridgeOps.replaceBusActivity(
+                    attributes: attributes,
+                    state: state,
+                    staleDate: staleDate
+                )
             } catch {
-                if trackedBusLineId == line.lineId {
+                if trackedBusLineId == targetLineId {
                     trackedBusLineId = nil
                 }
                 busActivityNotice = "暂无法启动公交灵动岛，请稍后重试。"
@@ -233,8 +223,7 @@ final class LiveActivityCoordinator {
             return
         }
 
-        guard let active = activeActivities.first else { return }
-        let lineId = active.attributes.lineId
+        guard let lineId = activeActivities.first?.attributes.lineId else { return }
         if trackedBusLineId != lineId {
             trackedBusLineId = lineId
         }
@@ -247,15 +236,13 @@ final class LiveActivityCoordinator {
         guard lastBusStates[lineId] != nextState else { return }
         lastBusStates[lineId] = nextState
 
-        let updatedContent = ActivityContent(state: nextState, staleDate: Date().addingTimeInterval(90))
-        Task { @MainActor in
-            await active.update(updatedContent)
-        }
-    }
-
-    private func endAllBusActivities() async {
-        for activity in Activity<BusLiveActivityAttributes>.activities {
-            await activity.end(nil, dismissalPolicy: .immediate)
+        let staleDate = Date().addingTimeInterval(90)
+        Task {
+            await LiveActivityBridgeOps.updateBusActivity(
+                lineId: lineId,
+                state: nextState,
+                staleDate: staleDate
+            )
         }
     }
 
@@ -335,5 +322,93 @@ final class LiveActivityCoordinator {
             components.minute ?? 0,
             components.second ?? 0
         )
+    }
+}
+
+/// Runs ActivityKit async mutations outside `@MainActor` so non-`Sendable` `Activity` handles never cross isolation domains.
+private enum LiveActivityBridgeOps {
+    static func replaceCourseActivity(
+        attributes: CourseLiveActivityAttributes,
+        state: CourseLiveActivityAttributes.ContentState,
+        staleDate: Date
+    ) async throws {
+        await endAllCourseActivities()
+        let content = ActivityContent(state: state, staleDate: staleDate)
+        _ = try Activity.request(attributes: attributes, content: content, pushType: nil)
+    }
+
+    static func endAllCourseActivities() async {
+        for activity in Activity<CourseLiveActivityAttributes>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
+
+    static func upsertWaterActivity(
+        orderId: String,
+        attributes: WaterLiveActivityAttributes,
+        state: WaterLiveActivityAttributes.ContentState
+    ) async {
+        let content = ActivityContent(state: state, staleDate: nil)
+        var matched = false
+        for activity in Activity<WaterLiveActivityAttributes>.activities {
+            if activity.attributes.orderId == orderId, !matched {
+                matched = true
+                await activity.update(content)
+            } else {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+        if !matched {
+            _ = try? Activity.request(attributes: attributes, content: content, pushType: nil)
+        }
+    }
+
+    static func settleWaterActivity(
+        orderId: String,
+        state: WaterLiveActivityAttributes.ContentState,
+        dismissAt: Date
+    ) async {
+        let content = ActivityContent(state: state, staleDate: dismissAt)
+        for activity in Activity<WaterLiveActivityAttributes>.activities {
+            if activity.attributes.orderId == orderId {
+                await activity.end(content, dismissalPolicy: .after(dismissAt))
+            } else {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+    }
+
+    static func endAllWaterActivities() async {
+        for activity in Activity<WaterLiveActivityAttributes>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
+
+    static func replaceBusActivity(
+        attributes: BusLiveActivityAttributes,
+        state: BusLiveActivityAttributes.ContentState,
+        staleDate: Date
+    ) async throws {
+        await endAllBusActivities()
+        let content = ActivityContent(state: state, staleDate: staleDate)
+        _ = try Activity.request(attributes: attributes, content: content, pushType: nil)
+    }
+
+    static func updateBusActivity(
+        lineId: String,
+        state: BusLiveActivityAttributes.ContentState,
+        staleDate: Date
+    ) async {
+        let content = ActivityContent(state: state, staleDate: staleDate)
+        for activity in Activity<BusLiveActivityAttributes>.activities
+            where activity.attributes.lineId == lineId {
+            await activity.update(content)
+        }
+    }
+
+    static func endAllBusActivities() async {
+        for activity in Activity<BusLiveActivityAttributes>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
     }
 }
