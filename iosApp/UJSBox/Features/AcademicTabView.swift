@@ -689,7 +689,7 @@ private struct TimetableSlotCardButton: View {
                 }
             }
             .padding(UjsSpacing.xs)
-            .frame(maxWidth: .infinity, height: cardHeight, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: cardHeight, maxHeight: cardHeight, alignment: .topLeading)
             .background(
                 tone,
                 in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
