@@ -557,98 +557,146 @@ private struct TimetableGridView: View {
 
             ScrollView {
                 HStack(alignment: .top, spacing: UjsSpacing.xs) {
-                    VStack(spacing: 0) {
-                        ForEach(1...11, id: \.self) { period in
-                            VStack(spacing: UjsSpacing.xs) {
-                                Text("\(period)")
-                                    .font(.caption.weight(.medium))
-                                    .monospacedDigit()
-                                Text(UjsClassSchedule.shared.periodStartLabel(period: Int32(period), month: shanghaiMonth))
-                                    .font(.caption2)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(width: gutterWidth, height: periodHeight)
-                        }
-                    }
+                    TimetablePeriodGutterView(
+                        shanghaiMonth: shanghaiMonth,
+                        gutterWidth: gutterWidth,
+                        periodHeight: periodHeight
+                    )
 
                     ForEach(weekdays, id: \.self) { day in
-                        let isToday = day == todayWeekday
-                        let slots = groupOverlappingCourses(visibleCourses.filter { $0.weekday == day })
-
-                        ZStack(alignment: .topLeading) {
-                            VStack(spacing: 0) {
-                                ForEach(1...11, id: \.self) { _ in
-                                    VStack(spacing: 0) {
-                                        Divider().opacity(0.45)
-                                        Spacer()
-                                    }
-                                    .frame(height: periodHeight)
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .background(isToday ? Color.accentColor.opacity(0.06) : Color.clear)
-
-                            ForEach(slots) { slot in
-                                let primary = slot.courses[0]
-                                let span = max(1, slot.lastPeriod - slot.firstPeriod + 1)
-                                let tone = UjsSemanticColors.courseTones[
-                                    courseToneIndex(primary.title, count: UjsSemanticColors.courseTones.count)
-                                ]
-                                Button {
-                                    if slot.courses.count == 1 {
-                                        onSelectCourse(primary)
-                                    } else {
-                                        onSelectOverlap(slot.courses)
-                                    }
-                                } label: {
-                                    ZStack(alignment: .bottomTrailing) {
-                                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                                            Text(primary.title)
-                                                .font(.caption2.weight(.semibold))
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(span >= 2 ? 3 : 1)
-                                                .multilineTextAlignment(.leading)
-
-                                            if !primary.room.isEmpty {
-                                                Text(primary.room)
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(span >= 2 ? 2 : 1)
-                                            }
-                                            Spacer(minLength: 0)
-                                        }
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-                                        if slot.courses.count > 1 {
-                                            Text("+\(slot.courses.count - 1)")
-                                                .font(.caption2.weight(.semibold))
-                                                .monospacedDigit()
-                                                .padding(.horizontal, UjsSpacing.xs)
-                                                .background(
-                                                    UjsSemanticColors.surfaceSecondary.opacity(0.85),
-                                                    in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
-                                                )
-                                        }
-                                    }
-                                    .padding(UjsSpacing.xs)
-                                    .frame(maxWidth: .infinity, height: CGFloat(span) * periodHeight - UjsSpacing.xs, alignment: .topLeading)
-                                    .background(
-                                        tone,
-                                        in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .padding(.top, CGFloat(slot.firstPeriod - 1) * periodHeight)
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
+                        TimetableDayColumnView(
+                            isToday: day == todayWeekday,
+                            slots: groupOverlappingCourses(visibleCourses.filter { $0.weekday == day }),
+                            periodHeight: periodHeight,
+                            onSelectCourse: onSelectCourse,
+                            onSelectOverlap: onSelectOverlap
+                        )
                     }
                 }
                 .padding(.horizontal, UjsSpacing.sm)
                 .padding(.bottom, UjsSpacing.lg)
             }
         }
+    }
+}
+
+private struct TimetablePeriodGutterView: View {
+    let shanghaiMonth: Int32
+    let gutterWidth: CGFloat
+    let periodHeight: CGFloat
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(1...11, id: \.self) { period in
+                VStack(spacing: UjsSpacing.xs) {
+                    Text("\(period)")
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                    Text(UjsClassSchedule.shared.periodStartLabel(period: Int32(period), month: shanghaiMonth))
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .frame(width: gutterWidth, height: periodHeight)
+            }
+        }
+    }
+}
+
+private struct TimetableDayColumnView: View {
+    let isToday: Bool
+    let slots: [CourseGridSlot]
+    let periodHeight: CGFloat
+    let onSelectCourse: (CourseBlockSummary) -> Void
+    let onSelectOverlap: ([CourseBlockSummary]) -> Void
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                ForEach(1...11, id: \.self) { _ in
+                    VStack(spacing: 0) {
+                        Divider().opacity(0.45)
+                        Spacer()
+                    }
+                    .frame(height: periodHeight)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .background(isToday ? Color.accentColor.opacity(0.06) : Color.clear)
+
+            ForEach(slots) { slot in
+                TimetableSlotCardButton(
+                    slot: slot,
+                    periodHeight: periodHeight,
+                    onSelectCourse: onSelectCourse,
+                    onSelectOverlap: onSelectOverlap
+                )
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct TimetableSlotCardButton: View {
+    let slot: CourseGridSlot
+    let periodHeight: CGFloat
+    let onSelectCourse: (CourseBlockSummary) -> Void
+    let onSelectOverlap: ([CourseBlockSummary]) -> Void
+
+    var body: some View {
+        let primary = slot.courses[0]
+        let span = max(1, slot.lastPeriod - slot.firstPeriod + 1)
+        let extraCount = slot.courses.count - 1
+        let cardHeight = CGFloat(span) * periodHeight - UjsSpacing.xs
+        let topOffset = CGFloat(slot.firstPeriod - 1) * periodHeight
+        let toneIndex = courseToneIndex(primary.title, count: UjsSemanticColors.courseTones.count)
+        let tone = UjsSemanticColors.courseTones[toneIndex]
+
+        Button {
+            if slot.courses.count == 1 {
+                onSelectCourse(primary)
+            } else {
+                onSelectOverlap(slot.courses)
+            }
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                    Text(primary.title)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(span >= 2 ? 3 : 1)
+                        .multilineTextAlignment(.leading)
+
+                    if !primary.room.isEmpty {
+                        Text(primary.room)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(span >= 2 ? 2 : 1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                if extraCount > 0 {
+                    Text("+\(extraCount)")
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .padding(.horizontal, UjsSpacing.xs)
+                        .background(
+                            UjsSemanticColors.surfaceSecondary.opacity(0.85),
+                            in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                        )
+                }
+            }
+            .padding(UjsSpacing.xs)
+            .frame(maxWidth: .infinity, height: cardHeight, alignment: .topLeading)
+            .background(
+                tone,
+                in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+        .padding(.top, topOffset)
     }
 }
 
