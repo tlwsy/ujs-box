@@ -4,12 +4,15 @@ import com.ujsbox.core.common.DomainError
 import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusFailure
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.test.*
 import kotlin.time.Instant
 
@@ -202,7 +205,11 @@ class AcademicViewModelTest {
             savedReminders.value = settings
         }
         var cachedSnapshot: AcademicSnapshot? = null
-        override suspend fun cached(term: AcademicTerm): AcademicSnapshot? = cachedSnapshot
+        val firstCacheRead = CompletableDeferred<Unit>()
+        override suspend fun cached(term: AcademicTerm): AcademicSnapshot? {
+            firstCacheRead.complete(Unit)
+            return cachedSnapshot
+        }
         override suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean): AcademicSnapshot {
             refreshCount++
             lastIgnoreVpnConflict = ignoreVpnConflict
@@ -361,7 +368,9 @@ class AcademicViewModelTest {
             assertEquals(snapshot, vm.widgetSnapshot.value)
             assertEquals(plan, vm.reminderPlan.value)
             repo.cacheScope.value = "two"
-            vm.reminderPlan.first { it.ready && it.alerts.isEmpty() }
+            // An empty plan confirms removal of the previous profile, not completion of the new load.
+            vm.state.first { it is AcademicUiState.VpnConflict }
+            assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
             assertNull(vm.widgetSnapshot.value)
             vm.onEvent(AcademicUiEvent.RefreshTimeOutputs)
             assertNull(vm.widgetSnapshot.value)
@@ -372,8 +381,8 @@ class AcademicViewModelTest {
             assertNotNull(vm.widgetSnapshot.value)
             repo.cacheScope.value = null
             vm.state.first { it is AcademicUiState.Empty }
-            assertNull(vm.widgetSnapshot.value)
-            assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
+            vm.widgetSnapshot.first { it == null }
+            assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.first { it.ready && it.alerts.isEmpty() })
         }
     }
 
@@ -404,13 +413,21 @@ class AcademicViewModelTest {
 
     @Test fun signedOutColdStartConfirmsCancellationWithoutFetching() = runBlocking {
         withTimeout(5000) {
-            val repo = FakeRepository().apply { cacheScope.value = null }
-            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
-            vm.reminderPlan.first { it.ready }
-            assertIs<AcademicUiState.Empty>(vm.state.value)
-            assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
-            vm.onEvent(AcademicUiEvent.Refresh)
-            assertIs<DomainError.AuthExpired>(assertIs<AcademicUiState.Error>(vm.state.value).error)
+            val repo = FakeRepository().apply {
+                cacheScope.value = null
+                sessionState.value = CampusAuthSessionState.SignedOut
+            }
+            // Queue VM jobs on the test loop, but dispatch Refresh inline as soon as the plan is
+            // published. A second startup refresh would cancel that queued manual intent.
+            val dispatcher = assertIs<CoroutineDispatcher>(coroutineContext[ContinuationInterceptor])
+            val vm = AcademicViewModel(repo, dispatcher) { monday }
+            withContext(Dispatchers.Unconfined) {
+                assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.first { it.ready })
+                assertIs<AcademicUiState.Empty>(vm.state.value)
+                vm.onEvent(AcademicUiEvent.Refresh)
+            }
+            val error = assertIs<AcademicUiState.Error>(vm.state.first { it is AcademicUiState.Error })
+            assertIs<DomainError.AuthExpired>(error.error)
             assertNull(vm.widgetSnapshot.value)
             assertEquals(0, repo.refreshCount)
         }
@@ -538,6 +555,7 @@ class AcademicViewModelTest {
             assertTrue(vm.content().needsReauth)
             repo.refreshOverride = { throw CampusFailure(DomainError.NetworkUnavailable) }
             vm.onEvent(AcademicUiEvent.Refresh)
+            vm.state.first { it is AcademicUiState.Content && !it.isRefreshing && "刷新失败" in it.inlineNotice.orEmpty() }
             assertFalse(vm.content().needsReauth)
             assertTrue(vm.content().isOfflineCached)
         }
@@ -584,7 +602,7 @@ class AcademicViewModelTest {
         withTimeout(5000) {
             val repo = FakeRepository().apply { sessionState.value = CampusAuthSessionState.SignedOut }
             val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
-            repo.sessionState.subscriptionCount.first { it > 0 }
+            repo.firstCacheRead.await()
             assertIs<AcademicUiState.Empty>(vm.state.value)
             repo.sessionState.value = CampusAuthSessionState.Expired
             vm.state.first { it is AcademicUiState.Error && it.error is DomainError.AuthExpired }
@@ -710,7 +728,7 @@ class AcademicViewModelTest {
         }
     }
 
-    @Test fun archiveAndAccountChangesNeverReuseActiveEdits() = runBlocking {
+    @Test fun archiveAndAccountChangesNeverReuseActiveEdits() = runBlocking<Unit> {
         withTimeout(5000) {
             var now = monday - 4 * 3600
             val repo = FakeRepository()
@@ -754,7 +772,7 @@ class AcademicViewModelTest {
             assertEquals("另一个账号", repo.overlays["two" to vm.content().selectedTerm]?.customCourses?.single()?.title)
             repo.cacheScope.value = null
             vm.state.first { it is AcademicUiState.Empty }
-            assertNull(vm.widgetSnapshot.value)
+            vm.widgetSnapshot.first { it == null }
         }
     }
 
@@ -854,7 +872,7 @@ class AcademicViewModelTest {
             vm.onEvent(AcademicUiEvent.ImportFriendTimetable(friendCode()))
             val saved = vm.content().friendTimetables
             vm.onEvent(AcademicUiEvent.Refresh)
-            vm.state.first { it is AcademicUiState.Content }
+            vm.state.first { it is AcademicUiState.Content && !it.isRefreshing }
             assertEquals(saved, vm.content().friendTimetables)
             vm.onEvent(AcademicUiEvent.SelectTerm(2025, "3"))
             vm.state.first { it is AcademicUiState.Content && it.selectedTerm.academicYear == 2025 }

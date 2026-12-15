@@ -100,6 +100,7 @@ class AcademicViewModel internal constructor(
     private var debug = false
     private var activeTermSource: TermSource? = null
     private var reminderSettings = CourseReminderSettings()
+    private var observedScopes: StateFlow<String?>? = null
     private var scopeConfirmed = false
     private var activeTab = AcademicTab.TIMETABLE
     private var term = AcademicTerm.current(UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds()))
@@ -117,14 +118,16 @@ class AcademicViewModel internal constructor(
             try {
                 // The first scope read can touch the platform's encrypted storage.
                 val scopes = withContext(Dispatchers.Default) { repository.cacheScope }
+                observedScopes = scopes
                 combine(scopes, repository.sessionState) { scope, auth -> scope to auth }
                     .distinctUntilChanged().collect { (scope, auth) ->
                         if (scopes.value != scope || repository.sessionState.value != auth) return@collect
+                        // Session-only changes cannot refresh a missing profile or supersede its login prompt.
+                        if (scope == null && scopeConfirmed && settingsScope == null) return@collect
                         // A manual sync can itself revalidate CAS. Do not cancel and replay that request.
                         if (scopeConfirmed && settingsScope == scope && load?.isActive == true &&
                             auth == CampusAuthSessionState.Authenticated) return@collect
                         if (auth != CampusAuthSessionState.Authenticated) liveSyncedKey = null
-                        confirmScope(scope)
                         refresh(ignore = false, manual = false)
                     }
             } catch (cancel: CancellationException) { throw cancel }
@@ -364,18 +367,25 @@ class AcademicViewModel internal constructor(
         }
     }
 
-    private fun confirmScope(scope: String?) {
-        if (scopeConfirmed && settingsScope == scope) return
-        // On a cold start with a signed-in account, keep the platform's existing schedule until data arrives.
-        if (scopeConfirmed || scope == null || activeTermSource != null) clearTimeOutputs()
-        scopeConfirmed = true
-        settingsScope = scope
-        screen.value = AcademicUiState.Empty
-        resetTermData()
-        prefs = TimetableDisplayPrefs()
-        calendar = UjsAcademicCalendar.defaultConfigFor(term)
-        reminderSettings = CourseReminderSettings()
-        selectedWeek = null
+    private fun confirmScope(scope: String?, manual: Boolean) {
+        val changed = !scopeConfirmed || settingsScope != scope
+        if (!changed && scope != null) return
+        // Keep an existing platform schedule until a signed-in cold start has loaded its data.
+        val clearOutputs = changed && (scopeConfirmed || scope == null || activeTermSource != null)
+        if (changed) {
+            scopeConfirmed = true
+            settingsScope = scope
+            resetTermData()
+            prefs = TimetableDisplayPrefs()
+            calendar = UjsAcademicCalendar.defaultConfigFor(term)
+            reminderSettings = CourseReminderSettings()
+            selectedWeek = null
+        }
+        screen.value = if (scope == null && manual)
+            AcademicUiState.Error(DomainError.AuthExpired("请先登录统一身份认证后再同步教务数据"))
+        else AcademicUiState.Empty
+        // A ready cancellation plan may immediately trigger another intent. Publish it last.
+        if (clearOutputs) clearTimeOutputs()
     }
 
     private fun clearTimeOutputs() {
@@ -474,19 +484,16 @@ class AcademicViewModel internal constructor(
         // Register before dispatch: an immediate repository callback can change sessionState inline.
         load = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val scope = try {
-                if (scopeConfirmed) repo.cacheScope.value else withContext(Dispatchers.Default) { repo.cacheScope.value }
+                (observedScopes ?: withContext(Dispatchers.Default) { repo.cacheScope }).value
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {
                 screen.value = AcademicUiState.Error(DomainError.Unknown("无法读取本机校园会话"))
                 return@launch
             }
             if (repo.cacheScope.value != scope || selectedTerm != term) return@launch
-            confirmScope(scope)
-            if (scope == null) {
-                screen.value = if (manual) AcademicUiState.Error(DomainError.AuthExpired("请先登录统一身份认证后再同步教务数据"))
-                    else AcademicUiState.Empty
-                return@launch
-            }
+            confirmScope(scope, manual)
+            if (scope == null) return@launch
+            ensureActive()
             val key = scope to selectedTerm
             fun stillCurrent(): Boolean {
                 ensureActive()
@@ -526,7 +533,7 @@ class AcademicViewModel internal constructor(
                     expired -> AcademicUiState.Error(DomainError.AuthExpired("该学期暂无本地缓存，请重新登录统一身份认证后同步"))
                     else -> AcademicUiState.Empty
                 }
-                if (!sync) return@launch
+                if (!sync || !stillCurrent()) return@launch
                 val fresh = repo.refresh(selectedTerm, ignore)
                 if (!stillCurrent()) return@launch
                 liveSyncedKey = key
