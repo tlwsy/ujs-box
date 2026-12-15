@@ -37,6 +37,8 @@ data class TodayScheduleSummary(
     val phase: TodaySchedulePhase, val course: CourseBlockSummary? = null, val clockSlot: CourseClockSlot? = null,
     val liveWindow: CourseLiveWindow? = null, val staggerBadge: String? = null,
     val transitionHint: CourseTransitionHint? = null, val remainingCount: Int = 0, val totalCountToday: Int = 0,
+    val displayTitle: String = course?.title?.let(CourseTitleFormatter::compactTitle).orEmpty(),
+    val isExam: Boolean = false, val note: String? = null, val renderedItem: RenderedCourseItem? = null,
 )
 
 /** 校办〔2026〕6号、17号. All dates and bells use the campus time zone, not the device zone. */
@@ -59,8 +61,10 @@ object UjsClassSchedule {
         if (firstPeriod !in 1..11 || periodCount !in 1..(12 - firstPeriod)) return null
         val start = startMinute(firstPeriod, room, month)
         val end = startMinute(firstPeriod + periodCount - 1, room, month) + PERIOD_MINUTES
-        return CourseClockSlot(start.clockText(), end.clockText(), start, end)
+        return clockSlot(start, end)
     }
+
+    internal fun clockSlot(start: Int, end: Int) = CourseClockSlot(start.clockText(), end.clockText(), start, end)
 
     fun buildingOffsetMinutes(period: Int, room: String): Int = when (period) {
         3, 4 -> when {
@@ -121,7 +125,14 @@ object UjsClassSchedule {
     ): CourseTransitionHint? {
         val before = slotForCourse(previous.firstPeriod, previous.periodCount, previous.room, month) ?: return null
         val after = slotForCourse(next.firstPeriod, next.periodCount, next.room, month) ?: return null
-        val gap = after.startMinuteOfDay - before.endMinuteOfDay
+        return transition(previous, next, after.startMinuteOfDay - before.endMinuteOfDay)
+    }
+
+    internal fun transitionBetween(previous: RenderedCourseItem, next: RenderedCourseItem): CourseTransitionHint =
+        transition(previous.course, next.course,
+            requireNotNull(next.clockSlot).startMinuteOfDay - requireNotNull(previous.clockSlot).endMinuteOfDay)
+
+    private fun transition(previous: CourseBlockSummary, next: CourseBlockSummary, gap: Int): CourseTransitionHint {
         val from = buildingZone(previous.room)
         val to = buildingZone(next.room)
         val cross = from != null && to != null && from != to && gap in 0..90
@@ -136,37 +147,26 @@ object UjsClassSchedule {
     fun summarizeToday(
         courses: List<CourseBlockSummary>, termConfig: TermCalendarConfig,
         nowEpochSeconds: Long = Clock.System.now().epochSeconds,
+        overlay: TimetableOverlayStoreData = TimetableOverlayStoreData(), exams: List<ExamItem> = emptyList(),
+        displayPrefs: TimetableDisplayPrefs = TimetableDisplayPrefs(),
     ): TodayScheduleSummary {
         val today = UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds)
-        val empty = TodayScheduleSummary(TodaySchedulePhase.NO_CLASS_TODAY)
-        val scheduled = scheduledCourses(courses, UjsAcademicCalendar.dayHeader(termConfig, today))
-        if (scheduled.isEmpty()) return empty
-        val index = scheduled.indexOfFirst { epochSeconds(today, it.slot.endMinuteOfDay) >= nowEpochSeconds }
+        val projection = TimetableMerger.Projection(courses, termConfig, overlay, exams, displayPrefs)
+        val scheduled = projection.scheduled(projection.header(today))
+        if (scheduled.isEmpty()) return TodayScheduleSummary(TodaySchedulePhase.NO_CLASS_TODAY)
+        fun unfinished(item: RenderedCourseItem) = epochSeconds(today, requireNotNull(item.clockSlot).endMinuteOfDay) >= nowEpochSeconds
+        val index = scheduled.indexOfFirst(::unfinished)
         if (index < 0) return TodayScheduleSummary(TodaySchedulePhase.FINISHED, totalCountToday = scheduled.size)
-        val (course, slot) = scheduled[index]
-        val live = window(course, slot, today, nowEpochSeconds)
-        val month = today.month.number
+        val item = scheduled[index]
+        val slot = requireNotNull(item.clockSlot)
+        val live = window(item.course, slot, today, nowEpochSeconds)
         return TodayScheduleSummary(
             phase = if (live.isOngoing) TodaySchedulePhase.ONGOING else TodaySchedulePhase.UPCOMING,
-            course = course, clockSlot = slot,
-            liveWindow = live, staggerBadge = staggerBadge(course.firstPeriod, course.room),
-            transitionHint = scheduled.getOrNull(index - 1)?.let { transitionBetween(it.course, course, month) },
-            remainingCount = scheduled.count { epochSeconds(today, it.slot.endMinuteOfDay) >= nowEpochSeconds }, totalCountToday = scheduled.size,
+            course = item.course, clockSlot = slot, liveWindow = live, staggerBadge = item.staggerBadge,
+            transitionHint = scheduled.getOrNull(index - 1)?.let { transitionBetween(it, item) },
+            remainingCount = scheduled.count(::unfinished), totalCountToday = scheduled.size,
+            displayTitle = item.displayTitle, isExam = item.kind == CourseSlotKind.EXAM, note = item.note, renderedItem = item,
         )
-    }
-
-    internal data class ScheduledCourse(val course: CourseBlockSummary, val slot: CourseClockSlot)
-
-    internal fun scheduledCourses(courses: List<CourseBlockSummary>, header: WeekDayHeader): List<ScheduledCourse> {
-        val week = header.effectiveSourceWeek ?: return emptyList()
-        return courses.asSequence()
-            .filter { it.weekday == header.effectiveSourceWeekday && it.isActiveIn(week) }
-            .mapNotNull { course ->
-                slotForCourse(course.firstPeriod, course.periodCount, course.room, header.month)?.let { ScheduledCourse(course, it) }
-            }
-            .sortedWith(compareBy({ it.slot.startMinuteOfDay }, { it.course.firstPeriod }, { it.course.courseId },
-                { it.course.room }, { it.course.title }, { it.course.periodCount }))
-            .toList()
     }
 
     internal fun periodLabel(first: Int, count: Int) = if (count == 1) "第${first}节" else "第$first-${first + count - 1}节"

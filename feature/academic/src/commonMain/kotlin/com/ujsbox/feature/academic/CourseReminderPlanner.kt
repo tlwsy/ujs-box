@@ -43,6 +43,8 @@ object CourseReminderPlanner {
     fun buildPlan(
         courses: List<CourseBlockSummary>, termConfig: TermCalendarConfig, settings: CourseReminderSettings,
         nowEpochSeconds: Long = Clock.System.now().epochSeconds, horizonDays: Int = 7, maxAlerts: Int = MAX_ALERTS,
+        overlay: TimetableOverlayStoreData = TimetableOverlayStoreData(), exams: List<ExamItem> = emptyList(),
+        displayPrefs: TimetableDisplayPrefs = TimetableDisplayPrefs(),
     ): CourseReminderPlan {
         val limit = maxAlerts.coerceIn(0, MAX_ALERTS)
         if (limit == 0 || (!settings.enabled && !settings.eveningDigestEnabled)) {
@@ -50,11 +52,12 @@ object CourseReminderPlanner {
         }
         val safe = settings.sanitized()
         val today = UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds)
+        val projection = TimetableMerger.Projection(courses, termConfig, overlay, exams, displayPrefs)
         val alerts = mutableListOf<CourseAlert>()
         // Visit each teaching date once. Its digest belongs to the previous evening, never yesterday.
         for (offset in 0..horizonDays.coerceIn(1, 14)) {
             val date = today.plus(offset, DateTimeUnit.DAY)
-            val day = timetableDay(courses, termConfig, date)
+            val day = projection.timetableDay(date)
             val first = day.items.firstOrNull() ?: continue
             if (safe.eveningDigestEnabled && offset > 0) {
                 val evening = today.plus(offset - 1, DateTimeUnit.DAY)
@@ -66,7 +69,8 @@ object CourseReminderPlanner {
             for (item in day.items) {
                 if (safe.onlyFirstClassOfDay && item.startEpochSeconds != first.startEpochSeconds) break
                 // Assign before filtering expired alerts: a later duplicate must retain its key as time advances.
-                val base = "course:${day.header.dateIso}:${item.firstPeriod}:${item.courseId}"
+                val prefix = if (item.isExam) "exam" else "course"
+                val base = "$prefix:${day.header.dateIso}:${item.firstPeriod}:${item.courseId}"
                 var key = base
                 var occurrence = 1
                 while (!keys.add(key)) key = "$base:${++occurrence}"
@@ -80,10 +84,10 @@ object CourseReminderPlanner {
 
     private fun preClass(item: WidgetCourseItem, key: String, fireAt: Long) = CourseAlert(
         key = key, fireAtMillis = fireAt, validUntilMillis = item.startEpochSeconds * 1000L,
-        title = "即将上课 · ${item.displayTitle}",
+        title = if (item.isExam) "即将考试 · ${item.displayTitle}" else "即将上课 · ${item.displayTitle}",
         body = listOfNotNull(
             "${item.startText}-${item.endText}", item.room.ifBlank { "地点待定" },
-            item.staggerBadge, item.transitionHintLabel,
+            item.staggerBadge, item.transitionHintLabel, item.note?.takeIf { item.isExam },
         ).joinToString(" · "),
     )
 

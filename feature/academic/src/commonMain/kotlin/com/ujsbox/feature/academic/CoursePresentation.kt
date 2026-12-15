@@ -14,7 +14,14 @@ data class TimetableDisplayPrefs(
     val weekendDisplayMode: WeekendDisplayMode = WeekendDisplayMode.AUTO,
     val eveningDisplayMode: EveningDisplayMode = EveningDisplayMode.AUTO,
     val showClockTimeOnGrid: Boolean = true,
-)
+    val showExamOverlay: Boolean = true,
+    val hideCancelledCourses: Boolean = false,
+) {
+    // Keep the Phase 2 Swift initializer; Kotlin default arguments are not Swift default arguments.
+    constructor(showNonCurrentWeekCourses: Boolean, gridDensity: TimetableGridDensity,
+        weekendDisplayMode: WeekendDisplayMode, eveningDisplayMode: EveningDisplayMode, showClockTimeOnGrid: Boolean) :
+        this(showNonCurrentWeekCourses, gridDensity, weekendDisplayMode, eveningDisplayMode, showClockTimeOnGrid, true, false)
+}
 
 object CourseTitleFormatter {
     private val annotations = Regex("""(?:\s*[（(]\s*(?:理论|必修|选修|限选|任选)\s*[）)])+$""")
@@ -43,11 +50,26 @@ object CourseTitleFormatter {
     }
 }
 
-enum class CourseSlotKind { ACTIVE, GHOST }
+enum class CourseSlotKind { ACTIVE, GHOST, CANCELLED, EXAM }
+enum class RenderedItemOrigin { OFFICIAL, CUSTOM, EXAM }
+
+internal val CourseSlotKind.actionable get() = this == CourseSlotKind.ACTIVE || this == CourseSlotKind.EXAM
+
+private val CourseSlotKind.priority get() = when (this) {
+    CourseSlotKind.EXAM -> 0
+    CourseSlotKind.ACTIVE -> 1
+    CourseSlotKind.CANCELLED -> 2
+    CourseSlotKind.GHOST -> 3
+}
 
 data class RenderedCourseItem(
     val course: CourseBlockSummary, val displayTitle: String, val clockSlot: CourseClockSlot?, val staggerBadge: String?,
     val toneIndex: Int, val kind: CourseSlotKind, val isPassedToday: Boolean,
+    val origin: RenderedItemOrigin = RenderedItemOrigin.OFFICIAL,
+    val targetCourseKey: String? = null, val customCourseId: String? = null, val examItem: ExamItem? = null,
+    val note: String? = null, val hasOverride: Boolean = false, val hasSingleWeekOverride: Boolean = false,
+    val isRescheduled: Boolean = false, val originalTitle: String = course.title, val originalRoom: String = course.room,
+    val effectiveSourceWeek: Int? = null,
 )
 
 data class RenderedGridSlot(
@@ -63,31 +85,27 @@ data class RenderedWeekTimetable(
 )
 
 object TimetableWeekProjector {
+    // Phase 2 Swift pager compatibility.
+    fun project(
+        courses: List<CourseBlockSummary>, termConfig: TermCalendarConfig, selectedWeek: Int,
+        displayPrefs: TimetableDisplayPrefs, nowEpochSeconds: Long,
+    ): RenderedWeekTimetable = project(courses, termConfig, selectedWeek, displayPrefs, nowEpochSeconds,
+        TimetableOverlayStoreData(), emptyList())
+
     fun project(
         courses: List<CourseBlockSummary>, termConfig: TermCalendarConfig, selectedWeek: Int,
         displayPrefs: TimetableDisplayPrefs, nowEpochSeconds: Long = Clock.System.now().epochSeconds,
+        overlay: TimetableOverlayStoreData = TimetableOverlayStoreData(), exams: List<ExamItem> = emptyList(),
     ): RenderedWeekTimetable {
         val today = UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds)
         val minute = UjsClassSchedule.currentShanghaiMinuteOfDay(nowEpochSeconds)
         val week = selectedWeek.coerceIn(1, 30)
-        val headers = UjsAcademicCalendar.weekDaysFor(termConfig, week, today)
-        val byDay = courses.groupBy { it.weekday }
+        val projection = TimetableMerger.Projection(courses, termConfig, overlay, exams, displayPrefs)
+        val headers = UjsAcademicCalendar.weekDaysFor(projection.calendar, week, today)
         var activeCount = 0
         val columns = headers.map { header ->
-            val items = byDay[header.effectiveSourceWeekday].orEmpty().mapNotNull { course ->
-                val active = course.isActiveIn(header.effectiveSourceWeek ?: return@mapNotNull null)
-                if (!active && !displayPrefs.showNonCurrentWeekCourses) return@mapNotNull null
-                val clock = UjsClassSchedule.slotForCourse(course.firstPeriod, course.periodCount, course.room, header.month)
-                    ?: return@mapNotNull null // No grid coordinates for periods outside 1..11.
-                if (active) activeCount++
-                RenderedCourseItem(
-                    course, CourseTitleFormatter.compactTitle(course.title), clock,
-                    UjsClassSchedule.staggerBadge(course.firstPeriod, course.room),
-                    CourseTitleFormatter.stableToneIndex(course.title),
-                    if (active) CourseSlotKind.ACTIVE else CourseSlotKind.GHOST,
-                    header.isToday && clock.endMinuteOfDay < minute,
-                )
-            }
+            val items = projection.items(header, minute)
+            activeCount += items.count { it.kind.actionable }
             RenderedDayColumn(header, mergeSlots(header, items))
         }
         val weekend = columns.drop(5).any { it.slots.isNotEmpty() }
@@ -118,11 +136,11 @@ object TimetableWeekProjector {
                 last = maxOf(last, course.firstPeriod + course.periodCount - 1)
             }
             val group = sorted.subList(start, end).sortedWith(
-                compareBy<RenderedCourseItem> { it.kind == CourseSlotKind.GHOST }
+                compareBy<RenderedCourseItem> { it.kind.priority }
                     .thenBy { it.course.firstPeriod }.thenByDescending { it.course.periodCount }
             )
             add(RenderedGridSlot("${header.dateIso}:$first-$last", header.weekday, first, last,
-                group.first(), group, group.first().kind == CourseSlotKind.ACTIVE))
+                group.first(), group, group.first().kind.actionable))
             start = end
         }
     }

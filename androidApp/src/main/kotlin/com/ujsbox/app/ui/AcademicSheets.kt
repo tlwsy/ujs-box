@@ -21,6 +21,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -51,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -74,10 +76,13 @@ import com.ujsbox.feature.academic.CourseBlockSummary
 import com.ujsbox.feature.academic.CourseReminderSettings
 import com.ujsbox.feature.academic.CourseSlotKind
 import com.ujsbox.feature.academic.CourseTransitionHint
+import com.ujsbox.feature.academic.CustomCourseEntry
 import com.ujsbox.feature.academic.EveningDisplayMode
 import com.ujsbox.feature.academic.RenderedCourseItem
+import com.ujsbox.feature.academic.RenderedItemOrigin
 import com.ujsbox.feature.academic.TimetableDisplayPrefs
 import com.ujsbox.feature.academic.TimetableGridDensity
+import com.ujsbox.feature.academic.TimetableOverlayStoreData
 import com.ujsbox.feature.academic.UjsClassSchedule
 import com.ujsbox.feature.academic.WeekendDisplayMode
 import kotlin.math.abs
@@ -86,26 +91,45 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CourseDetailSheet(
-    course: CourseBlockSummary,
+    item: RenderedCourseItem,
     selectedWeek: Int,
     allCourses: List<CourseBlockSummary>,
+    overlay: TimetableOverlayStoreData,
     currentMonth: Int,
+    onOpenSingleWeekOverride: (RenderedCourseItem, Int) -> Unit,
+    onOpenStyleOverride: (RenderedCourseItem) -> Unit,
+    onQuickUndoCancel: (RenderedCourseItem, Int) -> Unit,
+    onClearAllOverrides: (String) -> Unit,
+    onEditCustomCourse: (CustomCourseEntry) -> Unit,
+    onDeleteCustomCourse: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val semantic = LocalUjsSemanticColors.current
-    val slot = remember(course, currentMonth) {
-        UjsClassSchedule.slotForCourse(course.firstPeriod, course.periodCount, course.room, currentMonth)
+    val course = item.course
+    val targetWeek = item.effectiveSourceWeek ?: selectedWeek
+    val customEntry = remember(item.customCourseId, overlay.customCourses) {
+        item.customCourseId?.let { id -> overlay.customCourses.firstOrNull { it.id == id } }
     }
-    val staggerExplanation = remember(course, currentMonth) {
-        UjsClassSchedule.staggerExplanation(course.firstPeriod, course.periodCount, course.room, currentMonth)
+    val usesExactCustomClock = customEntry?.customStartMinute != null && customEntry.customEndMinute != null
+    val slot = remember(item.clockSlot, course, currentMonth) {
+        item.clockSlot ?: UjsClassSchedule.slotForCourse(course.firstPeriod, course.periodCount, course.room, currentMonth)
     }
-    val staggerBadge = remember(course) {
-        UjsClassSchedule.staggerBadge(course.firstPeriod, course.room)
+    val staggerExplanation = remember(item.origin, usesExactCustomClock, course, currentMonth) {
+        if (item.origin == RenderedItemOrigin.EXAM || usesExactCustomClock) {
+            null
+        } else {
+            UjsClassSchedule.staggerExplanation(course.firstPeriod, course.periodCount, course.room, currentMonth)
+        }
     }
-    val isActiveThisWeek = course.weeks.isEmpty() || selectedWeek in course.weeks
+    val staggerBadge = item.staggerBadge
+    val isActiveThisWeek = item.kind == CourseSlotKind.ACTIVE || item.kind == CourseSlotKind.EXAM
     val creditText = remember(course.credit) { formatCreditText(course.credit) }
-    val transitions = remember(course, selectedWeek, allCourses, currentMonth) {
-        findCourseTransitions(course, selectedWeek, allCourses, currentMonth)
+    val transitions = remember(item.origin, course, targetWeek, allCourses, currentMonth) {
+        if (item.origin == RenderedItemOrigin.OFFICIAL && item.kind == CourseSlotKind.ACTIVE) {
+            findCourseTransitions(course, targetWeek, allCourses, currentMonth)
+        } else {
+            emptyList()
+        }
     }
 
     val sheetState = rememberBottomSheetState(
@@ -130,18 +154,69 @@ internal fun CourseDetailSheet(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
                 Text(
-                    text = course.title,
-                    style = MaterialTheme.typography.titleLarge,
+                    text = if (item.origin == RenderedItemOrigin.EXAM) {
+                        item.examItem?.courseName ?: course.title
+                    } else {
+                        course.title
+                    },
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        textDecoration = if (item.kind == CourseSlotKind.CANCELLED) {
+                            TextDecoration.LineThrough
+                        } else {
+                            TextDecoration.None
+                        },
+                    ),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                if (item.origin == RenderedItemOrigin.OFFICIAL && item.originalTitle != course.title) {
+                    Text(
+                        text = "原教务课名：${item.originalTitle}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
                     verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
                 ) {
-                    DetailTagChip(
-                        text = if (isActiveThisWeek) "第 $selectedWeek 周上课" else "第 $selectedWeek 周无课",
-                        highlighted = isActiveThisWeek,
-                    )
+                    when {
+                        item.origin == RenderedItemOrigin.EXAM -> {
+                            DetailTagChip(
+                                text = "考试日程",
+                                highlighted = true,
+                                containerColor = semantic.examContainer,
+                                contentColor = semantic.onExamContainer,
+                            )
+                        }
+                        item.kind == CourseSlotKind.CANCELLED -> {
+                            DetailTagChip(
+                                text = "第 $targetWeek 周已停课",
+                                highlighted = false,
+                                containerColor = semantic.warningContainer,
+                                contentColor = semantic.onWarningContainer,
+                            )
+                        }
+                        item.origin == RenderedItemOrigin.CUSTOM -> {
+                            DetailTagChip(
+                                text = customEntry?.specificDateIso?.let { "单次日程 · $it" } ?: "自定义课程",
+                                highlighted = true,
+                            )
+                        }
+                        else -> {
+                            DetailTagChip(
+                                text = if (isActiveThisWeek) "第 $targetWeek 周上课" else "第 $targetWeek 周无课",
+                                highlighted = isActiveThisWeek,
+                            )
+                        }
+                    }
+                    if (item.isRescheduled) {
+                        DetailTagChip(
+                            text = "已临时调课",
+                            highlighted = true,
+                            containerColor = semantic.warningContainer,
+                            contentColor = semantic.onWarningContainer,
+                        )
+                    }
                     if (creditText != null) {
                         DetailTagChip(text = "$creditText 学分", highlighted = true)
                     }
@@ -160,22 +235,66 @@ internal fun CourseDetailSheet(
                     modifier = Modifier.padding(UjsSpacing.lg),
                     verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
                 ) {
-                    DetailInfoRow(label = "上课地点", value = course.room.ifBlank { "地点待定" })
-                    val periodText = formatPeriodLabel(course.weekday, course.firstPeriod, course.periodCount)
-                    val clockText = slot?.let { "${it.startText}–${it.endText}" }.orEmpty()
-                    DetailInfoRow(
-                        label = "上课时间",
-                        value = if (clockText.isNotEmpty()) "$periodText · $clockText" else periodText,
-                        tabular = true,
-                    )
-                    if (creditText != null) {
-                        DetailInfoRow(label = "课程学分", value = "$creditText 学分", tabular = true)
+                    if (item.origin == RenderedItemOrigin.EXAM && item.examItem != null) {
+                        val exam = item.examItem!!
+                        DetailInfoRow(label = "考试时间", value = exam.examTimeText.ifBlank { "时间待定" }, tabular = true)
+                        DetailInfoRow(label = "考试地点", value = exam.location.ifBlank { "地点待定" })
+                        if (exam.seatNumber.isNotBlank()) {
+                            DetailInfoRow(label = "座位号", value = exam.seatNumber, tabular = true)
+                        }
+                        if (exam.termLabel.isNotBlank()) {
+                            DetailInfoRow(label = "所属学期", value = exam.termLabel, tabular = true)
+                        }
+                    } else {
+                        DetailInfoRow(label = "上课地点", value = course.room.ifBlank { "地点待定" })
+                        if (item.origin == RenderedItemOrigin.OFFICIAL &&
+                            item.originalRoom.isNotBlank() &&
+                            item.originalRoom != course.room
+                        ) {
+                            DetailInfoRow(label = "原教务教室", value = item.originalRoom)
+                        }
+                        val periodText = formatPeriodLabel(course.weekday, course.firstPeriod, course.periodCount)
+                        val clockText = slot?.let { "${it.startText}–${it.endText}" }.orEmpty()
+                        DetailInfoRow(
+                            label = "上课时间",
+                            value = if (clockText.isNotEmpty()) "$periodText · $clockText" else periodText,
+                            tabular = true,
+                        )
+                        if (creditText != null) {
+                            DetailInfoRow(label = "课程学分", value = "$creditText 学分", tabular = true)
+                        }
+                        if (course.teacher.isNotBlank()) {
+                            DetailInfoRow(label = "授课教师", value = course.teacher)
+                        }
+                        val specificDate = customEntry?.specificDateIso
+                        if (specificDate != null) {
+                            DetailInfoRow(label = "日程日期", value = specificDate, tabular = true)
+                        } else if (course.weeksLabel.isNotBlank()) {
+                            DetailInfoRow(label = "教学周次", value = course.weeksLabel, tabular = true)
+                        }
                     }
-                    if (course.teacher.isNotBlank()) {
-                        DetailInfoRow(label = "授课教师", value = course.teacher)
-                    }
-                    if (course.weeksLabel.isNotBlank()) {
-                        DetailInfoRow(label = "教学周次", value = course.weeksLabel, tabular = true)
+                }
+            }
+
+            item.note?.takeIf { it.isNotBlank() }?.let { noteText ->
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = UjsRadius.cardShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(UjsSpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                    ) {
+                        Text(
+                            text = if (item.origin == RenderedItemOrigin.EXAM) "考场座位" else "随堂备忘",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Text(
+                            text = noteText,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
                 }
             }
@@ -230,11 +349,119 @@ internal fun CourseDetailSheet(
                 }
             }
 
-            if (course.weeks.isNotEmpty()) {
+            if (course.weeks.isNotEmpty() && item.origin != RenderedItemOrigin.EXAM) {
                 CourseWeeksDistributionCard(
                     activeWeeks = course.weeks,
-                    selectedWeek = selectedWeek,
+                    selectedWeek = targetWeek,
                 )
+            }
+
+            // Phase 3 quick edit actions by item origin
+            when (item.origin) {
+                RenderedItemOrigin.OFFICIAL -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = UjsRadius.cardShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(UjsSpacing.md),
+                            verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                        ) {
+                            Text(
+                                text = "本地课表调整（刷新教务不丢失）",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            if (item.kind == CourseSlotKind.CANCELLED) {
+                                Button(
+                                    onClick = { onQuickUndoCancel(item, targetWeek) },
+                                    shape = UjsRadius.capsuleShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                ) {
+                                    Text("一键撤销第 $targetWeek 周停课")
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { onOpenSingleWeekOverride(item, targetWeek) },
+                                    shape = UjsRadius.capsuleShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                ) {
+                                    Text("第 $targetWeek 周调课", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = { onOpenStyleOverride(item) },
+                                    shape = UjsRadius.capsuleShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                ) {
+                                    Text("简称与配色", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (item.hasOverride && item.targetCourseKey != null) {
+                                TextButton(
+                                    onClick = { onClearAllOverrides(item.targetCourseKey!!) },
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error,
+                                    ),
+                                    modifier = Modifier
+                                        .align(Alignment.End)
+                                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                ) {
+                                    Text("恢复教务默认")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                RenderedItemOrigin.CUSTOM -> {
+                    if (customEntry != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                        ) {
+                            OutlinedButton(
+                                onClick = { onDeleteCustomCourse(customEntry.id) },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error,
+                                ),
+                                shape = UjsRadius.capsuleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                            ) {
+                                Text("删除日程")
+                            }
+                            FilledTonalButton(
+                                onClick = { onEditCustomCourse(customEntry) },
+                                shape = UjsRadius.capsuleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                            ) {
+                                Text("编辑日程")
+                            }
+                        }
+                    }
+                }
+
+                RenderedItemOrigin.EXAM -> {
+                    Text(
+                        text = "考试日程由教务考试安排自动投影；如需在课表中隐藏，可在课表设置中关闭「叠加显示考试日程」。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             TextButton(
@@ -319,14 +546,16 @@ private fun CourseWeeksDistributionCard(
 private fun DetailTagChip(
     text: String,
     highlighted: Boolean,
+    containerColor: androidx.compose.ui.graphics.Color? = null,
+    contentColor: androidx.compose.ui.graphics.Color? = null,
 ) {
     Surface(
-        color = if (highlighted) {
+        color = containerColor ?: if (highlighted) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
             MaterialTheme.colorScheme.surfaceContainerHigh
         },
-        contentColor = if (highlighted) {
+        contentColor = contentColor ?: if (highlighted) {
             MaterialTheme.colorScheme.onPrimaryContainer
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
@@ -376,9 +605,10 @@ private fun DetailInfoRow(
 @Composable
 internal fun OverlappingCoursesSheet(
     items: List<RenderedCourseItem>,
-    onSelect: (CourseBlockSummary) -> Unit,
+    onSelect: (RenderedCourseItem) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val semantic = LocalUjsSemanticColors.current
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
@@ -400,7 +630,7 @@ internal fun OverlappingCoursesSheet(
             verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
         ) {
             Text(
-                text = "该时段有多门课程（${items.size}）",
+                text = "该时段有多项日程（${items.size}）",
                 style = MaterialTheme.typography.titleMedium.tabularNumbers(),
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -408,13 +638,15 @@ internal fun OverlappingCoursesSheet(
             items.forEach { item ->
                 val course = item.course
                 val isGhost = item.kind == CourseSlotKind.GHOST
+                val isCancelled = item.kind == CourseSlotKind.CANCELLED
+                val isExam = item.kind == CourseSlotKind.EXAM
                 val creditText = formatCreditText(course.credit)
                 Surface(
-                    onClick = { onSelect(course) },
-                    color = if (isGhost) {
-                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainer
+                    onClick = { onSelect(item) },
+                    color = when {
+                        isExam -> semantic.examContainer
+                        isGhost || isCancelled -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
+                        else -> MaterialTheme.colorScheme.surfaceContainer
                     },
                     shape = UjsRadius.cardShape,
                     modifier = Modifier
@@ -432,28 +664,40 @@ internal fun OverlappingCoursesSheet(
                         ) {
                             Text(
                                 text = course.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    textDecoration = if (isCancelled) TextDecoration.LineThrough else TextDecoration.None,
+                                ),
+                                color = if (isExam) semantic.onExamContainer else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
+                            val badgeLabel = when {
+                                isExam -> "考试"
+                                isCancelled -> "已停课"
+                                isGhost -> "非本周"
+                                item.origin == RenderedItemOrigin.CUSTOM -> "自定义"
+                                item.isRescheduled -> "已调课"
+                                else -> "本周"
+                            }
                             Surface(
-                                color = if (isGhost) {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
-                                } else {
-                                    MaterialTheme.colorScheme.primaryContainer
+                                color = when {
+                                    isExam -> semantic.onExamContainer.copy(alpha = 0.14f)
+                                    isCancelled -> semantic.warningContainer
+                                    isGhost -> MaterialTheme.colorScheme.surfaceContainerHighest
+                                    else -> MaterialTheme.colorScheme.primaryContainer
                                 },
-                                contentColor = if (isGhost) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                contentColor = when {
+                                    isExam -> semantic.onExamContainer
+                                    isCancelled -> semantic.onWarningContainer
+                                    isGhost -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> MaterialTheme.colorScheme.onPrimaryContainer
                                 },
                                 shape = UjsRadius.smallShape,
                                 modifier = Modifier.padding(start = UjsSpacing.sm),
                             ) {
                                 Text(
-                                    text = if (isGhost) "非本周" else "本周",
+                                    text = badgeLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
                                 )
@@ -464,11 +708,12 @@ internal fun OverlappingCoursesSheet(
                                 course.room.ifBlank { "地点待定" },
                                 item.clockSlot?.let { "${it.startText}–${it.endText}" },
                                 item.staggerBadge?.let { "错峰 $it" },
+                                item.note?.takeIf { it.isNotBlank() },
                                 creditText?.let { "$it 学分" },
                                 course.weeksLabel.takeIf { it.isNotBlank() },
                             ).joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall.tabularNumbers(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isExam) semantic.onExamContainer.copy(alpha = 0.84f) else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -805,8 +1050,11 @@ internal fun TimetableSettingsSheet(
     prefs: TimetableDisplayPrefs,
     reminderSettings: CourseReminderSettings,
     scheduledAlertCount: Int?,
+    effectiveHolidaySwapCount: Int,
     alarms: AcademicAlarms,
     onUpdatePrefs: (TimetableDisplayPrefs) -> Unit,
+    onToggleExamOverlay: (Boolean) -> Unit,
+    onOpenHolidaySwaps: () -> Unit,
     onUpdateReminderSettings: (CourseReminderSettings) -> Unit,
     onRetryReminders: () -> Unit,
     onDismiss: () -> Unit,
@@ -907,6 +1155,62 @@ internal fun TimetableSettingsSheet(
                 checked = prefs.showClockTimeOnGrid,
                 onCheckedChange = { onUpdatePrefs(prefs.copy(showClockTimeOnGrid = it)) },
             )
+
+            SettingsSwitchRow(
+                title = "叠加显示考试周日程",
+                description = "自动将已公布时间的考试卡片投影到对应日期网格、小组件与考前提醒。",
+                checked = prefs.showExamOverlay,
+                onCheckedChange = onToggleExamOverlay,
+            )
+
+            SettingsSwitchRow(
+                title = "隐藏已标记停课的课程",
+                description = "关闭时停课将以淡化删除线保留在网格，点击可一键撤销停课。",
+                checked = prefs.hideCancelledCourses,
+                onCheckedChange = { onUpdatePrefs(prefs.copy(hideCancelledCourses = it)) },
+            )
+
+            Surface(
+                onClick = onOpenHolidaySwaps,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = UjsRadius.cardShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                    ) {
+                        Text(
+                            text = "法定节假日与调休管理",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (effectiveHolidaySwapCount > 0) {
+                                "当前学期已生效 $effectiveHolidaySwapCount 条放假 / 补课规则"
+                            } else {
+                                "配置放假停课或周末补班按指定日课表上课"
+                            },
+                            style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_chevron_right),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
 
             SettingsSegmentedRow(
                 title = "网格行高密度",

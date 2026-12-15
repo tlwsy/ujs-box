@@ -1,9 +1,9 @@
 import SwiftUI
 @preconcurrency import UJSBoxShared
 
-private struct SelectedCourseItem: Identifiable {
-    let course: CourseBlockSummary
-    var id: String { "\(course.courseId)-\(course.weekday)-\(course.firstPeriod)" }
+private struct SelectedRenderedItem: Identifiable {
+    let item: RenderedCourseItem
+    var id: String { "\(item.origin.name)-\(item.course.courseId)-\(item.course.weekday)-\(item.course.firstPeriod)-\(item.kind.name)" }
 }
 
 private struct OverlappingSlotSelection: Identifiable {
@@ -11,13 +11,38 @@ private struct OverlappingSlotSelection: Identifiable {
     let items: [RenderedCourseItem]
 }
 
+private struct CustomCourseEditorSelection: Identifiable {
+    let id = UUID()
+    let editingEntry: CustomCourseEntry?
+}
+
+private struct SingleWeekOverrideSelection: Identifiable {
+    let id = UUID()
+    let item: RenderedCourseItem
+    let targetWeek: Int32
+}
+
+private struct StyleOverrideSelection: Identifiable {
+    let id = UUID()
+    let item: RenderedCourseItem
+}
+
 struct AcademicTabView: View {
     @Environment(UjsSession.self) private var session
     @State private var uiState: AcademicUiState?
-    @State private var selectedCourse: SelectedCourseItem?
+    @State private var selectedItem: SelectedRenderedItem?
     @State private var overlappingSlot: OverlappingSlotSelection?
+    @State private var customCourseEditor: CustomCourseEditorSelection?
+    @State private var singleWeekEditor: SingleWeekOverrideSelection?
+    @State private var styleEditor: StyleOverrideSelection?
+    @State private var showHolidaySwaps = false
     @State private var showWeekPicker = false
     @State private var showSettings = false
+    @State private var queuedSelectedItem: SelectedRenderedItem?
+    @State private var queuedCustomCourseEditor: CustomCourseEditorSelection?
+    @State private var queuedSingleWeekEditor: SingleWeekOverrideSelection?
+    @State private var queuedStyleEditor: StyleOverrideSelection?
+    @State private var queuedHolidaySwaps = false
     @State private var weekChangeTrigger = 0
     @State private var nowEpochSeconds: Int64 = Int64(Date().timeIntervalSince1970)
     @State private var scheduledAlertCount: Int?
@@ -38,6 +63,13 @@ struct AcademicTabView: View {
                         ) {
                             session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
                         }
+                        Button {
+                            customCourseEditor = CustomCourseEditorSelection(editingEntry: nil)
+                        } label: {
+                            Label("手动添加日程", systemImage: "plus")
+                                .frame(minHeight: UjsTouchTarget.minimum)
+                        }
+                        .ujsGlassButton(prominent: false)
                         Button {
                             showWeekPicker = true
                         } label: {
@@ -73,9 +105,9 @@ struct AcademicTabView: View {
                     AcademicContentListView(
                         content: content,
                         nowEpochSeconds: nowEpochSeconds,
-                        onSelectCourse: { selectedCourse = SelectedCourseItem(course: $0) },
+                        onSelectItem: { selectedItem = SelectedRenderedItem(item: $0) },
                         onSelectOverlap: { items in
-                            let key = items.map { "\($0.course.courseId)-\($0.course.firstPeriod)" }.joined(separator: "-")
+                            let key = items.map { "\($0.origin.name)-\($0.course.courseId)-\($0.course.firstPeriod)" }.joined(separator: "-")
                             overlappingSlot = OverlappingSlotSelection(id: key, items: items)
                         },
                         onSelectTab: { tab in
@@ -90,6 +122,7 @@ struct AcademicTabView: View {
                             weekChangeTrigger += 1
                         },
                         onOpenWeekPicker: { showWeekPicker = true },
+                        onOpenAddCustomCourse: { customCourseEditor = CustomCourseEditorSelection(editingEntry: nil) },
                         onOpenSettings: { showSettings = true },
                         onRefresh: {
                             session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
@@ -118,23 +151,175 @@ struct AcademicTabView: View {
             }
         }
         .sensoryFeedback(.selection, trigger: weekChangeTrigger)
-        .sheet(item: $selectedCourse) { item in
+        .sheet(item: $selectedItem, onDismiss: {
+            if let pending = queuedSingleWeekEditor {
+                queuedSingleWeekEditor = nil
+                singleWeekEditor = pending
+            } else if let pending = queuedStyleEditor {
+                queuedStyleEditor = nil
+                styleEditor = pending
+            } else if let pending = queuedCustomCourseEditor {
+                queuedCustomCourseEditor = nil
+                customCourseEditor = pending
+            }
+        }) { selection in
             let currentContent = activeContent
+            let overlay = currentContent?.overlay ?? emptyOverlayData
             CourseDetailSheetView(
-                course: item.course,
+                item: selection.item,
                 selectedWeek: currentContent?.selectedWeek ?? 1,
                 allCourses: currentContent?.courses ?? [],
-                semesterLabel: currentContent?.termLabel.isEmpty == false ? (currentContent?.termLabel ?? "当前学期") : "当前学期"
+                overlay: overlay,
+                semesterLabel: currentContent?.termLabel.isEmpty == false ? (currentContent?.termLabel ?? "当前学期") : "当前学期",
+                onOpenSingleWeekOverride: { target, week in
+                    queuedSingleWeekEditor = SingleWeekOverrideSelection(item: target, targetWeek: week)
+                    selectedItem = nil
+                },
+                onOpenStyleOverride: { target in
+                    queuedStyleEditor = StyleOverrideSelection(item: target)
+                    selectedItem = nil
+                },
+                onQuickUndoCancel: { target, week in
+                    if let key = target.targetCourseKey {
+                        if let weekRule = overlay.courseOverrides.first(where: { $0.targetCourseKey == key && $0.applyWeek?.int32Value == week }),
+                           weekRule.isCancelled {
+                            let updated = CourseOverrideRule(
+                                targetCourseKey: weekRule.targetCourseKey,
+                                applyWeek: weekRule.applyWeek,
+                                aliasTitle: weekRule.aliasTitle,
+                                customRoom: weekRule.customRoom,
+                                customToneIndex: weekRule.customToneIndex,
+                                note: weekRule.note,
+                                isCancelled: false,
+                                rescheduledWeekday: weekRule.rescheduledWeekday,
+                                rescheduledFirstPeriod: weekRule.rescheduledFirstPeriod,
+                                rescheduledPeriodCount: weekRule.rescheduledPeriodCount
+                            )
+                            session.academicViewModel.onEvent(event: AcademicUiEventUpsertCourseOverride(rule: updated))
+                        }
+                        if let wholeRule = overlay.courseOverrides.first(where: { $0.targetCourseKey == key && $0.applyWeek == nil }),
+                           wholeRule.isCancelled {
+                            let updated = CourseOverrideRule(
+                                targetCourseKey: wholeRule.targetCourseKey,
+                                applyWeek: nil,
+                                aliasTitle: wholeRule.aliasTitle,
+                                customRoom: wholeRule.customRoom,
+                                customToneIndex: wholeRule.customToneIndex,
+                                note: wholeRule.note,
+                                isCancelled: false,
+                                rescheduledWeekday: wholeRule.rescheduledWeekday,
+                                rescheduledFirstPeriod: wholeRule.rescheduledFirstPeriod,
+                                rescheduledPeriodCount: wholeRule.rescheduledPeriodCount
+                            )
+                            session.academicViewModel.onEvent(event: AcademicUiEventUpsertCourseOverride(rule: updated))
+                        }
+                    }
+                    selectedItem = nil
+                },
+                onClearAllOverrides: { key in
+                    session.academicViewModel.onEvent(event: AcademicUiEventClearCourseOverride(
+                        targetCourseKey: key,
+                        applyWeek: nil,
+                        clearAllWeeks: true
+                    ))
+                    selectedItem = nil
+                },
+                onEditCustomCourse: { entry in
+                    queuedCustomCourseEditor = CustomCourseEditorSelection(editingEntry: entry)
+                    selectedItem = nil
+                },
+                onDeleteCustomCourse: { id in
+                    session.academicViewModel.onEvent(event: AcademicUiEventDeleteCustomCourse(id: id))
+                    selectedItem = nil
+                }
             )
             .environment(session)
             .presentationDetents([.medium, .large])
         }
-        .sheet(item: $overlappingSlot) { slot in
+        .sheet(item: $overlappingSlot, onDismiss: {
+            if let pending = queuedSelectedItem {
+                queuedSelectedItem = nil
+                selectedItem = pending
+            }
+        }) { slot in
             OverlappingCoursesSheetView(items: slot.items) { chosen in
+                queuedSelectedItem = SelectedRenderedItem(item: chosen)
                 overlappingSlot = nil
-                selectedCourse = SelectedCourseItem(course: chosen)
             }
             .presentationDetents([.medium])
+        }
+        .sheet(item: $customCourseEditor) { selection in
+            let currentContent = activeContent
+            CustomCourseEditorSheetView(
+                editingEntry: selection.editingEntry,
+                defaultWeek: currentContent?.selectedWeek ?? 1,
+                courses: currentContent?.courses ?? [],
+                overlay: currentContent?.overlay ?? emptyOverlayData,
+                termConfig: resolvedTermConfig(for: currentContent),
+                onSave: { entry in
+                    session.academicViewModel.onEvent(event: AcademicUiEventSaveCustomCourse(entry: entry))
+                },
+                onDelete: selection.editingEntry == nil ? nil : { id in
+                    session.academicViewModel.onEvent(event: AcademicUiEventDeleteCustomCourse(id: id))
+                }
+            )
+            .presentationDetents([.large])
+        }
+        .sheet(item: $singleWeekEditor) { selection in
+            if let currentContent = activeContent {
+                SingleWeekOverrideSheetView(
+                    item: selection.item,
+                    targetWeek: selection.targetWeek,
+                    courses: currentContent.courses,
+                    overlay: currentContent.overlay,
+                    termConfig: resolvedTermConfig(for: currentContent),
+                    onSave: { rule in
+                        session.academicViewModel.onEvent(event: AcademicUiEventUpsertCourseOverride(rule: rule))
+                    },
+                    onClearWeek: { key, week in
+                        session.academicViewModel.onEvent(event: AcademicUiEventClearCourseOverride(
+                            targetCourseKey: key,
+                            applyWeek: KotlinInt(int: week),
+                            clearAllWeeks: false
+                        ))
+                    }
+                )
+                .presentationDetents([.large])
+            }
+        }
+        .sheet(item: $styleEditor) { selection in
+            if let currentContent = activeContent {
+                CourseStyleOverrideSheetView(
+                    item: selection.item,
+                    overlay: currentContent.overlay,
+                    onSave: { rule in
+                        session.academicViewModel.onEvent(event: AcademicUiEventUpsertCourseOverride(rule: rule))
+                    },
+                    onClearWholeCourse: { key in
+                        session.academicViewModel.onEvent(event: AcademicUiEventClearCourseOverride(
+                            targetCourseKey: key,
+                            applyWeek: nil,
+                            clearAllWeeks: false
+                        ))
+                    }
+                )
+                .presentationDetents([.medium, .large])
+            }
+        }
+        .sheet(isPresented: $showHolidaySwaps) {
+            if let currentContent = activeContent {
+                HolidaySwapManagerSheetView(
+                    effectiveSwaps: currentContent.effectiveHolidaySwaps,
+                    customSwaps: currentContent.overlay.customHolidaySwaps,
+                    onSaveSwap: { rule in
+                        session.academicViewModel.onEvent(event: AcademicUiEventSaveHolidaySwap(rule: rule))
+                    },
+                    onDeleteSwap: { dateIso in
+                        session.academicViewModel.onEvent(event: AcademicUiEventDeleteHolidaySwap(dateIso: dateIso))
+                    }
+                )
+                .presentationDetents([.large])
+            }
         }
         .sheet(isPresented: $showWeekPicker) {
             let currentContent = activeContent
@@ -172,14 +357,27 @@ struct AcademicTabView: View {
             )
             .presentationDetents([.large])
         }
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $showSettings, onDismiss: {
+            if queuedHolidaySwaps {
+                queuedHolidaySwaps = false
+                showHolidaySwaps = true
+            }
+        }) {
             if let currentContent = activeContent {
                 TimetableSettingsSheetView(
                     prefs: currentContent.displayPrefs,
                     reminderSettings: currentContent.reminderSettings,
                     scheduledAlertCount: scheduledAlertCount,
+                    effectiveHolidaySwapCount: currentContent.effectiveHolidaySwaps.count,
                     onUpdate: { prefs in
                         session.academicViewModel.onEvent(event: AcademicUiEventUpdateDisplayPrefs(prefs: prefs))
+                    },
+                    onToggleExamOverlay: { enabled in
+                        session.academicViewModel.onEvent(event: AcademicUiEventToggleExamOverlay(enabled: enabled))
+                    },
+                    onOpenHolidaySwaps: {
+                        queuedHolidaySwaps = true
+                        showSettings = false
                     },
                     onUpdateReminders: { settings in
                         session.academicViewModel.onEvent(event: AcademicUiEventUpdateReminderSettings(settings: settings))
@@ -197,17 +395,45 @@ struct AcademicTabView: View {
         }
         return content
     }
+
+    private var emptyOverlayData: TimetableOverlayStoreData {
+        TimetableOverlayStoreData(
+            schemaVersion: 1,
+            customCourses: [],
+            courseOverrides: [],
+            customHolidaySwaps: []
+        )
+    }
+
+    private func resolvedTermConfig(for content: AcademicUiStateContent?) -> TermCalendarConfig {
+        let term = content?.selectedTerm ?? AcademicTerm(
+            academicYear: 2026,
+            semesterCode: "3",
+            displayLabel: "2026-2027 第一学期"
+        )
+        if let cal = content?.calendarState {
+            return TermCalendarConfig(
+                termKey: UjsAcademicCalendar.shared.termKeyFor(term: term),
+                firstMondayIso: cal.firstMondayIso,
+                totalWeeks: cal.totalWeeks,
+                source: cal.source,
+                holidaySwaps: content?.effectiveHolidaySwaps ?? []
+            )
+        }
+        return UjsAcademicCalendar.shared.defaultConfigFor(term: term)
+    }
 }
 
 private struct AcademicContentListView: View {
     let content: AcademicUiStateContent
     let nowEpochSeconds: Int64
-    let onSelectCourse: (CourseBlockSummary) -> Void
+    let onSelectItem: (RenderedCourseItem) -> Void
     let onSelectOverlap: ([RenderedCourseItem]) -> Void
     let onSelectTab: (AcademicTab) -> Void
     let onSelectWeek: (Int32) -> Void
     let onJumpToday: () -> Void
     let onOpenWeekPicker: () -> Void
+    let onOpenAddCustomCourse: () -> Void
     let onOpenSettings: () -> Void
     let onRefresh: () -> Void
 
@@ -241,7 +467,7 @@ private struct AcademicContentListView: View {
                 firstMondayIso: cal.firstMondayIso,
                 totalWeeks: cal.totalWeeks,
                 source: cal.source,
-                holidaySwaps: []
+                holidaySwaps: content.effectiveHolidaySwaps
             )
         }
         return UjsAcademicCalendar.shared.defaultConfigFor(term: content.selectedTerm)
@@ -253,7 +479,7 @@ private struct AcademicContentListView: View {
             segmentedTabBar
 
             if content.activeTab == .timetable, let summary = content.todaySummary, summary.phase != .noClassToday {
-                TodayContextBannerView(summary: summary, onSelectCourse: onSelectCourse)
+                TodayContextBannerView(summary: summary, onSelectItem: onSelectItem)
                     .padding(.horizontal, UjsSpacing.lg)
             }
 
@@ -398,6 +624,12 @@ private struct AcademicContentListView: View {
             Spacer(minLength: UjsSpacing.xs)
 
             if content.activeTab == .timetable {
+                Button(action: onOpenAddCustomCourse) {
+                    Image(systemName: "plus")
+                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                }
+                .accessibilityLabel("添加自定义课程或日程")
+
                 Button {
                     isGridView.toggle()
                 } label: {
@@ -476,7 +708,7 @@ private struct AcademicContentListView: View {
     @ViewBuilder
     private var timetableBody: some View {
         let currentMinute = UjsClassSchedule.shared.currentShanghaiMinuteOfDay(nowEpochSeconds: nowEpochSeconds)
-        let ongoingCourse = content.todaySummary?.phase == .ongoing ? content.todaySummary?.course : nil
+        let ongoingItem = content.todaySummary?.phase == .ongoing ? content.todaySummary?.renderedItem : nil
 
         if isGridView {
             TabView(selection: $pagerWeek) {
@@ -485,10 +717,10 @@ private struct AcademicContentListView: View {
                     TimetableWeekPageView(
                         rendered: rendered,
                         displayPrefs: content.displayPrefs,
-                        ongoingCourse: ongoingCourse,
+                        ongoingItem: ongoingItem,
                         currentMinuteOfDay: currentMinute,
                         homeWeek: homeWeek,
-                        onSelectCourse: onSelectCourse,
+                        onSelectItem: onSelectItem,
                         onSelectOverlap: onSelectOverlap,
                         onJumpToday: onJumpToday
                     )
@@ -501,7 +733,7 @@ private struct AcademicContentListView: View {
             TimetableListPaneView(
                 rendered: rendered,
                 homeWeek: homeWeek,
-                onSelectCourse: onSelectCourse,
+                onSelectItem: onSelectItem,
                 onJumpToday: onJumpToday
             )
         }
@@ -516,7 +748,9 @@ private struct AcademicContentListView: View {
             termConfig: derivedTermConfig,
             selectedWeek: week,
             displayPrefs: content.displayPrefs,
-            nowEpochSeconds: nowEpochSeconds
+            nowEpochSeconds: nowEpochSeconds,
+            overlay: content.overlay,
+            exams: content.exams
         )
     }
 
@@ -606,12 +840,12 @@ private struct AcademicContentListView: View {
 
 private struct TodayContextBannerView: View {
     let summary: TodayScheduleSummary
-    let onSelectCourse: (CourseBlockSummary) -> Void
+    let onSelectItem: (RenderedCourseItem) -> Void
 
     var body: some View {
         if summary.phase == .finished || summary.course == nil {
             HStack {
-                Text("今日 \(summary.totalCountToday) 节课程已全部结束")
+                Text("今日 \(summary.totalCountToday) 项日程已全部结束")
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -628,14 +862,23 @@ private struct TodayContextBannerView: View {
             )
         } else if let course = summary.course {
             let isOngoing = summary.phase == .ongoing
+            let isExam = summary.isExam
+            let statusText: String = {
+                if isExam { return isOngoing ? "正在考试" : "今日考试" }
+                return isOngoing ? "正在上课" : "下节"
+            }()
+            let titleText = summary.displayTitle.isEmpty ? course.title : summary.displayTitle
+            let accentTint: Color = isExam ? UjsSemanticColors.examTint : .accentColor
             Button {
-                onSelectCourse(course)
+                if let item = summary.renderedItem {
+                    onSelectItem(item)
+                }
             } label: {
                 VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                     HStack(spacing: UjsSpacing.sm) {
                         Image(systemName: isOngoing ? "clock.fill" : "clock")
-                            .foregroundStyle(.tint)
-                        Text("\(isOngoing ? "正在上课" : "下节") · \(course.title)")
+                            .foregroundStyle(accentTint)
+                        Text("\(statusText) · \(titleText)")
                             .font(.subheadline.weight(.medium))
                             .lineLimit(1)
                             .foregroundStyle(.primary)
@@ -650,17 +893,27 @@ private struct TodayContextBannerView: View {
                             Text(badge)
                                 .font(.caption2.weight(.semibold))
                                 .monospacedDigit()
-                                .foregroundStyle(.tint)
+                                .foregroundStyle(accentTint)
                         }
                         if let slot = summary.clockSlot {
-                            Text(isOngoing ? "\(slot.endText)下课" : "\(slot.startText)上课")
+                            let clockLabel: String = {
+                                if isExam { return isOngoing ? "\(slot.endText)结束" : "\(slot.startText)开考" }
+                                return isOngoing ? "\(slot.endText)下课" : "\(slot.startText)上课"
+                            }()
+                            Text(clockLabel)
                                 .font(.caption.weight(.semibold))
                                 .monospacedDigit()
-                                .foregroundStyle(.tint)
+                                .foregroundStyle(accentTint)
                         }
                     }
 
-                    if let transition = summary.transitionHint, transition.isCrossBuilding {
+                    if let note = summary.note, !note.isEmpty {
+                        Text(note)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(isExam ? UjsSemanticColors.examTint : .secondary)
+                            .lineLimit(1)
+                    } else if let transition = summary.transitionHint, transition.isCrossBuilding {
                         Text("跨楼换乘：\(transition.label)")
                             .font(.caption)
                             .monospacedDigit()
@@ -672,11 +925,14 @@ private struct TodayContextBannerView: View {
                 .padding(.horizontal, UjsSpacing.md)
                 .padding(.vertical, UjsSpacing.sm)
                 .background(
-                    isOngoing ? Color.accentColor.opacity(0.12) : UjsSemanticColors.surfaceSecondary,
+                    isExam
+                        ? UjsSemanticColors.examTint.opacity(0.14)
+                        : (isOngoing ? Color.accentColor.opacity(0.12) : UjsSemanticColors.surfaceSecondary),
                     in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
                 )
             }
             .buttonStyle(.plain)
+            .disabled(summary.renderedItem == nil)
         }
     }
 }
@@ -684,10 +940,10 @@ private struct TodayContextBannerView: View {
 private struct TimetableWeekPageView: View {
     let rendered: RenderedWeekTimetable
     let displayPrefs: TimetableDisplayPrefs
-    let ongoingCourse: CourseBlockSummary?
+    let ongoingItem: RenderedCourseItem?
     let currentMinuteOfDay: Int32
     let homeWeek: Int32
-    let onSelectCourse: (CourseBlockSummary) -> Void
+    let onSelectItem: (RenderedCourseItem) -> Void
     let onSelectOverlap: ([RenderedCourseItem]) -> Void
     let onJumpToday: () -> Void
 
@@ -738,9 +994,9 @@ private struct TimetableWeekPageView: View {
                                 visiblePeriods: visiblePeriods,
                                 periodHeight: periodHeight,
                                 showClockTime: displayPrefs.showClockTimeOnGrid,
-                                ongoingCourse: ongoingCourse,
+                                ongoingItem: ongoingItem,
                                 currentMinuteOfDay: currentMinuteOfDay,
-                                onSelectCourse: onSelectCourse,
+                                onSelectItem: onSelectItem,
                                 onSelectOverlap: onSelectOverlap
                             )
                         }
@@ -828,9 +1084,9 @@ private struct TimetableDayColumnView: View {
     let visiblePeriods: Int
     let periodHeight: CGFloat
     let showClockTime: Bool
-    let ongoingCourse: CourseBlockSummary?
+    let ongoingItem: RenderedCourseItem?
     let currentMinuteOfDay: Int32
-    let onSelectCourse: (CourseBlockSummary) -> Void
+    let onSelectItem: (RenderedCourseItem) -> Void
     let onSelectOverlap: ([RenderedCourseItem]) -> Void
 
     var body: some View {
@@ -866,12 +1122,13 @@ private struct TimetableDayColumnView: View {
                         periodHeight: periodHeight,
                         showClockTime: showClockTime,
                         isOngoing: isToday &&
-                            slot.primary.kind == .active &&
-                            ongoingCourse != nil &&
-                            slot.primary.course.courseId == ongoingCourse?.courseId &&
-                            slot.primary.course.firstPeriod == ongoingCourse?.firstPeriod &&
-                            slot.primary.course.weekday == ongoingCourse?.weekday,
-                        onSelectCourse: onSelectCourse,
+                            (slot.primary.kind == .active || slot.primary.kind == .exam) &&
+                            ongoingItem != nil &&
+                            slot.primary.origin == ongoingItem?.origin &&
+                            slot.primary.course.courseId == ongoingItem?.course.courseId &&
+                            slot.primary.course.firstPeriod == ongoingItem?.course.firstPeriod &&
+                            slot.primary.course.weekday == ongoingItem?.course.weekday,
+                        onSelectItem: onSelectItem,
                         onSelectOverlap: onSelectOverlap
                     )
                 }
@@ -906,12 +1163,14 @@ private struct TimetableSlotCardButton: View {
     let periodHeight: CGFloat
     let showClockTime: Bool
     let isOngoing: Bool
-    let onSelectCourse: (CourseBlockSummary) -> Void
+    let onSelectItem: (RenderedCourseItem) -> Void
     let onSelectOverlap: ([RenderedCourseItem]) -> Void
 
     var body: some View {
         let primary = slot.primary
         let isGhost = primary.kind == .ghost
+        let isCancelled = primary.kind == .cancelled
+        let isExam = primary.kind == .exam
         let clampedLast = min(visiblePeriods, Int(slot.lastPeriod))
         let span = max(1, clampedLast - Int(slot.firstPeriod) + 1)
         let extraCount = slot.items.count - 1
@@ -919,25 +1178,44 @@ private struct TimetableSlotCardButton: View {
         let topOffset = CGFloat(Int(slot.firstPeriod) - 1) * periodHeight
         let tones = UjsSemanticColors.courseTones
         let toneIndex = max(0, min(tones.count - 1, Int(primary.toneIndex)))
-        let fillColor = isGhost ? UjsSemanticColors.surfaceSecondary.opacity(0.65) : tones[toneIndex]
+        let fillColor: Color = {
+            if isExam { return UjsSemanticColors.examTint.opacity(0.16) }
+            if isCancelled { return UjsSemanticColors.surfaceSecondary.opacity(0.58) }
+            if isGhost { return UjsSemanticColors.surfaceSecondary.opacity(0.65) }
+            return tones[toneIndex]
+        }()
+        let titleText: String = {
+            if isExam { return "[考] \(primary.displayTitle)" }
+            if isCancelled { return "[停] \(primary.displayTitle)" }
+            if isGhost { return "[非本周] \(primary.displayTitle)" }
+            if primary.isRescheduled { return "[调] \(primary.displayTitle)" }
+            return primary.displayTitle
+        }()
+        let secondaryLine: String = {
+            if isExam {
+                return [primary.course.room, primary.note ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
+            }
+            return primary.course.room
+        }()
 
         Button {
             if slot.items.count == 1 {
-                onSelectCourse(primary.course)
+                onSelectItem(primary)
             } else {
                 onSelectOverlap(slot.items)
             }
         } label: {
             ZStack(alignment: .bottomTrailing) {
                 VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                    Text(isGhost ? "[非本周] \(primary.displayTitle)" : primary.displayTitle)
-                        .font(.caption2.weight(isGhost ? .regular : .semibold))
-                        .foregroundStyle(isGhost ? .secondary : .primary)
+                    Text(titleText)
+                        .font(.caption2.weight(isGhost || isCancelled ? .regular : .semibold))
+                        .strikethrough(isCancelled)
+                        .foregroundStyle(isExam ? UjsSemanticColors.examTint : (isGhost || isCancelled ? .secondary : .primary))
                         .lineLimit(span >= 2 ? 3 : 1)
                         .multilineTextAlignment(.leading)
 
-                    if !primary.course.room.isEmpty {
-                        Text(primary.course.room)
+                    if !secondaryLine.isEmpty {
+                        Text(secondaryLine)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(span >= 2 ? 2 : 1)
@@ -945,14 +1223,18 @@ private struct TimetableSlotCardButton: View {
 
                     Spacer(minLength: 0)
 
-                    if showClockTime, let clockSlot = primary.clockSlot, (span >= 2 || primary.staggerBadge != nil) {
+                    if showClockTime, let clockSlot = primary.clockSlot, (span >= 2 || primary.staggerBadge != nil || isExam) {
                         let timeText = [clockSlot.startText, primary.staggerBadge ?? ""]
                             .filter { !$0.isEmpty }
                             .joined(separator: " ")
                         Text(timeText)
-                            .font(.caption2.weight(primary.staggerBadge != nil ? .semibold : .regular))
+                            .font(.caption2.weight(primary.staggerBadge != nil || isExam ? .semibold : .regular))
                             .monospacedDigit()
-                            .foregroundStyle(primary.staggerBadge != nil && !isGhost ? Color.accentColor : .secondary)
+                            .foregroundStyle(
+                                isExam
+                                    ? UjsSemanticColors.examTint
+                                    : (primary.staggerBadge != nil && !isGhost && !isCancelled ? Color.accentColor : .secondary)
+                            )
                             .lineLimit(1)
                     }
                 }
@@ -979,12 +1261,15 @@ private struct TimetableSlotCardButton: View {
                 if isOngoing {
                     RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
                         .strokeBorder(Color.accentColor, lineWidth: 2)
-                } else if isGhost {
+                } else if isExam {
+                    RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                        .strokeBorder(UjsSemanticColors.examTint.opacity(0.45), lineWidth: 1)
+                } else if isGhost || isCancelled {
                     RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
                         .strokeBorder(Color.secondary.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
                 }
             }
-            .opacity(isGhost ? 0.75 : (primary.isPassedToday ? 0.62 : 1.0))
+            .opacity(isCancelled ? 0.58 : (isGhost ? 0.75 : (primary.isPassedToday ? 0.62 : 1.0)))
         }
         .buttonStyle(.plain)
         .padding(.top, topOffset)
@@ -994,7 +1279,7 @@ private struct TimetableSlotCardButton: View {
 private struct TimetableListPaneView: View {
     let rendered: RenderedWeekTimetable
     let homeWeek: Int32
-    let onSelectCourse: (CourseBlockSummary) -> Void
+    let onSelectItem: (RenderedCourseItem) -> Void
     let onJumpToday: () -> Void
 
     var body: some View {
@@ -1033,7 +1318,7 @@ private struct TimetableListPaneView: View {
 
                         let flatItems = dayColumn.slots.flatMap(\.items)
                         ForEach(Array(flatItems.enumerated()), id: \.offset) { _, item in
-                            TimetableListCardRow(item: item, onSelectCourse: onSelectCourse)
+                            TimetableListCardRow(item: item, onSelectItem: onSelectItem)
                         }
                     }
                 }
@@ -1047,33 +1332,40 @@ private struct TimetableListPaneView: View {
 
 private struct TimetableListCardRow: View {
     let item: RenderedCourseItem
-    let onSelectCourse: (CourseBlockSummary) -> Void
+    let onSelectItem: (RenderedCourseItem) -> Void
 
     var body: some View {
         let course = item.course
         let isGhost = item.kind == .ghost
+        let isCancelled = item.kind == .cancelled
+        let isExam = item.kind == .exam
         let tones = UjsSemanticColors.courseTones
         let toneIndex = max(0, min(tones.count - 1, Int(item.toneIndex)))
         let creditText = formatAcademicCredit(course.credit?.doubleValue)
+        let rightTag: String? = {
+            if isExam { return "考试" }
+            if isCancelled { return "已停课" }
+            if isGhost { return "非本周" }
+            if item.origin == .custom { return "自定义" }
+            if item.isRescheduled { return "已调课" }
+            return creditText.map { "\($0) 学分" }
+        }()
 
         Button {
-            onSelectCourse(course)
+            onSelectItem(item)
         } label: {
             VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                 HStack {
                     Text(course.title)
                         .font(.headline)
-                        .foregroundStyle(isGhost ? .secondary : .primary)
+                        .strikethrough(isCancelled)
+                        .foregroundStyle(isExam ? UjsSemanticColors.examTint : (isGhost || isCancelled ? .secondary : .primary))
                     Spacer()
-                    if isGhost {
-                        Text("非本周")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    } else if let creditText {
-                        Text("\(creditText) 学分")
+                    if let rightTag {
+                        Text(rightTag)
                             .font(.caption.weight(.medium))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(isExam ? UjsSemanticColors.examTint : .secondary)
                     }
                 }
 
@@ -1084,13 +1376,16 @@ private struct TimetableListCardRow: View {
                     Spacer()
                     let clock = item.clockSlot.map { " · \($0.startText)–\($0.endText)" } ?? ""
                     let stagger = item.staggerBadge.map { " (\($0))" } ?? ""
-                    Text("\(formatAcademicPeriodRange(course.weekday, firstPeriod: course.firstPeriod, periodCount: course.periodCount))\(clock)\(stagger)")
+                    let timeLine = isExam && item.clockSlot != nil
+                        ? "\(item.clockSlot!.startText)–\(item.clockSlot!.endText)"
+                        : "\(formatAcademicPeriodRange(course.weekday, firstPeriod: course.firstPeriod, periodCount: course.periodCount))\(clock)\(stagger)"
+                    Text(timeLine)
                         .font(.footnote)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
 
-                let meta = [course.teacher, course.weeksLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+                let meta = [item.note ?? "", course.teacher, course.weeksLabel].filter { !$0.isEmpty }.joined(separator: " · ")
                 if !meta.isEmpty {
                     Text(meta)
                         .font(.caption)
@@ -1101,10 +1396,12 @@ private struct TimetableListCardRow: View {
             .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
             .padding(UjsSpacing.lg)
             .background(
-                isGhost ? UjsSemanticColors.surfaceSecondary : tones[toneIndex],
+                isExam
+                    ? UjsSemanticColors.examTint.opacity(0.14)
+                    : (isGhost || isCancelled ? UjsSemanticColors.surfaceSecondary : tones[toneIndex]),
                 in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
             )
-            .opacity(item.isPassedToday && !isGhost ? 0.68 : 1.0)
+            .opacity(isCancelled ? 0.62 : (item.isPassedToday && !isGhost ? 0.68 : 1.0))
         }
         .buttonStyle(.plain)
     }

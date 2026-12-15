@@ -148,6 +148,14 @@ class AcademicViewModelTest {
 
     private class FakeRepository : AcademicRepository {
         override val cacheScope = MutableStateFlow<String?>("one")
+        val overlays = mutableMapOf<Pair<String, AcademicTerm>, TimetableOverlayStoreData>()
+        var overlayWrites = 0
+        override suspend fun readOverlay(scope: String, term: AcademicTerm) = overlays[scope to term] ?: TimetableOverlayStoreData()
+        override suspend fun writeOverlay(scope: String, term: AcademicTerm, overlay: TimetableOverlayStoreData) {
+            assertEquals(cacheScope.value, scope)
+            overlayWrites++
+            overlays[scope to term] = overlay
+        }
         val savedCalendar = MutableStateFlow<TermCalendarConfig?>(null)
         val savedPrefs = MutableStateFlow(TimetableDisplayPrefs())
         override suspend fun readCalendar(scope: String, term: AcademicTerm) =
@@ -400,5 +408,202 @@ class AcademicViewModelTest {
             vm.state.first { it is AcademicUiState.Content && "保存" in it.inlineNotice.orEmpty() }
             Unit
         }
+    }
+
+    private val extra = CustomCourseEntry(title = " 晚自习 ", weekday = 1, firstPeriod = 9, weeks = listOf(17, 16, 0, 16, 31))
+    private val rule = CourseOverrideRule("A|1|1", aliasTitle = "代数", customRoom = "三山楼", customToneIndex = 5, note = "作业")
+    private val swap = HolidaySwapRule("2026-12-15", HolidaySwapKind.FOLLOW_WEEKDAY, 16, 1)
+
+    @Test fun refreshAndOfflineFallbackRetainEditsAndCalendarResetKeepsSwaps() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository()
+            repo.savedReminders.value = CourseReminderSettings(enabled = true)
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday - 4 * 3600 }
+            vm.state.first { it is AcademicUiState.Content }
+            val term = vm.content().selectedTerm
+            vm.onEvent(AcademicUiEvent.SaveCustomCourse(extra))
+            val entry = vm.content().overlay.customCourses.single()
+            assertTrue(entry.id.startsWith("custom:"))
+            assertEquals(listOf(16, 17), entry.weeks)
+            vm.onEvent(AcademicUiEvent.SaveCustomCourse(entry.copy(title = "晚自习")))
+            vm.onEvent(AcademicUiEvent.UpsertCourseOverride(rule))
+            vm.onEvent(AcademicUiEvent.SaveHolidaySwap(swap))
+            vm.onEvent(AcademicUiEvent.ResetCalendarCalibration)
+            val expected = TimetableOverlayStoreData(customCourses = listOf(entry), courseOverrides = listOf(rule),
+                customHolidaySwaps = listOf(swap))
+            assertEquals(expected, repo.overlays["one" to term])
+            assertEquals(listOf(swap), vm.content().effectiveHolidaySwaps)
+            val items = assertNotNull(vm.widgetSnapshot.value).tomorrowPreviewItems
+            val alias = items.first { it.courseId == "A" }
+            assertEquals("代数", alias.displayTitle)
+            assertEquals("三山楼", alias.room)
+            assertEquals(5, alias.toneIndex)
+            assertEquals("作业", alias.note)
+            assertTrue(items.any { it.courseId == entry.id })
+            assertTrue(vm.reminderPlan.value.alerts.any { it.key == "course:2026-12-15:9:${entry.id}" })
+            repo.refreshOverride = { AcademicSnapshot(it, listOf(vmCourse()), emptyList(), emptyList(), 1L) }
+            vm.onEvent(AcademicUiEvent.Refresh)
+            vm.state.first { it is AcademicUiState.Content && !it.isOfflineCached && it.courses.size == 1 }
+            assertEquals(expected, vm.content().overlay)
+            assertEquals("更新标题", vm.content().courses.single().title)
+            assertEquals("代数", vm.content().todaySummary?.displayTitle)
+            repo.cachedSnapshot = AcademicSnapshot(term, listOf(vmCourse()), emptyList(), emptyList(), 1L)
+            repo.refreshOverride = { throw CampusFailure(DomainError.NetworkUnavailable) }
+            val restored = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            restored.state.first { it is AcademicUiState.Content && it.isOfflineCached && it.inlineNotice != null }
+            assertEquals(expected, restored.content().overlay)
+            restored.onEvent(AcademicUiEvent.DeleteHolidaySwap(swap.dateIso))
+            restored.onEvent(AcademicUiEvent.ClearCourseOverride(rule.targetCourseKey))
+            restored.onEvent(AcademicUiEvent.DeleteCustomCourse(entry.id))
+            assertEquals(TimetableOverlayStoreData(), repo.overlays["one" to term])
+        }
+    }
+
+    private fun vmCourse() = CourseBlockSummary("A", "更新标题", "主楼", 1, 1, 2)
+
+    @Test fun editMadeWhileViewingCacheSurvivesInFlightRefresh() = runBlocking {
+        withTimeout(5000) {
+            val term = AcademicTerm.forSemester(2026, "3")
+            val repo = FakeRepository()
+            val cached = AcademicSnapshot(term, listOf(vmCourse()), emptyList(), emptyList(), 1L)
+            val fresh = CompletableDeferred<AcademicSnapshot>()
+            repo.cachedSnapshot = cached
+            repo.refreshOverride = { fresh.await() }
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Content && it.isOfflineCached }
+            vm.onEvent(AcademicUiEvent.UpsertCourseOverride(rule))
+            vm.onEvent(AcademicUiEvent.SaveCustomCourse(extra))
+            val saved = vm.content().overlay
+            fresh.complete(cached.copy(courses = listOf(vmCourse().copy(title = "新教务课名"))))
+            vm.state.first { it is AcademicUiState.Content && !it.isOfflineCached }
+            assertEquals(saved, vm.content().overlay)
+            assertEquals("新教务课名", vm.content().courses.single().title)
+            assertEquals(listOf("代数", "晚自习"), vm.widgetSnapshot.value?.todayItems?.map { it.displayTitle })
+        }
+    }
+
+    @Test fun invalidInputsNeverWriteAndEmptyRuleDeletesOnlyMatchingWeek() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository()
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Content }
+            for (bad in listOf(extra.copy(title = " "), extra.copy(specificDateIso = "2026-02-30"),
+                extra.copy(customStartMinute = 20), extra.copy(customEndMinute = 1440, customStartMinute = 360),
+                extra.copy(customEndMinute = 100, customStartMinute = 200), extra.copy(firstPeriod = 0))) {
+                vm.onEvent(AcademicUiEvent.SaveCustomCourse(bad))
+                assertNotNull(vm.content().inlineNotice)
+            }
+            for (bad in listOf(swap.copy(dateIso = "2026-1-01"), swap.copy(dateIso = "2026-02-29"),
+                swap.copy(targetWeek = 31), swap.copy(targetWeekday = null), swap.copy(targetWeekday = 8))) {
+                vm.onEvent(AcademicUiEvent.SaveHolidaySwap(bad))
+                assertNotNull(vm.content().inlineNotice)
+            }
+            vm.onEvent(AcademicUiEvent.UpsertCourseOverride(rule.copy(applyWeek = 0)))
+            assertEquals(0, repo.overlayWrites)
+            assertEquals(TimetableOverlayStoreData(), vm.content().overlay)
+            vm.onEvent(AcademicUiEvent.SaveCustomCourse(extra.copy(specificDateIso = swap.dateIso, firstPeriod = 11)))
+            val once = vm.content().overlay.customCourses.single()
+            assertNull(vm.content().inlineNotice)
+            assertEquals(2, once.weekday)
+            assertEquals(1, once.periodCount)
+            vm.onEvent(AcademicUiEvent.UpsertCourseOverride(rule))
+            vm.onEvent(AcademicUiEvent.UpsertCourseOverride(rule.copy(applyWeek = 16, aliasTitle = "x".repeat(100),
+                customRoom = " ", note = "x".repeat(400), customToneIndex = 8)))
+            val cleaned = vm.content().overlay.courseOverrides.last()
+            assertEquals(80, cleaned.aliasTitle?.length)
+            assertEquals(300, cleaned.note?.length)
+            assertNull(cleaned.customRoom)
+            assertNull(cleaned.customToneIndex)
+            vm.onEvent(AcademicUiEvent.UpsertCourseOverride(CourseOverrideRule(rule.targetCourseKey, 16, aliasTitle = " ")))
+            assertEquals(listOf(rule), vm.content().overlay.courseOverrides)
+            vm.onEvent(AcademicUiEvent.UpsertCourseOverride(cleaned))
+            vm.onEvent(AcademicUiEvent.ClearCourseOverride(rule.targetCourseKey, clearAllWeeks = true))
+            assertTrue(vm.content().overlay.courseOverrides.isEmpty())
+        }
+    }
+
+    @Test fun archiveAndAccountChangesNeverReuseActiveEdits() = runBlocking {
+        withTimeout(5000) {
+            var now = monday - 4 * 3600
+            val repo = FakeRepository()
+            repo.savedReminders.value = CourseReminderSettings(true)
+            repo.refreshOverride = { AcademicSnapshot(it, listOf(vmCourse()), emptyList(), listOf(
+                ExamItem("exam1", "物理", "2026-12-14 14:00-16:00", "主楼", "08", "")), 1L) }
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { now }
+            vm.state.first { it is AcademicUiState.Content }
+            vm.onEvent(AcademicUiEvent.SaveCustomCourse(extra))
+            vm.onEvent(AcademicUiEvent.ToggleExamOverlay(false))
+            assertFalse(repo.savedPrefs.value.showExamOverlay)
+            assertFalse(vm.widgetSnapshot.value!!.todayItems.any { it.isExam })
+            assertFalse(vm.reminderPlan.value.alerts.any { it.key.startsWith("exam:") })
+            vm.onEvent(AcademicUiEvent.ToggleExamOverlay(true))
+            val snapshot = assertNotNull(vm.widgetSnapshot.value)
+            val plan = vm.reminderPlan.value
+            assertTrue(snapshot.todayItems.any { it.isExam })
+            assertTrue(plan.alerts.any { it.key.startsWith("exam:") })
+            val active = vm.content().overlay
+            vm.onEvent(AcademicUiEvent.SelectTerm(2025, "3"))
+            vm.state.first { it is AcademicUiState.Content && it.selectedTerm.academicYear == 2025 }
+            assertEquals(TimetableOverlayStoreData(), vm.content().overlay)
+            now += 60
+            vm.onEvent(AcademicUiEvent.SaveCustomCourse(extra.copy(title = "归档")))
+            vm.onEvent(AcademicUiEvent.UpsertCourseOverride(rule))
+            vm.onEvent(AcademicUiEvent.SaveHolidaySwap(swap))
+            vm.onEvent(AcademicUiEvent.ToggleExamOverlay(false))
+            assertEquals(vm.content().overlay, repo.overlays["one" to vm.content().selectedTerm])
+            assertEquals(snapshot, vm.widgetSnapshot.value)
+            assertEquals(plan, vm.reminderPlan.value)
+            vm.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+            assertEquals(snapshot.copy(generatedAtEpochSeconds = now), vm.widgetSnapshot.value)
+            vm.onEvent(AcademicUiEvent.SelectTerm(2026, "3"))
+            vm.state.first { it is AcademicUiState.Content && !it.isOfflineCached && it.selectedTerm.academicYear == 2026 }
+            assertEquals(active, vm.content().overlay)
+            repo.cacheScope.value = "two"
+            vm.state.first { it is AcademicUiState.Content && it.overlay.customCourses.isEmpty() }
+            assertFalse(vm.widgetSnapshot.value!!.todayItems.any { it.displayTitle == "晚自习" })
+            vm.onEvent(AcademicUiEvent.SaveCustomCourse(extra.copy(title = "另一个账号")))
+            assertEquals(active, repo.overlays["one" to vm.content().selectedTerm])
+            assertEquals("另一个账号", repo.overlays["two" to vm.content().selectedTerm]?.customCourses?.single()?.title)
+            repo.cacheScope.value = null
+            vm.state.first { it is AcademicUiState.Error }
+            assertNull(vm.widgetSnapshot.value)
+        }
+    }
+
+    @Test fun emptyRemoteAndNoCacheCanStillShowCustomOnlySchedule() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository()
+            val term = AcademicTerm.forSemester(2026, "3")
+            repo.overlays["one" to term] = TimetableOverlayStoreData(customCourses = listOf(extra.copy(id = "custom:1")))
+            repo.refreshOverride = { AcademicSnapshot(it, emptyList(), emptyList(), emptyList(), 0L) }
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Content && !it.isOfflineCached }
+            assertTrue(vm.content().courses.isEmpty())
+            assertEquals(RenderedItemOrigin.CUSTOM, vm.content().todaySummary?.renderedItem?.origin)
+            assertEquals("晚自习", vm.widgetSnapshot.value?.todayItems?.single()?.displayTitle)
+            repo.refreshOverride = { throw CampusFailure(DomainError.NetworkUnavailable) }
+            vm.onEvent(AcademicUiEvent.Refresh)
+            vm.state.first { it is AcademicUiState.Content && it.inlineNotice != null }
+            assertEquals("custom:1", vm.content().todaySummary?.renderedItem?.customCourseId)
+        }
+    }
+
+    @Test fun debugExercisesEditsWithoutPersistenceAndStoreRejectsUnknownSchemaOrOversize() {
+        val vm = AcademicViewModel(null) { monday }
+        vm.onEvent(AcademicUiEvent.DebugSetState(AcademicPreset.CONTENT))
+        assertTrue(vm.widgetSnapshot.value!!.todayItems.any { it.isExam })
+        vm.onEvent(AcademicUiEvent.ToggleExamOverlay(false))
+        assertFalse(vm.widgetSnapshot.value!!.todayItems.any { it.isExam })
+        vm.onEvent(AcademicUiEvent.SaveCustomCourse(extra))
+        vm.onEvent(AcademicUiEvent.SaveHolidaySwap(swap))
+        vm.onEvent(AcademicUiEvent.UpsertCourseOverride(rule.copy(targetCourseKey = "math|1|1")))
+        val data = vm.content().overlay
+        val raw = timetableJson.encodeToString(data).replaceFirst("{", "{\"futureKey\":1,")
+        assertEquals(data, timetableJson.decodeFromString<TimetableOverlayStoreData>(raw).normalized())
+        assertEquals(TimetableDisplayPrefs(), timetableJson.decodeFromString<TimetableDisplayPrefs>("""{"future":true}"""))
+        assertFailsWith<IllegalArgumentException> { data.copy(schemaVersion = 2).normalized() }
+        assertFailsWith<IllegalArgumentException> { data.copy(customCourses = List(201) { extra }).normalized() }
+        assertFailsWith<IllegalArgumentException> { data.copy(courseOverrides = List(501) { rule }).normalized() }
+        assertFailsWith<IllegalArgumentException> { data.copy(customHolidaySwaps = List(101) { swap }).normalized() }
     }
 }

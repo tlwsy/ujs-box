@@ -20,6 +20,7 @@
     <string name="cd_scan_qr">扫描二维码</string>
     <string name="cd_pick_qr_image">从相册选择二维码图片</string>
     <string name="cd_toggle_timetable_view">切换课表网格与列表视图</string>
+    <string name="cd_add_custom_course">添加自定义课程或日程</string>
     <string name="cd_timetable_settings">打开课表显示设置</string>
     <string name="cd_week_picker">选择周次与校准校历</string>
     <string name="cd_jump_today">回到当前教学周</string>

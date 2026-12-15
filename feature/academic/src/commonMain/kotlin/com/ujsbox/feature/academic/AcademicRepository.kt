@@ -38,6 +38,8 @@ interface AcademicRepository {
     suspend fun writeDisplayPrefs(scope: String?, prefs: TimetableDisplayPrefs) = Unit
     suspend fun readReminderSettings(scope: String?): CourseReminderSettings = CourseReminderSettings()
     suspend fun writeReminderSettings(scope: String?, settings: CourseReminderSettings) = Unit
+    suspend fun readOverlay(scope: String, term: AcademicTerm): TimetableOverlayStoreData = TimetableOverlayStoreData()
+    suspend fun writeOverlay(scope: String, term: AcademicTerm, overlay: TimetableOverlayStoreData) = Unit
     suspend fun cached(term: AcademicTerm): AcademicSnapshot?
     suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean = false): AcademicSnapshot
 }
@@ -48,16 +50,20 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
     override val cacheScope get() = client.cacheScope
     private fun key(scope: String, term: AcademicTerm) = "snapshot.v1.$scope.${term.academicYear}.${term.semesterCode}"
 
+    private fun overlayKey(scope: String, term: AcademicTerm): String {
+        require(term.academicYear in 1900..9998 && term.semesterCode in setOf("3", "12"))
+        return "overlay.v1.$scope.${term.academicYear}.${term.semesterCode}"
+    }
     private fun calendarKey(scope: String, term: AcademicTerm) = "calendar.v1.$scope.${term.academicYear}.${term.semesterCode}"
     private fun remindersKey(scope: String?) = "reminders.v1.${scope ?: "global"}"
     private fun prefsKey(scope: String?) = "prefs.v1.${scope ?: "global"}"
 
     // The caller pins the original scope so queued writes cannot follow an account change.
     private suspend fun <T> settings(scope: String?, block: () -> T): T = withContext(Dispatchers.Default) {
-        if (cacheScope.value != scope) expired()
+        if (cacheScope.value != scope || scope != null && (scope == "global" || !scope.matches(Regex("[A-Za-z0-9_-]{1,128}")))) expired()
         try {
             block().also { if (cacheScope.value != scope) expired() }
-        } catch (_: SerializationException) {
+        } catch (_: IllegalArgumentException) {
             throw CampusFailure(DomainError.ParseFailure("无法读取课表设置"))
         }
     }
@@ -70,12 +76,12 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
 
     override suspend fun readCalendar(scope: String, term: AcademicTerm): TermCalendarConfig? = settings(scope) {
         val raw = cache.read(StorageNamespace.ACADEMIC, calendarKey(scope, term)) ?: return@settings null
-        Json.decodeFromString<TermCalendarConfig?>(raw)?.also { validateCalendar(term, it) }
+        timetableJson.decodeFromString<TermCalendarConfig?>(raw)?.also { validateCalendar(term, it) }
     }
 
     override suspend fun writeCalendar(scope: String, term: AcademicTerm, config: TermCalendarConfig): Unit = settings(scope) {
         validateCalendar(term, config)
-        cache.write(StorageNamespace.ACADEMIC, calendarKey(scope, term), Json.encodeToString(config))
+        cache.write(StorageNamespace.ACADEMIC, calendarKey(scope, term), timetableJson.encodeToString(config))
     }
 
     override suspend fun resetCalendar(scope: String, term: AcademicTerm): Unit = settings(scope) {
@@ -84,22 +90,34 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
     }
 
     override suspend fun readDisplayPrefs(scope: String?): TimetableDisplayPrefs = settings(scope) {
-        cache.read(StorageNamespace.ACADEMIC, prefsKey(scope))?.let { Json.decodeFromString<TimetableDisplayPrefs>(it) }
+        cache.read(StorageNamespace.ACADEMIC, prefsKey(scope))?.let { timetableJson.decodeFromString<TimetableDisplayPrefs>(it) }
             ?: TimetableDisplayPrefs()
     }
 
     override suspend fun writeDisplayPrefs(scope: String?, prefs: TimetableDisplayPrefs): Unit = settings(scope) {
-        cache.write(StorageNamespace.ACADEMIC, prefsKey(scope), Json.encodeToString(prefs))
+        cache.write(StorageNamespace.ACADEMIC, prefsKey(scope), timetableJson.encodeToString(prefs))
     }
 
     override suspend fun readReminderSettings(scope: String?): CourseReminderSettings = settings(scope) {
         cache.read(StorageNamespace.ACADEMIC, remindersKey(scope))?.let {
-            Json.decodeFromString<CourseReminderSettings>(it).sanitized()
+            timetableJson.decodeFromString<CourseReminderSettings>(it).sanitized()
         } ?: CourseReminderSettings()
     }
 
     override suspend fun writeReminderSettings(scope: String?, settings: CourseReminderSettings): Unit = settings(scope) {
-        cache.write(StorageNamespace.ACADEMIC, remindersKey(scope), Json.encodeToString(settings.sanitized()))
+        cache.write(StorageNamespace.ACADEMIC, remindersKey(scope), timetableJson.encodeToString(settings.sanitized()))
+    }
+
+    override suspend fun readOverlay(scope: String, term: AcademicTerm): TimetableOverlayStoreData = settings(scope) {
+        val raw = cache.read(StorageNamespace.ACADEMIC, overlayKey(scope, term)) ?: return@settings TimetableOverlayStoreData()
+        require(raw.length <= 5_000_000)
+        timetableJson.decodeFromString<TimetableOverlayStoreData>(raw).normalized()
+    }
+
+    override suspend fun writeOverlay(scope: String, term: AcademicTerm, overlay: TimetableOverlayStoreData): Unit = settings(scope) {
+        val raw = timetableJson.encodeToString(overlay.normalized())
+        require(raw.length <= 5_000_000)
+        cache.write(StorageNamespace.ACADEMIC, overlayKey(scope, term), raw)
     }
 
     override suspend fun cached(term: AcademicTerm): AcademicSnapshot? = withContext(Dispatchers.Default) {

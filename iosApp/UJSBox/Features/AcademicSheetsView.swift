@@ -21,57 +21,94 @@ struct CourseDetailSheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(UjsSession.self) private var session
 
-    let course: CourseBlockSummary
+    let item: RenderedCourseItem
     let selectedWeek: Int32
     let allCourses: [CourseBlockSummary]
+    let overlay: TimetableOverlayStoreData
     let semesterLabel: String
+    let onOpenSingleWeekOverride: (RenderedCourseItem, Int32) -> Void
+    let onOpenStyleOverride: (RenderedCourseItem) -> Void
+    let onQuickUndoCancel: (RenderedCourseItem, Int32) -> Void
+    let onClearAllOverrides: (String) -> Void
+    let onEditCustomCourse: (CustomCourseEntry) -> Void
+    let onDeleteCustomCourse: (String) -> Void
 
     var body: some View {
+        let course = item.course
+        let targetWeek = item.effectiveSourceWeek?.int32Value ?? selectedWeek
+        let customEntry = item.customCourseId.flatMap { id in
+            overlay.customCourses.first { $0.id == id }
+        }
+        let usesExactCustomClock = customEntry?.customStartMinute != nil && customEntry?.customEndMinute != nil
         let month = UjsClassSchedule.shared.currentShanghaiMonth()
-        let slot = UjsClassSchedule.shared.slotForCourse(
+        let slot = item.clockSlot ?? UjsClassSchedule.shared.slotForCourse(
             firstPeriod: course.firstPeriod,
             periodCount: course.periodCount,
             room: course.room,
             month: month
         )
-        let staggerBadge = UjsClassSchedule.shared.staggerBadge(
-            firstPeriod: course.firstPeriod,
-            room: course.room
-        )
-        let staggerExplanation = UjsClassSchedule.shared.staggerExplanation(
-            firstPeriod: course.firstPeriod,
-            periodCount: course.periodCount,
-            room: course.room,
-            month: month
-        )
-        let liveWindow = UjsClassSchedule.shared.windowForCourseToday(
-            course: course,
-            nowEpochSeconds: Int64(Date().timeIntervalSince1970)
-        )
+        let staggerBadge = item.staggerBadge
+        let staggerExplanation: String? = (item.origin == .exam || usesExactCustomClock)
+            ? nil
+            : UjsClassSchedule.shared.staggerExplanation(
+                firstPeriod: course.firstPeriod,
+                periodCount: course.periodCount,
+                room: course.room,
+                month: month
+            )
+        let liveWindow: CourseLiveWindow? = (item.origin == .exam || item.kind == .cancelled)
+            ? nil
+            : UjsClassSchedule.shared.windowForCourseToday(
+                course: course,
+                nowEpochSeconds: Int64(Date().timeIntervalSince1970)
+            )
         let isTracked = session.liveActivities.activeCourseId == course.courseId
-        let isActiveThisWeek = course.weeks.isEmpty || course.weeks.contains { $0.int32Value == selectedWeek }
+        let isActiveThisWeek = item.kind == .active || item.kind == .exam
         let creditText = formatAcademicCredit(course.credit?.doubleValue)
-        let transitions = findCourseTransitions(
-            target: course,
-            selectedWeek: selectedWeek,
-            allCourses: allCourses,
-            month: month
-        )
+        let transitions: [String] = (item.origin == .official && item.kind == .active)
+            ? findCourseTransitions(
+                target: course,
+                selectedWeek: targetWeek,
+                allCourses: allCourses,
+                month: month
+            )
+            : []
 
         NavigationStack {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: UjsSpacing.sm) {
-                        Text(course.title)
+                        Text(item.origin == .exam ? (item.examItem?.courseName ?? course.title) : course.title)
                             .font(.title3.weight(.semibold))
+                            .strikethrough(item.kind == .cancelled)
                             .foregroundStyle(.primary)
+
+                        if item.origin == .official && item.originalTitle != course.title {
+                            Text("原教务课名：\(item.originalTitle)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: UjsSpacing.sm) {
-                                DetailBadgePill(
-                                    text: isActiveThisWeek ? "第 \(selectedWeek) 周上课" : "第 \(selectedWeek) 周无课",
-                                    highlighted: isActiveThisWeek
-                                )
+                                if item.origin == .exam {
+                                    DetailBadgePill(text: "考试日程", highlighted: true, tint: UjsSemanticColors.examTint)
+                                } else if item.kind == .cancelled {
+                                    DetailBadgePill(text: "第 \(targetWeek) 周已停课", highlighted: true, tint: UjsSemanticColors.warningTint)
+                                } else if item.origin == .custom {
+                                    DetailBadgePill(
+                                        text: customEntry?.specificDateIso.map { "单次日程 · \($0)" } ?? "自定义课程",
+                                        highlighted: true
+                                    )
+                                } else {
+                                    DetailBadgePill(
+                                        text: isActiveThisWeek ? "第 \(targetWeek) 周上课" : "第 \(targetWeek) 周无课",
+                                        highlighted: isActiveThisWeek
+                                    )
+                                }
+                                if item.isRescheduled {
+                                    DetailBadgePill(text: "已临时调课", highlighted: true, tint: UjsSemanticColors.warningTint)
+                                }
                                 if let creditText {
                                     DetailBadgePill(text: "\(creditText) 学分", highlighted: true)
                                 }
@@ -84,32 +121,70 @@ struct CourseDetailSheetView: View {
                     .padding(.vertical, UjsSpacing.xs)
                 }
 
-                Section("课程详情") {
-                    LabeledContent("地点", value: course.room.isEmpty ? "待定" : course.room)
-                    LabeledContent("时间") {
-                        let periodText = formatAcademicPeriodRange(
-                            course.weekday,
-                            firstPeriod: course.firstPeriod,
-                            periodCount: course.periodCount
-                        )
-                        let clockText = slot.map { " · \($0.startText)–\($0.endText)" } ?? ""
-                        Text("\(periodText)\(clockText)")
-                            .monospacedDigit()
-                    }
-                    if let creditText {
-                        LabeledContent("学分") {
-                            Text("\(creditText) 学分")
+                if item.origin == .exam, let exam = item.examItem {
+                    Section("考试详情") {
+                        LabeledContent("时间") {
+                            Text(exam.examTimeText.isEmpty ? "时间待定" : exam.examTimeText)
                                 .monospacedDigit()
                         }
+                        LabeledContent("地点", value: exam.location.isEmpty ? "地点待定" : exam.location)
+                        if !exam.seatNumber.isEmpty {
+                            LabeledContent("座位号") {
+                                Text(exam.seatNumber)
+                                    .monospacedDigit()
+                            }
+                        }
+                        if !exam.termLabel.isEmpty {
+                            LabeledContent("学期") {
+                                Text(exam.termLabel)
+                                    .monospacedDigit()
+                            }
+                        }
                     }
-                    if !course.teacher.isEmpty {
-                        LabeledContent("教师", value: course.teacher)
-                    }
-                    if !course.weeksLabel.isEmpty {
-                        LabeledContent("周次") {
-                            Text(course.weeksLabel)
+                } else {
+                    Section("课程详情") {
+                        LabeledContent("地点", value: course.room.isEmpty ? "待定" : course.room)
+                        if item.origin == .official && !item.originalRoom.isEmpty && item.originalRoom != course.room {
+                            LabeledContent("原教务教室", value: item.originalRoom)
+                        }
+                        LabeledContent("时间") {
+                            let periodText = formatAcademicPeriodRange(
+                                course.weekday,
+                                firstPeriod: course.firstPeriod,
+                                periodCount: course.periodCount
+                            )
+                            let clockText = slot.map { " · \($0.startText)–\($0.endText)" } ?? ""
+                            Text("\(periodText)\(clockText)")
                                 .monospacedDigit()
                         }
+                        if let creditText {
+                            LabeledContent("学分") {
+                                Text("\(creditText) 学分")
+                                    .monospacedDigit()
+                            }
+                        }
+                        if !course.teacher.isEmpty {
+                            LabeledContent("教师", value: course.teacher)
+                        }
+                        if let specificDate = customEntry?.specificDateIso {
+                            LabeledContent("日期") {
+                                Text(specificDate)
+                                    .monospacedDigit()
+                            }
+                        } else if !course.weeksLabel.isEmpty {
+                            LabeledContent("周次") {
+                                Text(course.weeksLabel)
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                }
+
+                if let noteText = item.note, !noteText.isEmpty {
+                    Section(item.origin == .exam ? "考场座位" : "随堂备忘") {
+                        Text(noteText)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
                     }
                 }
 
@@ -133,12 +208,77 @@ struct CourseDetailSheetView: View {
                     }
                 }
 
-                if !course.weeks.isEmpty {
+                if !course.weeks.isEmpty && item.origin != .exam {
                     Section("学期周次分布（共 \(Set(course.weeks.map { $0.int32Value }).count) 周）") {
                         CourseWeeksMatrixView(
                             activeWeeks: Set(course.weeks.map { Int($0.int32Value) }),
-                            selectedWeek: Int(selectedWeek)
+                            selectedWeek: Int(targetWeek)
                         )
+                    }
+                }
+
+                switch item.origin {
+                case .official:
+                    Section {
+                        if item.kind == .cancelled {
+                            Button {
+                                onQuickUndoCancel(item, targetWeek)
+                                dismiss()
+                            } label: {
+                                Label("一键撤销第 \(targetWeek) 周停课", systemImage: "arrow.uturn.backward")
+                                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                            }
+                        }
+
+                        Button {
+                            onOpenSingleWeekOverride(item, targetWeek)
+                        } label: {
+                            Label("第 \(targetWeek) 周临时调整（换教室 / 停课 / 调课 / 备忘）", systemImage: "calendar.badge.clock")
+                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+                        }
+
+                        Button {
+                            onOpenStyleOverride(item)
+                        } label: {
+                            Label("自定义简称、配色与整课备注", systemImage: "pencil")
+                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+                        }
+
+                        if item.hasOverride, let key = item.targetCourseKey {
+                            Button("恢复教务默认", role: .destructive) {
+                                onClearAllOverrides(key)
+                                dismiss()
+                            }
+                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                        }
+                    } header: {
+                        Text("本地课表调整")
+                    } footer: {
+                        Text("所有调整保存在本地叠加层，重新同步教务数据不会丢失。")
+                    }
+
+                case .custom:
+                    if let customEntry {
+                        Section("自定义日程管理") {
+                            Button {
+                                onEditCustomCourse(customEntry)
+                            } label: {
+                                Label("编辑该日程", systemImage: "pencil")
+                                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+                            }
+                            Button("删除该日程", role: .destructive) {
+                                onDeleteCustomCourse(customEntry.id)
+                                dismiss()
+                            }
+                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                        }
+                    }
+
+                case .exam:
+                    Section {
+                        Text("考试日程由教务考试安排自动投影，可在「课表设置 → 叠加显示考试周日程」中随时开启或关闭。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
@@ -173,7 +313,7 @@ struct CourseDetailSheetView: View {
                     }
                 }
             }
-            .navigationTitle("课程信息")
+            .navigationTitle(item.origin == .exam ? "考试信息" : "课程信息")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -187,16 +327,17 @@ struct CourseDetailSheetView: View {
 private struct DetailBadgePill: View {
     let text: String
     let highlighted: Bool
+    var tint: Color = .accentColor
 
     var body: some View {
         Text(text)
             .font(.caption.weight(.medium))
             .monospacedDigit()
-            .foregroundStyle(highlighted ? Color.accentColor : .secondary)
+            .foregroundStyle(highlighted ? tint : .secondary)
             .padding(.horizontal, UjsSpacing.sm)
             .padding(.vertical, UjsSpacing.xs)
             .background(
-                highlighted ? Color.accentColor.opacity(0.14) : UjsSemanticColors.surfaceSecondary,
+                highlighted ? tint.opacity(0.14) : UjsSemanticColors.surfaceSecondary,
                 in: Capsule()
             )
     }
@@ -245,7 +386,7 @@ private struct CourseWeeksMatrixView: View {
 struct OverlappingCoursesSheetView: View {
     @Environment(\.dismiss) private var dismiss
     let items: [RenderedCourseItem]
-    let onChoose: (CourseBlockSummary) -> Void
+    let onChoose: (RenderedCourseItem) -> Void
 
     var body: some View {
         NavigationStack {
@@ -253,24 +394,41 @@ struct OverlappingCoursesSheetView: View {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     let course = item.course
                     let isGhost = item.kind == .ghost
+                    let isCancelled = item.kind == .cancelled
+                    let isExam = item.kind == .exam
                     let creditText = formatAcademicCredit(course.credit?.doubleValue)
+                    let badgeText: String = {
+                        if isExam { return "考试" }
+                        if isCancelled { return "已停课" }
+                        if isGhost { return "非本周" }
+                        if item.origin == .custom { return "自定义" }
+                        if item.isRescheduled { return "已调课" }
+                        return "本周"
+                    }()
+                    let badgeTint: Color = {
+                        if isExam { return UjsSemanticColors.examTint }
+                        if isCancelled { return UjsSemanticColors.warningTint }
+                        if isGhost { return .secondary }
+                        return .accentColor
+                    }()
                     Button {
-                        onChoose(course)
+                        onChoose(item)
                     } label: {
                         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                             HStack(spacing: UjsSpacing.sm) {
                                 Text(course.title)
                                     .font(.headline)
-                                    .foregroundStyle(isGhost ? .secondary : .primary)
+                                    .strikethrough(isCancelled)
+                                    .foregroundStyle(isGhost || isCancelled ? .secondary : .primary)
                                     .lineLimit(1)
                                 Spacer()
-                                Text(isGhost ? "非本周" : "本周")
+                                Text(badgeText)
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(isGhost ? .secondary : Color.accentColor)
+                                    .foregroundStyle(badgeTint)
                                     .padding(.horizontal, UjsSpacing.sm)
                                     .padding(.vertical, UjsSpacing.xs)
                                     .background(
-                                        isGhost ? UjsSemanticColors.surfaceSecondary : Color.accentColor.opacity(0.14),
+                                        isGhost ? UjsSemanticColors.surfaceSecondary : badgeTint.opacity(0.14),
                                         in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
                                     )
                             }
@@ -278,6 +436,7 @@ struct OverlappingCoursesSheetView: View {
                                 course.room.isEmpty ? "地点待定" : course.room,
                                 item.clockSlot.map { "\($0.startText)–\($0.endText)" } ?? "",
                                 item.staggerBadge.map { "错峰 \($0)" } ?? "",
+                                item.note ?? "",
                                 creditText.map { "\($0) 学分" } ?? "",
                                 course.weeksLabel,
                             ].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -289,7 +448,7 @@ struct OverlappingCoursesSheetView: View {
                     }
                 }
             }
-            .navigationTitle("该时段课程（\(items.count)）")
+            .navigationTitle("该时段日程（\(items.count)）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -472,8 +631,31 @@ struct TimetableSettingsSheetView: View {
     let prefs: TimetableDisplayPrefs
     let reminderSettings: CourseReminderSettings
     let scheduledAlertCount: Int?
+    let effectiveHolidaySwapCount: Int
     let onUpdate: (TimetableDisplayPrefs) -> Void
+    let onToggleExamOverlay: (Bool) -> Void
+    let onOpenHolidaySwaps: () -> Void
     let onUpdateReminders: (CourseReminderSettings) -> Void
+
+    private func makePrefs(
+        showNonCurrentWeekCourses: Bool? = nil,
+        gridDensity: TimetableGridDensity? = nil,
+        weekendDisplayMode: WeekendDisplayMode? = nil,
+        eveningDisplayMode: EveningDisplayMode? = nil,
+        showClockTimeOnGrid: Bool? = nil,
+        showExamOverlay: Bool? = nil,
+        hideCancelledCourses: Bool? = nil
+    ) -> TimetableDisplayPrefs {
+        TimetableDisplayPrefs(
+            showNonCurrentWeekCourses: showNonCurrentWeekCourses ?? prefs.showNonCurrentWeekCourses,
+            gridDensity: gridDensity ?? prefs.gridDensity,
+            weekendDisplayMode: weekendDisplayMode ?? prefs.weekendDisplayMode,
+            eveningDisplayMode: eveningDisplayMode ?? prefs.eveningDisplayMode,
+            showClockTimeOnGrid: showClockTimeOnGrid ?? prefs.showClockTimeOnGrid,
+            showExamOverlay: showExamOverlay ?? prefs.showExamOverlay,
+            hideCancelledCourses: hideCancelledCourses ?? prefs.hideCancelledCourses
+        )
+    }
 
     var body: some View {
         let remindersActive = reminderSettings.enabled || reminderSettings.eveningDigestEnabled
@@ -485,49 +667,48 @@ struct TimetableSettingsSheetView: View {
                 Section {
                     Toggle("显示非本周课程（幽灵态）", isOn: Binding(
                         get: { prefs.showNonCurrentWeekCourses },
-                        set: { value in
-                            onUpdate(TimetableDisplayPrefs(
-                                showNonCurrentWeekCourses: value,
-                                gridDensity: prefs.gridDensity,
-                                weekendDisplayMode: prefs.weekendDisplayMode,
-                                eveningDisplayMode: prefs.eveningDisplayMode,
-                                showClockTimeOnGrid: prefs.showClockTimeOnGrid
-                            ))
-                        }
+                        set: { onUpdate(makePrefs(showNonCurrentWeekCourses: $0)) }
                     ))
                     .frame(minHeight: UjsTouchTarget.minimum)
 
                     Toggle("格子内显示江大精准开课时间", isOn: Binding(
                         get: { prefs.showClockTimeOnGrid },
-                        set: { value in
-                            onUpdate(TimetableDisplayPrefs(
-                                showNonCurrentWeekCourses: prefs.showNonCurrentWeekCourses,
-                                gridDensity: prefs.gridDensity,
-                                weekendDisplayMode: prefs.weekendDisplayMode,
-                                eveningDisplayMode: prefs.eveningDisplayMode,
-                                showClockTimeOnGrid: value
-                            ))
-                        }
+                        set: { onUpdate(makePrefs(showClockTimeOnGrid: $0)) }
                     ))
                     .frame(minHeight: UjsTouchTarget.minimum)
+
+                    Toggle("叠加显示考试周日程", isOn: Binding(
+                        get: { prefs.showExamOverlay },
+                        set: { onToggleExamOverlay($0) }
+                    ))
+                    .frame(minHeight: UjsTouchTarget.minimum)
+
+                    Toggle("隐藏已标记停课的课程", isOn: Binding(
+                        get: { prefs.hideCancelledCourses },
+                        set: { onUpdate(makePrefs(hideCancelledCourses: $0)) }
+                    ))
+                    .frame(minHeight: UjsTouchTarget.minimum)
+
+                    Button {
+                        onOpenHolidaySwaps()
+                    } label: {
+                        LabeledContent("法定节假日与调休管理") {
+                            Text(effectiveHolidaySwapCount > 0 ? "\(effectiveHolidaySwapCount) 条" : "配置")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                    }
                 } header: {
-                    Text("内容展示")
+                    Text("内容展示与调休")
                 } footer: {
-                    Text("开启非本周课程后，其他周次的排课将以低饱和虚线框标出，方便约时间或选课时确认整学期空位。")
+                    Text("开启非本周课程将以低饱和虚线框标出其他周次；考试周日程将自动投影到课表、小组件与提醒。")
                 }
 
                 Section("布局密度") {
                     Picker("网格行高", selection: Binding(
                         get: { prefs.gridDensity },
-                        set: { density in
-                            onUpdate(TimetableDisplayPrefs(
-                                showNonCurrentWeekCourses: prefs.showNonCurrentWeekCourses,
-                                gridDensity: density,
-                                weekendDisplayMode: prefs.weekendDisplayMode,
-                                eveningDisplayMode: prefs.eveningDisplayMode,
-                                showClockTimeOnGrid: prefs.showClockTimeOnGrid
-                            ))
-                        }
+                        set: { onUpdate(makePrefs(gridDensity: $0)) }
                     )) {
                         Text("紧凑").tag(TimetableGridDensity.compact)
                         Text("标准").tag(TimetableGridDensity.standard)
@@ -537,15 +718,7 @@ struct TimetableSettingsSheetView: View {
 
                     Picker("周末列", selection: Binding(
                         get: { prefs.weekendDisplayMode },
-                        set: { mode in
-                            onUpdate(TimetableDisplayPrefs(
-                                showNonCurrentWeekCourses: prefs.showNonCurrentWeekCourses,
-                                gridDensity: prefs.gridDensity,
-                                weekendDisplayMode: mode,
-                                eveningDisplayMode: prefs.eveningDisplayMode,
-                                showClockTimeOnGrid: prefs.showClockTimeOnGrid
-                            ))
-                        }
+                        set: { onUpdate(makePrefs(weekendDisplayMode: $0)) }
                     )) {
                         Text("智能").tag(WeekendDisplayMode.auto)
                         Text("始终").tag(WeekendDisplayMode.alwaysShow)
@@ -555,15 +728,7 @@ struct TimetableSettingsSheetView: View {
 
                     Picker("晚间节次（9–11节）", selection: Binding(
                         get: { prefs.eveningDisplayMode },
-                        set: { mode in
-                            onUpdate(TimetableDisplayPrefs(
-                                showNonCurrentWeekCourses: prefs.showNonCurrentWeekCourses,
-                                gridDensity: prefs.gridDensity,
-                                weekendDisplayMode: prefs.weekendDisplayMode,
-                                eveningDisplayMode: mode,
-                                showClockTimeOnGrid: prefs.showClockTimeOnGrid
-                            ))
-                        }
+                        set: { onUpdate(makePrefs(eveningDisplayMode: $0)) }
                     )) {
                         Text("智能").tag(EveningDisplayMode.auto)
                         Text("始终").tag(EveningDisplayMode.alwaysShow)

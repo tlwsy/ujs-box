@@ -63,26 +63,26 @@ data class TimetableWidgetSnapshot(
 // Deliberately project only display fields. Never serialize a CourseBlockSummary or an AcademicSnapshot here.
 internal data class TimetableDay(val header: WeekDayHeader, val items: List<WidgetCourseItem>)
 
-internal fun timetableDay(
-    courses: List<CourseBlockSummary>, config: TermCalendarConfig, date: LocalDate,
-): TimetableDay {
-    val header = UjsAcademicCalendar.dayHeader(config, date)
-    val scheduled = UjsClassSchedule.scheduledCourses(courses, header)
-    val items = scheduled.mapIndexed { index, (course, slot) ->
+internal fun TimetableMerger.Projection.timetableDay(date: LocalDate): TimetableDay {
+    val header = header(date)
+    val scheduled = scheduled(header)
+    val items = scheduled.mapIndexed { index, item ->
+        val course = item.course
+        val slot = requireNotNull(item.clockSlot)
         val transition = scheduled.getOrNull(index - 1)?.let { previous ->
-            UjsClassSchedule.transitionBetween(previous.course, course, header.month)
-                ?.takeIf { it.isCrossBuilding || it.gapMinutes < 0 }
+            UjsClassSchedule.transitionBetween(previous, item).takeIf { it.isCrossBuilding || it.gapMinutes < 0 }
         }
         WidgetCourseItem(
-            courseId = course.courseId, displayTitle = CourseTitleFormatter.compactTitle(course.title),
+            courseId = course.courseId, displayTitle = item.displayTitle,
             fullTitle = course.title, room = course.room,
             periodLabel = UjsClassSchedule.periodLabel(course.firstPeriod, course.periodCount),
             firstPeriod = course.firstPeriod, periodCount = course.periodCount,
             startEpochSeconds = UjsClassSchedule.epochSeconds(date, slot.startMinuteOfDay),
             endEpochSeconds = UjsClassSchedule.epochSeconds(date, slot.endMinuteOfDay),
             startText = slot.startText, endText = slot.endText,
-            staggerBadge = UjsClassSchedule.staggerBadge(course.firstPeriod, course.room),
-            transitionHintLabel = transition?.label, toneIndex = CourseTitleFormatter.stableToneIndex(course.title),
+            staggerBadge = item.staggerBadge,
+            transitionHintLabel = transition?.label, toneIndex = item.toneIndex,
+            isExam = item.kind == CourseSlotKind.EXAM, note = item.note,
         )
     }
     return TimetableDay(header, items)
@@ -92,7 +92,10 @@ object TimetableWidgetSnapshotBuilder {
     fun build(
         termLabel: String, courses: List<CourseBlockSummary>, termConfig: TermCalendarConfig,
         nowEpochSeconds: Long = Clock.System.now().epochSeconds,
+        overlay: TimetableOverlayStoreData = TimetableOverlayStoreData(), exams: List<ExamItem> = emptyList(),
+        displayPrefs: TimetableDisplayPrefs = TimetableDisplayPrefs(),
     ): TimetableWidgetSnapshot {
+        val projection = TimetableMerger.Projection(courses, termConfig, overlay, exams, displayPrefs)
         val date = UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds)
         val status = UjsAcademicCalendar.resolveWeekStatus(termConfig, date)
         val week = (status as? CalendarWeekStatus.InTerm)?.week
@@ -101,15 +104,16 @@ object TimetableWidgetSnapshotBuilder {
             is CalendarWeekStatus.InTerm -> "第 ${status.week} 周"
             is CalendarWeekStatus.AfterTerm -> "本学期已结束"
         }
-        val today = timetableDay(courses, termConfig, date)
-        val tomorrow = timetableDay(courses, termConfig, date.plus(1, DateTimeUnit.DAY))
+        val today = projection.timetableDay(date)
+        val tomorrow = projection.timetableDay(date.plus(1, DateTimeUnit.DAY))
         val compactWeek = week ?: UjsAcademicCalendar.recommendedWeek(termConfig, date)
-        val miniItems = UjsAcademicCalendar.weekDaysFor(termConfig, compactWeek, date).flatMap { header ->
-            UjsClassSchedule.scheduledCourses(courses, header).map { (course, slot) ->
+        val miniItems = UjsAcademicCalendar.weekDaysFor(projection.calendar, compactWeek, date).flatMap { header ->
+            projection.scheduled(header).map { item ->
+                val course = item.course
                 WidgetWeekMiniItem(
                     course.courseId, header.weekday, course.firstPeriod, course.periodCount,
-                    CourseTitleFormatter.compactTitle(course.title), course.room, slot.startText,
-                    CourseTitleFormatter.stableToneIndex(course.title),
+                    item.displayTitle, course.room, requireNotNull(item.clockSlot).startText,
+                    item.toneIndex, isExam = item.kind == CourseSlotKind.EXAM,
                 )
             }.sortedWith(compareBy({ it.firstPeriod }, { it.courseId }))
         }

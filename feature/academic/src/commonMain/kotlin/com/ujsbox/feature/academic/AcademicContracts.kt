@@ -8,6 +8,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.random.Random
 import kotlin.time.Clock
 
 class AcademicModuleEntry(config: RemoteConfigStore) : CampusModuleEntry {
@@ -30,6 +31,8 @@ sealed interface AcademicUiState {
         val displayPrefs: TimetableDisplayPrefs = TimetableDisplayPrefs(),
         val selectedTerm: AcademicTerm = AcademicTerm.current(),
         val reminderSettings: CourseReminderSettings = CourseReminderSettings(),
+        val overlay: TimetableOverlayStoreData = TimetableOverlayStoreData(),
+        val effectiveHolidaySwaps: List<HolidaySwapRule> = emptyList(),
     ) : AcademicUiState
 }
 enum class AcademicPreset { LOADING, EMPTY, ERROR, VPN_CONFLICT, CONTENT }
@@ -45,6 +48,14 @@ sealed interface AcademicUiEvent {
     data object ResetCalendarCalibration : AcademicUiEvent
     data class UpdateDisplayPrefs(val prefs: TimetableDisplayPrefs) : AcademicUiEvent
     data class UpdateReminderSettings(val settings: CourseReminderSettings) : AcademicUiEvent
+    data class SaveCustomCourse(val entry: CustomCourseEntry) : AcademicUiEvent
+    data class DeleteCustomCourse(val id: String) : AcademicUiEvent
+    data class UpsertCourseOverride(val rule: CourseOverrideRule) : AcademicUiEvent
+    data class ClearCourseOverride(val targetCourseKey: String, val applyWeek: Int? = null,
+        val clearAllWeeks: Boolean = false) : AcademicUiEvent
+    data class SaveHolidaySwap(val rule: HolidaySwapRule) : AcademicUiEvent
+    data class DeleteHolidaySwap(val dateIso: String) : AcademicUiEvent
+    data class ToggleExamOverlay(val enabled: Boolean) : AcademicUiEvent
     data object RefreshTimeOutputs : AcademicUiEvent
     data class SelectTab(val tab: AcademicTab) : AcademicUiEvent
     data class SelectTerm(val year: Int, val semesterCode: String) : AcademicUiEvent
@@ -69,7 +80,13 @@ class AcademicViewModel internal constructor(
     private val plan = MutableStateFlow(CourseReminderPlan(ready = false, alerts = emptyList()))
     val reminderPlan: StateFlow<CourseReminderPlan> = plan.asStateFlow()
 
-    private class TermSource(val label: String, val courses: List<CourseBlockSummary>, val calendar: TermCalendarConfig)
+    private class TermSource(
+        val label: String, val courses: List<CourseBlockSummary>, val calendar: TermCalendarConfig,
+        val overlay: TimetableOverlayStoreData, val exams: List<ExamItem>, val prefs: TimetableDisplayPrefs,
+    )
+    private var overlay = TimetableOverlayStoreData()
+    private var overlayLoaded = false
+    private var debug = false
     private var activeTermSource: TermSource? = null
     private var reminderSettings = CourseReminderSettings()
     private var scopeConfirmed = false
@@ -117,11 +134,34 @@ class AcademicViewModel internal constructor(
                 if (monday == null) notice(INVALID_DATE) else calibrate(monday, calendar.totalWeeks)
             }
             AcademicUiEvent.ResetCalendarCalibration -> calibrate(null, calendar.totalWeeks)
-            is AcademicUiEvent.UpdateDisplayPrefs -> {
-                prefs = event.prefs
-                reproject()
-                persist { repo, scope -> repo.writeDisplayPrefs(scope, event.prefs) }
+            is AcademicUiEvent.UpdateDisplayPrefs -> updatePrefs(event.prefs)
+            is AcademicUiEvent.ToggleExamOverlay -> updatePrefs(prefs.copy(showExamOverlay = event.enabled))
+            is AcademicUiEvent.SaveCustomCourse -> saveCourse(event.entry)
+            is AcademicUiEvent.DeleteCustomCourse -> edit(overlay.copy(
+                customCourses = overlay.customCourses.filterNot { it.id == event.id },
+            ))
+            is AcademicUiEvent.UpsertCourseOverride -> {
+                val rule = event.rule
+                if (!rule.validKey()) return notice("课程标识或教学周无效")
+                val other = overlay.courseOverrides.filterNot {
+                    it.targetCourseKey == rule.targetCourseKey.trim() && it.applyWeek == rule.applyWeek
+                }
+                edit(overlay.copy(courseOverrides = other + listOfNotNull(rule.normalized())))
             }
+            is AcademicUiEvent.ClearCourseOverride -> edit(overlay.copy(
+                courseOverrides = overlay.courseOverrides.filterNot {
+                    it.targetCourseKey == event.targetCourseKey.trim() && (event.clearAllWeeks || it.applyWeek == event.applyWeek)
+                },
+            ))
+            is AcademicUiEvent.SaveHolidaySwap -> {
+                if (strictDate(event.rule.dateIso) == null) return notice(INVALID_DATE)
+                val rule = event.rule.normalized() ?: return notice("调休的星期或教学周无效")
+                val other = overlay.customHolidaySwaps.filterNot { it.dateIso == rule.dateIso }
+                edit(overlay.copy(customHolidaySwaps = (other + rule).sortedBy { it.dateIso }))
+            }
+            is AcademicUiEvent.DeleteHolidaySwap -> edit(overlay.copy(
+                customHolidaySwaps = overlay.customHolidaySwaps.filterNot { it.dateIso == event.dateIso },
+            ))
             is AcademicUiEvent.UpdateReminderSettings -> {
                 val safe = event.settings.sanitized()
                 reminderSettings = safe
@@ -141,6 +181,7 @@ class AcademicViewModel internal constructor(
                 }
                 selectedWeek = null
                 calendar = UjsAcademicCalendar.defaultConfigFor(term)
+                resetOverlay()
                 refresh(false)
             }
             is AcademicUiEvent.DebugSetState -> {
@@ -154,13 +195,64 @@ class AcademicViewModel internal constructor(
                     AcademicPreset.ERROR -> AcademicUiState.Error(DomainError.NetworkUnavailable)
                     AcademicPreset.CONTENT -> {
                         selectedWeek = null
-                        content(AcademicSnapshot(term, sampleCourses(), emptyList(), emptyList(), 0L), false, debug = true)
+                        debug = true
+                        resetOverlay()
+                        overlayLoaded = true
+                        val today = UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds())
+                        val week = UjsAcademicCalendar.recommendedWeek(calendar, today)
+                        val days = UjsAcademicCalendar.weekDaysFor(calendar, week, today)
+                        val date = (days.firstOrNull { it.isToday } ?: days.first()).dateIso
+                        val exam = ExamItem("demo", "示例考试", "$date(14:00-16:00)", "主楼 101", "08", term.displayLabel)
+                        content(AcademicSnapshot(term, sampleCourses(), emptyList(), listOf(exam), 0L), false)
                     }
                     AcademicPreset.VPN_CONFLICT -> AcademicUiState.VpnConflict(DomainError.VpnConflict("校园服务暂不可达", true))
                 }
             }
         }
     }
+
+    private fun resetOverlay() {
+        overlay = TimetableOverlayStoreData()
+        overlayLoaded = false
+    }
+
+    private fun updatePrefs(next: TimetableDisplayPrefs) {
+        prefs = next
+        reproject(refreshOutputs = debug || isActiveTerm(term, nowEpochSeconds()))
+        persist { repo, scope -> repo.writeDisplayPrefs(scope, next) }
+    }
+
+    private fun saveCourse(input: CustomCourseEntry) {
+        if (input.title.isBlank()) return notice("请输入课程标题")
+        if (input.specificDateIso != null && strictDate(input.specificDateIso) == null) return notice(INVALID_DATE)
+        if ((input.customStartMinute != null || input.customEndMinute != null) && input.exactClock() == null) {
+            return notice("请填写有效的起止时间，结束时间须晚于开始时间")
+        }
+        val clean = input.normalized() ?: return notice("课程标识、星期、节次或教学周无效")
+        val courses = overlay.customCourses
+        val id = clean.id.ifEmpty {
+            generateSequence { "custom:${Random.nextLong().toULong().toString(16)}" }.first { key -> courses.none { it.id == key } }
+        }
+        edit(overlay.copy(customCourses = courses.filterNot { it.id == id } + clean.copy(id = id)))
+    }
+
+    private fun edit(next: TimetableOverlayStoreData) {
+        val current = screen.value
+        if (current !is AcademicUiState.Content && current !is AcademicUiState.Empty) return
+        if (!overlayLoaded) return notice("课表编辑数据未能读取，请刷新后重试")
+        if (!next.withinLimits()) return notice("课表编辑数量已达上限，请先删除不需要的记录")
+        if (!debug && (settingsScope == null || repository?.cacheScope?.value != settingsScope)) return
+        val target = term
+        overlay = next
+        if (current is AcademicUiState.Empty && next.customCourses.isNotEmpty()) {
+            screen.value = content(emptySnapshot(), false)
+        } else {
+            reproject(refreshOutputs = debug || isActiveTerm(term, nowEpochSeconds()), clearNotice = true)
+        }
+        persist { repo, scope -> if (scope != null) repo.writeOverlay(scope, target, next) }
+    }
+
+    private fun emptySnapshot() = AcademicSnapshot(term, emptyList(), emptyList(), emptyList(), 0L)
 
     private fun notice(text: String) {
         (screen.value as? AcademicUiState.Content)?.let { screen.value = it.copy(inlineNotice = text) }
@@ -181,6 +273,7 @@ class AcademicViewModel internal constructor(
     }
 
     private fun persist(save: suspend (AcademicRepository, String?) -> Unit) {
+        if (debug) return
         val repo = repository ?: return
         val scope = settingsScope
         val target = term
@@ -200,6 +293,9 @@ class AcademicViewModel internal constructor(
         if (scopeConfirmed || scope == null || activeTermSource != null) clearTimeOutputs()
         scopeConfirmed = true
         settingsScope = scope
+        resetOverlay()
+        prefs = TimetableDisplayPrefs()
+        calendar = UjsAcademicCalendar.defaultConfigFor(term)
         reminderSettings = CourseReminderSettings()
         selectedWeek = null
     }
@@ -212,20 +308,22 @@ class AcademicViewModel internal constructor(
 
     private fun publishTimeOutputs(now: Long) {
         val source = activeTermSource ?: return
-        widget.value = TimetableWidgetSnapshotBuilder.build(source.label, source.courses, source.calendar, now)
-        plan.value = CourseReminderPlanner.buildPlan(source.courses, source.calendar, reminderSettings, now)
+        widget.value = TimetableWidgetSnapshotBuilder.build(source.label, source.courses, source.calendar, now,
+            source.overlay, source.exams, source.prefs)
+        plan.value = CourseReminderPlanner.buildPlan(source.courses, source.calendar, reminderSettings, now,
+            overlay = source.overlay, exams = source.exams, displayPrefs = source.prefs)
     }
 
-    private fun reproject(refreshOutputs: Boolean = false) {
+    private fun reproject(refreshOutputs: Boolean = false, clearNotice: Boolean = false) {
         val now = nowEpochSeconds()
         val content = screen.value as? AcademicUiState.Content
         if (refreshOutputs) {
-            if (content != null && isActiveTerm(content.selectedTerm, now)) {
-                activeTermSource = TermSource(content.termLabel, content.courses, calendar)
+            if (content != null && (debug || isActiveTerm(content.selectedTerm, now))) {
+                activeTermSource = TermSource(content.termLabel, content.courses, calendar, overlay, content.exams, prefs)
             }
             publishTimeOutputs(now)
         }
-        if (content != null) screen.value = project(content, now)
+        if (content != null) screen.value = project(if (clearNotice) content.copy(inlineNotice = null) else content, now)
     }
 
     private fun isActiveTerm(selectedTerm: AcademicTerm, now: Long): Boolean {
@@ -243,14 +341,20 @@ class AcademicViewModel internal constructor(
             inlineNotice = base.inlineNotice?.takeUnless { it == INVALID_DATE },
             currentRealWeek = (status as? CalendarWeekStatus.InTerm)?.week,
             calendarState = CalendarCalibrationState(calendar.firstMondayIso, calendar.totalWeeks, calendar.source, status),
-            renderedWeek = TimetableWeekProjector.project(base.courses, calendar, week, prefs, now),
-            todaySummary = UjsClassSchedule.summarizeToday(base.courses, calendar, now),
-            displayPrefs = prefs, reminderSettings = reminderSettings,
+            renderedWeek = TimetableWeekProjector.project(base.courses, calendar, week, prefs, now, overlay, base.exams),
+            todaySummary = UjsClassSchedule.summarizeToday(base.courses, calendar, now, overlay, base.exams, prefs),
+            displayPrefs = prefs, reminderSettings = reminderSettings, overlay = overlay,
+            effectiveHolidaySwaps = TimetableMerger.effectiveCalendarConfig(calendar, overlay).holidaySwaps,
         )
     }
 
     private fun refresh(ignore: Boolean) {
         load?.cancel()
+        if (debug) {
+            debug = false
+            resetOverlay()
+            clearTimeOutputs()
+        }
         val repo = repository ?: run { screen.value = AcademicUiState.Empty; return }
         val selectedTerm = term
         screen.value = AcademicUiState.Loading
@@ -276,6 +380,17 @@ class AcademicViewModel internal constructor(
                     calendar = readOrDefault(UjsAcademicCalendar.defaultConfigFor(selectedTerm)) {
                         scope?.let { repo.readCalendar(it, selectedTerm) }
                     }
+                    if (scope != null && !overlayLoaded) {
+                        val stored = readOrDefault<TimetableOverlayStoreData?>(null) {
+                            repo.readOverlay(scope, selectedTerm).normalized()
+                        }
+                        ensureActive()
+                        if (repo.cacheScope.value != scope) return@launch
+                        if (stored != null) {
+                            overlay = stored
+                            overlayLoaded = true
+                        }
+                    }
                     prefs = readOrDefault(TimetableDisplayPrefs()) { repo.readDisplayPrefs(scope) }
                     reminderSettings = readOrDefault(CourseReminderSettings()) { repo.readReminderSettings(scope).sanitized() }
                 }
@@ -284,7 +399,7 @@ class AcademicViewModel internal constructor(
                     screen.value = AcademicUiState.Error(DomainError.AuthExpired("请重新登录统一身份认证"))
                     return@launch
                 }
-                cached = try { repo.cached(selectedTerm)?.takeUnless { it.isEmpty() } } catch (e: CampusFailure) {
+                cached = try { repo.cached(selectedTerm)?.takeIf { it.term == selectedTerm && !it.isEmpty() } } catch (e: CampusFailure) {
                     if (e.error !is DomainError.ParseFailure) throw e
                     null // A network refresh can repair an unreadable record.
                 }
@@ -294,7 +409,7 @@ class AcademicViewModel internal constructor(
                 val fresh = repo.refresh(selectedTerm, ignore)
                 ensureActive()
                 if (repo.cacheScope.value != scope) return@launch
-                screen.value = if (fresh.isEmpty()) {
+                screen.value = if (fresh.isEmpty() && overlay.customCourses.isEmpty()) {
                     if (isActiveTerm(selectedTerm, nowEpochSeconds())) clearTimeOutputs()
                     AcademicUiState.Empty
                 } else content(fresh, false, settingsNotice)
@@ -307,6 +422,7 @@ class AcademicViewModel internal constructor(
                     error is DomainError.AuthExpired -> AcademicUiState.Error(error)
                     error is DomainError.VpnConflict -> AcademicUiState.VpnConflict(error)
                     cached != null -> content(cached, true, "刷新失败，正在显示上次保存的数据")
+                    overlay.customCourses.isNotEmpty() -> content(emptySnapshot(), true, "刷新失败，仅显示本地日程")
                     else -> AcademicUiState.Error(error)
                 }
             }
@@ -314,7 +430,7 @@ class AcademicViewModel internal constructor(
     }
 
     private fun content(
-        snapshot: AcademicSnapshot, offline: Boolean, notice: String? = null, debug: Boolean = false,
+        snapshot: AcademicSnapshot, offline: Boolean, notice: String? = null,
     ): AcademicUiState.Content {
         val now = nowEpochSeconds()
         val base = AcademicUiState.Content(
@@ -324,7 +440,7 @@ class AcademicViewModel internal constructor(
         )
         // Browsing an archive changes the screen, never the source of off-screen outputs.
         if (debug || isActiveTerm(snapshot.term, now)) {
-            activeTermSource = TermSource(base.termLabel, snapshot.courses, calendar)
+            activeTermSource = TermSource(base.termLabel, snapshot.courses, calendar, overlay, snapshot.exams, prefs)
             publishTimeOutputs(now)
         }
         return project(base, now)
