@@ -31,6 +31,11 @@ data class AcademicEndpointsConfig(
 
 interface AcademicRepository {
     val cacheScope: StateFlow<String?>
+    suspend fun readCalendar(scope: String, term: AcademicTerm): TermCalendarConfig? = null
+    suspend fun writeCalendar(scope: String, term: AcademicTerm, config: TermCalendarConfig) = Unit
+    suspend fun resetCalendar(scope: String, term: AcademicTerm) = Unit
+    suspend fun readDisplayPrefs(scope: String?): TimetableDisplayPrefs = TimetableDisplayPrefs()
+    suspend fun writeDisplayPrefs(scope: String?, prefs: TimetableDisplayPrefs) = Unit
     suspend fun cached(term: AcademicTerm): AcademicSnapshot?
     suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean = false): AcademicSnapshot
 }
@@ -40,6 +45,49 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
     private val diagnostics: DiagnosticLogStore? = null) : AcademicRepository {
     override val cacheScope get() = client.cacheScope
     private fun key(scope: String, term: AcademicTerm) = "snapshot.v1.$scope.${term.academicYear}.${term.semesterCode}"
+
+    private fun calendarKey(scope: String, term: AcademicTerm) = "calendar.v1.$scope.${term.academicYear}.${term.semesterCode}"
+    private fun prefsKey(scope: String?) = "prefs.v1.${scope ?: "global"}"
+
+    // The caller pins the original scope so queued writes cannot follow an account change.
+    private suspend fun <T> settings(scope: String?, block: () -> T): T = withContext(Dispatchers.Default) {
+        if (cacheScope.value != scope) expired()
+        try {
+            block().also { if (cacheScope.value != scope) expired() }
+        } catch (_: SerializationException) {
+            throw CampusFailure(DomainError.ParseFailure("无法读取课表设置"))
+        }
+    }
+
+    private fun validateCalendar(term: AcademicTerm, config: TermCalendarConfig) {
+        if (config.termKey != UjsAcademicCalendar.termKeyFor(term) || config.totalWeeks !in 1..30 ||
+            UjsAcademicCalendar.normalizeToMondayIso(config.firstMondayIso) != config.firstMondayIso
+        ) throw CampusFailure(DomainError.ParseFailure("无效的学期校准信息"))
+    }
+
+    override suspend fun readCalendar(scope: String, term: AcademicTerm): TermCalendarConfig? = settings(scope) {
+        val raw = cache.read(StorageNamespace.ACADEMIC, calendarKey(scope, term)) ?: return@settings null
+        Json.decodeFromString<TermCalendarConfig?>(raw)?.also { validateCalendar(term, it) }
+    }
+
+    override suspend fun writeCalendar(scope: String, term: AcademicTerm, config: TermCalendarConfig): Unit = settings(scope) {
+        validateCalendar(term, config)
+        cache.write(StorageNamespace.ACADEMIC, calendarKey(scope, term), Json.encodeToString(config))
+    }
+
+    override suspend fun resetCalendar(scope: String, term: AcademicTerm): Unit = settings(scope) {
+        // NamespacedCacheStore can only clear an entire namespace. Overwrite this key alone with JSON null.
+        cache.write(StorageNamespace.ACADEMIC, calendarKey(scope, term), "null")
+    }
+
+    override suspend fun readDisplayPrefs(scope: String?): TimetableDisplayPrefs = settings(scope) {
+        cache.read(StorageNamespace.ACADEMIC, prefsKey(scope))?.let { Json.decodeFromString<TimetableDisplayPrefs>(it) }
+            ?: TimetableDisplayPrefs()
+    }
+
+    override suspend fun writeDisplayPrefs(scope: String?, prefs: TimetableDisplayPrefs): Unit = settings(scope) {
+        cache.write(StorageNamespace.ACADEMIC, prefsKey(scope), Json.encodeToString(prefs))
+    }
 
     override suspend fun cached(term: AcademicTerm): AcademicSnapshot? = withContext(Dispatchers.Default) {
         val scope = cacheScope.value ?: return@withContext null

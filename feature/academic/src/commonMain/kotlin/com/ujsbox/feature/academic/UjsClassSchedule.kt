@@ -27,6 +27,18 @@ data class CourseLiveWindow(
     val isOngoing: Boolean,
 )
 
+data class CourseTransitionHint(
+    val fromRoom: String, val toRoom: String, val gapMinutes: Int, val isCrossBuilding: Boolean, val label: String,
+)
+
+enum class TodaySchedulePhase { ONGOING, UPCOMING, FINISHED, NO_CLASS_TODAY }
+
+data class TodayScheduleSummary(
+    val phase: TodaySchedulePhase, val course: CourseBlockSummary? = null, val clockSlot: CourseClockSlot? = null,
+    val liveWindow: CourseLiveWindow? = null, val staggerBadge: String? = null,
+    val transitionHint: CourseTransitionHint? = null, val remainingCount: Int = 0, val totalCountToday: Int = 0,
+)
+
 /** 校办〔2026〕6号、17号. All dates and bells use the campus time zone, not the device zone. */
 object UjsClassSchedule {
     private val shanghai = TimeZone.of("Asia/Shanghai")
@@ -50,20 +62,105 @@ object UjsClassSchedule {
         return CourseClockSlot(start.clockText(), end.clockText(), start, end)
     }
 
+    fun buildingOffsetMinutes(period: Int, room: String): Int = when (period) {
+        3, 4 -> when {
+            "三山楼" in room || "讲堂群" in room || "实践楼" in room -> 20
+            "三江楼" in room || "材料" in room || "机械" in room -> 10
+            else -> 0
+        }
+        7, 8 -> if ("北固" in room) -10 else 0
+        else -> 0
+    }
+
     private fun startMinute(period: Int, room: String, month: Int): Int {
         val summerShift = if (month in 4..9) 30 else 0
         return when (period) {
             1, 2 -> 8 * 60 + (period - 1) * 55
-            3, 4 -> 10 * 60 + (period - 3) * 55 + when {
-                "三山楼" in room || "讲堂群" in room || "实践楼" in room -> 20
-                "三江楼" in room || "材料" in room || "机械" in room -> 10
-                else -> 0
-            }
+            3, 4 -> 10 * 60 + (period - 3) * 55
             5, 6 -> 13 * 60 + 30 + (period - 5) * 55 + summerShift
-            7, 8 -> 15 * 60 + 30 + (period - 7) * 55 + summerShift - (if ("北固" in room) 10 else 0)
+            7, 8 -> 15 * 60 + 30 + (period - 7) * 55 + summerShift
             else -> 18 * 60 + 30 + (period - 9) * 55 + summerShift
-        }
+        } + buildingOffsetMinutes(period, room)
     }
+
+    fun staggerBadge(firstPeriod: Int, room: String): String? = when (val offset = buildingOffsetMinutes(firstPeriod, room)) {
+        0 -> null
+        else -> if (offset > 0) "+${offset}分" else "${offset}分"
+    }
+
+    fun buildingZone(room: String): String? = when {
+        "北固" in room -> "北固校区"
+        "三山楼" in room -> "三山楼"
+        "讲堂群" in room -> "讲堂群"
+        "实践楼" in room -> "实践楼"
+        "三江楼" in room -> "三江楼"
+        "材料" in room -> "材料楼"
+        "机械" in room -> "机械楼"
+        "京江楼" in room -> "京江楼"
+        "主楼" in room -> "主楼"
+        "实验楼" in room -> "实验楼"
+        else -> null
+    }
+
+    fun staggerExplanation(firstPeriod: Int, periodCount: Int, room: String, month: Int = currentShanghaiMonth()): String? {
+        val slot = slotForCourse(firstPeriod, periodCount, room, month) ?: return null
+        val offset = buildingOffsetMinutes(firstPeriod, room)
+        val summer = firstPeriod >= 5 && month in 4..9
+        val change = when {
+            offset > 0 -> "错峰顺延${offset}分钟"
+            offset < 0 -> "提前${-offset}分钟"
+            summer -> "夏令作息较冬令顺延30分钟"
+            else -> return null
+        }
+        val season = if (summer && offset != 0) "夏令作息，" else ""
+        return "${buildingZone(room).orEmpty()}${periodLabel(firstPeriod, periodCount)}$change（$season${slot.startText}上课）"
+    }
+
+    fun transitionBetween(
+        previous: CourseBlockSummary, next: CourseBlockSummary, month: Int = currentShanghaiMonth(),
+    ): CourseTransitionHint? {
+        val before = slotForCourse(previous.firstPeriod, previous.periodCount, previous.room, month) ?: return null
+        val after = slotForCourse(next.firstPeriod, next.periodCount, next.room, month) ?: return null
+        val gap = after.startMinuteOfDay - before.endMinuteOfDay
+        val from = buildingZone(previous.room)
+        val to = buildingZone(next.room)
+        val cross = from != null && to != null && from != to && gap in 0..90
+        val route = if (cross) "$from → $to · " else ""
+        val interval = if (gap < 0) "重叠 ${-gap} 分钟" else "间隔 $gap 分钟"
+        return CourseTransitionHint(previous.room, next.room, gap, cross, route + interval)
+    }
+
+    fun currentShanghaiMinuteOfDay(nowEpochSeconds: Long = Clock.System.now().epochSeconds): Int =
+        Instant.fromEpochSeconds(nowEpochSeconds).toLocalDateTime(shanghai).let { it.hour * 60 + it.minute }
+
+    fun summarizeToday(
+        courses: List<CourseBlockSummary>, termConfig: TermCalendarConfig,
+        nowEpochSeconds: Long = Clock.System.now().epochSeconds,
+    ): TodayScheduleSummary {
+        val today = UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds)
+        val empty = TodayScheduleSummary(TodaySchedulePhase.NO_CLASS_TODAY)
+        val status = UjsAcademicCalendar.resolveWeekStatus(termConfig, today) as? CalendarWeekStatus.InTerm ?: return empty
+        val header = UjsAcademicCalendar.weekDaysFor(termConfig, status.week, today)[today.dayOfWeek.isoDayNumber - 1]
+        val week = header.effectiveSourceWeek ?: return empty
+        val scheduled = courses.asSequence()
+            .filter { it.weekday == header.effectiveSourceWeekday && it.isActiveIn(week) }
+            .mapNotNull { course -> window(course, today, nowEpochSeconds)?.let { course to it } }
+            .sortedBy { it.second.startEpochSeconds }.toList()
+        if (scheduled.isEmpty()) return empty
+        val index = scheduled.indexOfFirst { it.second.endEpochSeconds >= nowEpochSeconds }
+        if (index < 0) return TodayScheduleSummary(TodaySchedulePhase.FINISHED, totalCountToday = scheduled.size)
+        val (course, live) = scheduled[index]
+        val month = today.month.number
+        return TodayScheduleSummary(
+            phase = if (live.isOngoing) TodaySchedulePhase.ONGOING else TodaySchedulePhase.UPCOMING,
+            course = course, clockSlot = slotForCourse(course.firstPeriod, course.periodCount, course.room, month),
+            liveWindow = live, staggerBadge = staggerBadge(course.firstPeriod, course.room),
+            transitionHint = scheduled.getOrNull(index - 1)?.let { transitionBetween(it.first, course, month) },
+            remainingCount = scheduled.count { it.second.endEpochSeconds >= nowEpochSeconds }, totalCountToday = scheduled.size,
+        )
+    }
+
+    private fun periodLabel(first: Int, count: Int) = if (count == 1) "第${first}节" else "第$first-${first + count - 1}节"
 
     private fun Int.clockText() = (this / 60).toString().padStart(2, '0') + ":" + (this % 60).toString().padStart(2, '0')
 
@@ -72,9 +169,9 @@ object UjsClassSchedule {
         selectedWeek: Int,
         nowEpochSeconds: Long = Clock.System.now().epochSeconds,
     ): CourseLiveWindow? {
-        val today = Instant.fromEpochSeconds(nowEpochSeconds).toLocalDateTime(shanghai).date
+        val today = UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds)
         return courses.asSequence()
-            .filter { it.weekday == today.dayOfWeek.isoDayNumber && (it.weeks.isEmpty() || selectedWeek in it.weeks) }
+            .filter { it.weekday == today.dayOfWeek.isoDayNumber && it.isActiveIn(selectedWeek) }
             .mapNotNull { window(it, today, nowEpochSeconds) }
             .filter { it.endEpochSeconds >= nowEpochSeconds }
             // Every unfinished course that already started sorts ahead of every future one.
@@ -85,15 +182,14 @@ object UjsClassSchedule {
     fun windowForCourseToday(
         course: CourseBlockSummary,
         nowEpochSeconds: Long = Clock.System.now().epochSeconds,
-    ): CourseLiveWindow? = window(course, Instant.fromEpochSeconds(nowEpochSeconds).toLocalDateTime(shanghai).date, nowEpochSeconds)
+    ): CourseLiveWindow? = window(course, UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds), nowEpochSeconds)
 
     private fun window(course: CourseBlockSummary, today: LocalDate, now: Long): CourseLiveWindow? {
         val slot = slotForCourse(course.firstPeriod, course.periodCount, course.room, today.month.number) ?: return null
         fun epoch(minute: Int) = today.atTime(minute / 60, minute % 60).toInstant(shanghai).epochSeconds
         val start = epoch(slot.startMinuteOfDay)
         val end = epoch(slot.endMinuteOfDay)
-        val label = if (course.periodCount == 1) "第${course.firstPeriod}节"
-            else "第${course.firstPeriod}-${course.firstPeriod + course.periodCount - 1}节"
+        val label = periodLabel(course.firstPeriod, course.periodCount)
         return CourseLiveWindow(course.courseId, course.title, course.room, label, start, end, now in start..end)
     }
 }

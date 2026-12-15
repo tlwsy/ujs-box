@@ -79,4 +79,69 @@ class UjsClassScheduleTest {
         assertEquals(Instant.parse("2026-04-01T07:50:00Z").epochSeconds, window.startEpochSeconds)
         assertEquals(Instant.parse("2026-04-01T09:30:00Z").epochSeconds, window.endEpochSeconds)
     }
+
+    @Test fun badgesAndExplanationUseSameBells() {
+        assertEquals(20, schedule.buildingOffsetMinutes(4, "实践楼"))
+        assertEquals("+20分", schedule.staggerBadge(3, "三山楼"))
+        assertEquals("+10分", schedule.staggerBadge(3, "机械学院"))
+        assertEquals("-10分", schedule.staggerBadge(8, "北固"))
+        assertNull(schedule.staggerBadge(5, "三江楼"))
+        assertEquals("三山楼第3-4节错峰顺延20分钟（10:20上课）", schedule.staggerExplanation(3, 2, "三山楼 201", 4))
+        assertEquals("北固校区第7-8节提前10分钟（15:20上课）", schedule.staggerExplanation(7, 2, "北固", 12))
+        assertContains(assertNotNull(schedule.staggerExplanation(7, 2, "北固", 4)), "15:50上课")
+        assertContains(assertNotNull(schedule.staggerExplanation(5, 1, "主楼", 9)), "夏令")
+        assertNull(schedule.staggerExplanation(5, 1, "主楼", 10))
+        assertNull(schedule.staggerExplanation(3, 20, "三山楼", 6))
+    }
+
+    @Test fun transitionsPreserveExactGapButOnlyFlagShortKnownRoutes() {
+        val first = monday.copy(room = "三江楼 01", firstPeriod = 1)
+        fun hint(from: CourseBlockSummary, to: CourseBlockSummary) = assertNotNull(schedule.transitionBetween(from, to, 4))
+        assertEquals(CourseTransitionHint(first.room, monday.room, 40, true, "三江楼 → 三山楼 · 间隔 40 分钟"), hint(first, monday))
+        assertFalse(hint(first, monday.copy(room = "三江楼 02")).isCrossBuilding)
+        assertFalse(hint(first.copy(room = "待定"), monday).isCrossBuilding)
+        assertFalse(hint(first, monday.copy(firstPeriod = 5)).isCrossBuilding)
+        assertFalse(hint(first, monday.copy(firstPeriod = 2)).isCrossBuilding)
+        assertNull(schedule.transitionBetween(first.copy(periodCount = 0), monday, 4))
+    }
+
+    @Test fun todaySummaryTracksFourPhasesAndUnfinishedCourseCount() {
+        val term = TermCalendarConfig("2025-12", "2026-03-30", source = CalendarSource.USER_CALIBRATED)
+        val first = monday.copy(courseId = "first", room = "三江楼 01", firstPeriod = 1)
+        val courses = listOf(monday, first, monday.copy(weekday = 2), first.copy(weeks = listOf(3)))
+        fun summary(time: String) = schedule.summarizeToday(courses, term, at(time))
+        assertEquals(8 * 60 + 1, schedule.currentShanghaiMinuteOfDay(at("08:01:59")))
+        val early = summary("07:00:00")
+        assertEquals(TodaySchedulePhase.UPCOMING, early.phase)
+        assertEquals(2, early.totalCountToday)
+        assertEquals(2, early.remainingCount)
+        assertEquals(first, early.course)
+        assertNull(early.transitionHint)
+        val gap = summary("09:40:01")
+        assertEquals(TodaySchedulePhase.UPCOMING, gap.phase)
+        assertEquals(40, gap.transitionHint?.gapMinutes)
+        assertEquals(1, gap.remainingCount)
+        val live = summary("10:20:00")
+        assertEquals(TodaySchedulePhase.ONGOING, live.phase)
+        assertEquals("+20分", live.staggerBadge)
+        assertEquals("10:20", live.clockSlot?.startText)
+        assertEquals(at("12:00:00"), live.liveWindow?.endEpochSeconds)
+        assertEquals(TodaySchedulePhase.ONGOING, summary("12:00:00").phase)
+        assertEquals(TodayScheduleSummary(TodaySchedulePhase.FINISHED, totalCountToday = 2), summary("12:00:01"))
+        assertEquals(TodaySchedulePhase.NO_CLASS_TODAY, schedule.summarizeToday(emptyList(), term, at("08:00:00")).phase)
+        val future = term.copy(firstMondayIso = "2026-04-13")
+        assertEquals(TodaySchedulePhase.NO_CLASS_TODAY, schedule.summarizeToday(courses, future, at("08:00:00")).phase)
+    }
+
+    @Test fun holidaySummaryFollowsSubstituteWeekButUsesActualShanghaiDay() {
+        fun summary(rule: HolidaySwapRule): TodayScheduleSummary {
+            val term = TermCalendarConfig("2025-12", "2026-03-30", source = CalendarSource.USER_CALIBRATED,
+                holidaySwaps = listOf(rule))
+            return schedule.summarizeToday(listOf(monday, monday.copy(weekday = 5, weeks = listOf(1))), term, at("11:00:00"))
+        }
+        assertEquals(TodaySchedulePhase.NO_CLASS_TODAY, summary(HolidaySwapRule("2026-04-06", HolidaySwapKind.DAY_OFF)).phase)
+        val makeup = summary(HolidaySwapRule("2026-04-06", HolidaySwapKind.FOLLOW_WEEKDAY, 1, 5))
+        assertEquals(5, makeup.course?.weekday)
+        assertEquals(at("10:20:00"), makeup.liveWindow?.startEpochSeconds)
+    }
 }

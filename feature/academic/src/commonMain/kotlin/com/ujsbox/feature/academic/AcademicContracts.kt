@@ -6,6 +6,9 @@ import com.ujsbox.core.common.*
 import com.ujsbox.schoolauth.CampusFailure
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.time.Clock
 
 class AcademicModuleEntry(config: RemoteConfigStore) : CampusModuleEntry {
     override val id = ModuleId.ACADEMIC
@@ -19,7 +22,14 @@ sealed interface AcademicUiState {
     data class Content(val selectedWeek: Int, val courses: List<CourseBlockSummary>,
         val activeTab: AcademicTab = AcademicTab.TIMETABLE, val termLabel: String = "",
         val grades: List<GradeItem> = emptyList(), val exams: List<ExamItem> = emptyList(),
-        val isOfflineCached: Boolean = false, val inlineNotice: String? = null) : AcademicUiState
+        val isOfflineCached: Boolean = false, val inlineNotice: String? = null,
+        val currentRealWeek: Int? = null,
+        val calendarState: CalendarCalibrationState? = null,
+        val renderedWeek: RenderedWeekTimetable? = null,
+        val todaySummary: TodayScheduleSummary? = null,
+        val displayPrefs: TimetableDisplayPrefs = TimetableDisplayPrefs(),
+        val selectedTerm: AcademicTerm = AcademicTerm.current(),
+    ) : AcademicUiState
 }
 enum class AcademicPreset { LOADING, EMPTY, ERROR, VPN_CONFLICT, CONTENT }
 sealed interface AcademicUiEvent {
@@ -29,17 +39,35 @@ sealed interface AcademicUiEvent {
     data object IgnoreVpnConflictAndRetry : AcademicUiEvent
     data class SelectWeek(val week: Int) : AcademicUiEvent
     data object JumpToToday : AcademicUiEvent
+    data class CalibrateCurrentWeek(val week: Int) : AcademicUiEvent
+    data class SetSemesterStartDate(val firstMondayIso: String) : AcademicUiEvent
+    data object ResetCalendarCalibration : AcademicUiEvent
+    data class UpdateDisplayPrefs(val prefs: TimetableDisplayPrefs) : AcademicUiEvent
     data class SelectTab(val tab: AcademicTab) : AcademicUiEvent
     data class SelectTerm(val year: Int, val semesterCode: String) : AcademicUiEvent
 }
 
-class AcademicViewModel(private val repository: AcademicRepository?) : ViewModel() {
+private const val INVALID_DATE = "日期无效，请使用 YYYY-MM-DD 格式"
+
+class AcademicViewModel internal constructor(
+    private val repository: AcademicRepository?,
+    dispatcher: CoroutineDispatcher,
+    private val nowEpochSeconds: () -> Long,
+) : ViewModel(CoroutineScope(SupervisorJob() + dispatcher)) {
+    internal constructor(repository: AcademicRepository?, nowEpochSeconds: () -> Long) :
+        this(repository, Dispatchers.Main.immediate, nowEpochSeconds)
+    constructor(repository: AcademicRepository?) : this(repository, { Clock.System.now().epochSeconds })
     constructor() : this(null)
+
     private val screen = MutableStateFlow<AcademicUiState>(AcademicUiState.Empty)
-    val state = screen.asStateFlow()
+    val state: StateFlow<AcademicUiState> = screen.asStateFlow()
     private var activeTab = AcademicTab.TIMETABLE
-    private var week = 1
-    private var term = AcademicTerm.current()
+    private var term = AcademicTerm.current(UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds()))
+    private var calendar = UjsAcademicCalendar.defaultConfigFor(term)
+    private var prefs = TimetableDisplayPrefs()
+    private var selectedWeek: Int? = null // null follows the real week until explicit navigation.
+    private var settingsScope: String? = null
+    private val settingsMutex = Mutex()
     private var load: Job? = null
 
     init {
@@ -50,13 +78,35 @@ class AcademicViewModel(private val repository: AcademicRepository?) : ViewModel
             catch (_: Exception) { screen.value = AcademicUiState.Error(DomainError.Unknown("无法读取本机校园会话")) }
         }
     }
+
     /** Native shells send intents on the main thread. Cache and HTTP work runs in the repository. */
     fun onEvent(event: AcademicUiEvent) {
         when (event) {
             AcademicUiEvent.Refresh, AcademicUiEvent.RetryAfterVpnConflict -> refresh(false)
             AcademicUiEvent.IgnoreVpnConflictAndRetry -> refresh(true)
-            is AcademicUiEvent.SelectWeek -> selectWeek(event.week)
-            AcademicUiEvent.JumpToToday -> selectWeek(1)
+            is AcademicUiEvent.SelectWeek -> {
+                selectedWeek = event.week.coerceIn(1, 30)
+                reproject()
+            }
+            AcademicUiEvent.JumpToToday -> {
+                selectedWeek = null
+                reproject()
+            }
+            is AcademicUiEvent.CalibrateCurrentWeek -> {
+                val week = event.week.coerceIn(1, 30)
+                val today = UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds())
+                calibrate(UjsAcademicCalendar.calibrateFirstMondayFromCurrentWeek(week, today), maxOf(calendar.totalWeeks, week))
+            }
+            is AcademicUiEvent.SetSemesterStartDate -> {
+                val monday = UjsAcademicCalendar.normalizeToMondayIso(event.firstMondayIso)
+                if (monday == null) notice(INVALID_DATE) else calibrate(monday, calendar.totalWeeks)
+            }
+            AcademicUiEvent.ResetCalendarCalibration -> calibrate(null, calendar.totalWeeks)
+            is AcademicUiEvent.UpdateDisplayPrefs -> {
+                prefs = event.prefs
+                reproject()
+                persist { repo, scope -> repo.writeDisplayPrefs(scope, event.prefs) }
+            }
             is AcademicUiEvent.SelectTab -> {
                 activeTab = event.tab
                 (screen.value as? AcademicUiState.Content)?.let { screen.value = it.copy(activeTab = activeTab) }
@@ -67,7 +117,8 @@ class AcademicViewModel(private val repository: AcademicRepository?) : ViewModel
                 catch (_: IllegalArgumentException) {
                     screen.value = AcademicUiState.Error(DomainError.ParseFailure("无效的学年或学期")); return
                 }
-                week = 1
+                selectedWeek = null
+                calendar = UjsAcademicCalendar.defaultConfigFor(term)
                 refresh(false)
             }
             is AcademicUiEvent.DebugSetState -> {
@@ -76,16 +127,68 @@ class AcademicViewModel(private val repository: AcademicRepository?) : ViewModel
                     AcademicPreset.EMPTY -> AcademicUiState.Empty
                     AcademicPreset.LOADING -> AcademicUiState.Loading
                     AcademicPreset.ERROR -> AcademicUiState.Error(DomainError.NetworkUnavailable)
-                    AcademicPreset.CONTENT -> AcademicUiState.Content(1, listOf(CourseBlockSummary("preview", "高等数学", "三江楼", 1, 1, 2)))
+                    AcademicPreset.CONTENT -> {
+                        selectedWeek = null
+                        content(AcademicSnapshot(term, sampleCourses(), emptyList(), emptyList(), 0L), false)
+                    }
                     AcademicPreset.VPN_CONFLICT -> AcademicUiState.VpnConflict(DomainError.VpnConflict("校园服务暂不可达", true))
                 }
             }
         }
     }
-    private fun selectWeek(value: Int) {
-        week = value.coerceIn(1, 30)
-        (screen.value as? AcademicUiState.Content)?.let { screen.value = it.copy(selectedWeek = week) }
+
+    private fun notice(text: String) {
+        (screen.value as? AcademicUiState.Content)?.let { screen.value = it.copy(inlineNotice = text) }
     }
+
+    private fun calibrate(monday: String?, totalWeeks: Int) {
+        val target = term
+        val config = if (monday == null) UjsAcademicCalendar.defaultConfigFor(target)
+            else calendar.copy(firstMondayIso = monday, totalWeeks = totalWeeks, source = CalendarSource.USER_CALIBRATED)
+        calendar = config
+        selectedWeek = null
+        reproject()
+        persist { repo, scope ->
+            if (scope != null) {
+                if (monday == null) repo.resetCalendar(scope, target) else repo.writeCalendar(scope, target, config)
+            }
+        }
+    }
+
+    private fun persist(save: suspend (AcademicRepository, String?) -> Unit) {
+        val repo = repository ?: return
+        val scope = settingsScope
+        val target = term
+        viewModelScope.launch {
+            try {
+                settingsMutex.withLock { if (repo.cacheScope.value == scope) save(repo, scope) }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                if (scope == repo.cacheScope.value && target == term) notice("课表设置未能保存，请重试")
+            }
+        }
+    }
+
+    private fun reproject() {
+        (screen.value as? AcademicUiState.Content)?.let { screen.value = project(it) }
+    }
+
+    private fun project(base: AcademicUiState.Content): AcademicUiState.Content {
+        val now = nowEpochSeconds()
+        val today = UjsAcademicCalendar.currentShanghaiDate(now)
+        val status = UjsAcademicCalendar.resolveWeekStatus(calendar, today)
+        val week = selectedWeek ?: UjsAcademicCalendar.recommendedWeek(calendar, today)
+        return base.copy(
+            selectedWeek = week,
+            inlineNotice = base.inlineNotice?.takeUnless { it == INVALID_DATE },
+            currentRealWeek = (status as? CalendarWeekStatus.InTerm)?.week,
+            calendarState = CalendarCalibrationState(calendar.firstMondayIso, calendar.totalWeeks, calendar.source, status),
+            renderedWeek = TimetableWeekProjector.project(base.courses, calendar, week, prefs, now),
+            todaySummary = UjsClassSchedule.summarizeToday(base.courses, calendar, now),
+            displayPrefs = prefs,
+        )
+    }
+
     private fun refresh(ignore: Boolean) {
         load?.cancel()
         val repo = repository ?: run { screen.value = AcademicUiState.Empty; return }
@@ -99,15 +202,32 @@ class AcademicViewModel(private val repository: AcademicRepository?) : ViewModel
                 return@launch
             }
             var cached: AcademicSnapshot? = null
+            var settingsNotice: String? = null
             try {
+                settingsMutex.withLock {
+                    if (settingsScope != scope) selectedWeek = null
+                    settingsScope = scope
+                    suspend fun <T> readOrDefault(default: T, read: suspend () -> T?): T = try {
+                        read() ?: default
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (_: Exception) {
+                        settingsNotice = "无法读取课表设置，已使用默认值"
+                        default
+                    }
+                    calendar = readOrDefault(UjsAcademicCalendar.defaultConfigFor(selectedTerm)) {
+                        scope?.let { repo.readCalendar(it, selectedTerm) }
+                    }
+                    prefs = readOrDefault(TimetableDisplayPrefs()) { repo.readDisplayPrefs(scope) }
+                }
+                if (repo.cacheScope.value != scope) return@launch
                 cached = try { repo.cached(selectedTerm) } catch (e: CampusFailure) {
                     if (e.error !is DomainError.ParseFailure) throw e
                     null // A network refresh can repair an unreadable record.
                 }
-                if (cached != null && repo.cacheScope.value == scope) screen.value = content(cached, true)
+                if (cached != null && repo.cacheScope.value == scope) screen.value = content(cached, true, settingsNotice)
                 val fresh = repo.refresh(selectedTerm, ignore)
                 if (repo.cacheScope.value == scope) screen.value = if (fresh.courses.isEmpty() && fresh.grades.isEmpty() && fresh.exams.isEmpty())
-                    AcademicUiState.Empty else content(fresh, false)
+                    AcademicUiState.Empty else content(fresh, false, settingsNotice)
             } catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) {
                 if (repo.cacheScope.value != scope) return@launch
@@ -121,6 +241,37 @@ class AcademicViewModel(private val repository: AcademicRepository?) : ViewModel
             }
         }
     }
-    private fun content(snapshot: AcademicSnapshot, offline: Boolean, notice: String? = null) = AcademicUiState.Content(
-        week, snapshot.courses, activeTab, snapshot.term.displayLabel, snapshot.grades, snapshot.exams, offline, notice)
+
+    private fun content(snapshot: AcademicSnapshot, offline: Boolean, notice: String? = null) = project(
+        AcademicUiState.Content(
+            selectedWeek = 1, courses = snapshot.coursesWithCredits(), activeTab = activeTab,
+            termLabel = snapshot.term.displayLabel, grades = snapshot.grades, exams = snapshot.exams,
+            isOfflineCached = offline, inlineNotice = notice, selectedTerm = snapshot.term,
+        )
+    )
 }
+
+private fun AcademicSnapshot.coursesWithCredits(): List<CourseBlockSummary> {
+    if (grades.isEmpty()) return courses
+    val byId = grades.groupBy { it.courseId }
+    val byTitle = grades.groupBy { it.courseName }
+    return courses.map { course ->
+        if (course.credit != null) return@map course
+        val matches = byId[course.courseId] ?: byTitle[course.title]
+        // GradeItem uses 0.0 for missing credit; don't turn that placeholder into a known value.
+        val credit = matches?.singleOrNull()?.credit?.takeIf { it.isFinite() && it > 0 }
+        if (credit == null) course else course.copy(credit = credit)
+    }
+}
+
+private fun sampleCourses() = listOf(
+    CourseBlockSummary("math", "高等数学(上)", "三江楼 201", 1, 1, 2, credit = 4.0),
+    CourseBlockSummary("physics", "大学物理（理论）", "三山楼 305", 1, 3, 2, credit = 3.5),
+    CourseBlockSummary("lab", "医学基础实验", "北固校区 101", 1, 7, 2, credit = 1.5),
+    CourseBlockSummary("ethics", "思想道德与法治", "讲堂群 102", 2, 3, 2,
+        weeksLabel = "1-19周(单)", weeks = (1..19 step 2).toList(), credit = 2.0),
+    CourseBlockSummary("history", "中国近现代史纲要", "京江楼 301", 2, 3, 2,
+        weeksLabel = "2-20周(双)", weeks = (2..20 step 2).toList(), credit = 2.0),
+    CourseBlockSummary("english", "大学英语 II", "主楼 206", 3, 5, 2, credit = 3.0),
+    CourseBlockSummary("seminar", "形势与政策", "主楼 301", 3, 6, 1, credit = 1.0),
+)

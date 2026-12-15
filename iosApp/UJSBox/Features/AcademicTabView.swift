@@ -6,40 +6,20 @@ private struct SelectedCourseItem: Identifiable {
     var id: String { "\(course.courseId)-\(course.weekday)-\(course.firstPeriod)" }
 }
 
-private struct OverlappingCourseSlot: Identifiable {
+private struct OverlappingSlotSelection: Identifiable {
     let id: String
-    let courses: [CourseBlockSummary]
+    let items: [RenderedCourseItem]
 }
-
-private struct CourseGridSlot: Identifiable {
-    let id: String
-    let firstPeriod: Int
-    let lastPeriod: Int
-    let courses: [CourseBlockSummary]
-}
-
-private struct TermOption: Identifiable {
-    let year: Int32
-    let code: String
-    let label: String
-    var id: String { "\(year)-\(code)" }
-}
-
-private let curatedTermOptions: [TermOption] = [
-    TermOption(year: 2026, code: "3", label: "2026-2027 第一学期"),
-    TermOption(year: 2026, code: "12", label: "2026-2027 第二学期"),
-    TermOption(year: 2025, code: "3", label: "2025-2026 第一学期"),
-    TermOption(year: 2025, code: "12", label: "2025-2026 第二学期"),
-    TermOption(year: 2024, code: "3", label: "2024-2025 第一学期"),
-    TermOption(year: 2024, code: "12", label: "2024-2025 第二学期"),
-]
 
 struct AcademicTabView: View {
     @Environment(UjsSession.self) private var session
     @State private var uiState: AcademicUiState?
     @State private var selectedCourse: SelectedCourseItem?
-    @State private var overlappingSlot: OverlappingCourseSlot?
+    @State private var overlappingSlot: OverlappingSlotSelection?
+    @State private var showWeekPicker = false
+    @State private var showSettings = false
     @State private var weekChangeTrigger = 0
+    @State private var nowEpochSeconds: Int64 = Int64(Date().timeIntervalSince1970)
 
     var body: some View {
         Group {
@@ -57,14 +37,8 @@ struct AcademicTabView: View {
                         ) {
                             session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
                         }
-                        Menu {
-                            ForEach(curatedTermOptions) { option in
-                                Button(option.label) {
-                                    session.academicViewModel.onEvent(
-                                        event: AcademicUiEventSelectTerm(year: option.year, semesterCode: option.code)
-                                    )
-                                }
-                            }
+                        Button {
+                            showWeekPicker = true
                         } label: {
                             Label("切换学年学期", systemImage: "chevron.down")
                                 .frame(minHeight: UjsTouchTarget.minimum)
@@ -97,33 +71,27 @@ struct AcademicTabView: View {
                 case .content(let content):
                     AcademicContentListView(
                         content: content,
+                        nowEpochSeconds: nowEpochSeconds,
                         onSelectCourse: { selectedCourse = SelectedCourseItem(course: $0) },
-                        onSelectOverlap: { courses in
-                            let key = courses.map(\.courseId).joined(separator: "-")
-                            overlappingSlot = OverlappingCourseSlot(id: key, courses: courses)
+                        onSelectOverlap: { items in
+                            let key = items.map { "\($0.course.courseId)-\($0.course.firstPeriod)" }.joined(separator: "-")
+                            overlappingSlot = OverlappingSlotSelection(id: key, items: items)
                         },
                         onSelectTab: { tab in
                             session.academicViewModel.onEvent(event: AcademicUiEventSelectTab(tab: tab))
                         },
-                        onSelectTerm: { year, code in
-                            session.academicViewModel.onEvent(event: AcademicUiEventSelectTerm(year: year, semesterCode: code))
-                        },
-                        onRefresh: {
-                            session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
-                        },
-                        onPreviousWeek: {
-                            let target = max(1, min(30, Int(content.selectedWeek) - 1))
-                            session.academicViewModel.onEvent(event: AcademicUiEventSelectWeek(week: Int32(target)))
+                        onSelectWeek: { week in
+                            session.academicViewModel.onEvent(event: AcademicUiEventSelectWeek(week: week))
                             weekChangeTrigger += 1
                         },
                         onJumpToday: {
                             session.academicViewModel.onEvent(event: AcademicUiEventJumpToToday.shared)
                             weekChangeTrigger += 1
                         },
-                        onNextWeek: {
-                            let target = max(1, min(30, Int(content.selectedWeek) + 1))
-                            session.academicViewModel.onEvent(event: AcademicUiEventSelectWeek(week: Int32(target)))
-                            weekChangeTrigger += 1
+                        onOpenWeekPicker: { showWeekPicker = true },
+                        onOpenSettings: { showSettings = true },
+                        onRefresh: {
+                            session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
                         }
                     )
                 }
@@ -136,163 +104,152 @@ struct AcademicTabView: View {
                 uiState = next
             }
         }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled else { return }
+                nowEpochSeconds = Int64(Date().timeIntervalSince1970)
+            }
+        }
         .sensoryFeedback(.selection, trigger: weekChangeTrigger)
         .sheet(item: $selectedCourse) { item in
-            let semesterLabel: String = {
-                if let current = uiState, case .content(let content) = onEnum(of: current) {
-                    return content.termLabel
-                }
-                return "当前学期"
-            }()
-            CourseDetailSheetView(course: item.course, semesterLabel: semesterLabel)
-                .environment(session)
-                .presentationDetents([.medium, .large])
+            let currentContent = activeContent
+            CourseDetailSheetView(
+                course: item.course,
+                selectedWeek: currentContent?.selectedWeek ?? 1,
+                allCourses: currentContent?.courses ?? [],
+                semesterLabel: currentContent?.termLabel.isEmpty == false ? (currentContent?.termLabel ?? "当前学期") : "当前学期"
+            )
+            .environment(session)
+            .presentationDetents([.medium, .large])
         }
         .sheet(item: $overlappingSlot) { slot in
-            OverlappingCoursesSheetView(courses: slot.courses) { chosen in
+            OverlappingCoursesSheetView(items: slot.items) { chosen in
                 overlappingSlot = nil
                 selectedCourse = SelectedCourseItem(course: chosen)
             }
             .presentationDetents([.medium])
         }
+        .sheet(isPresented: $showWeekPicker) {
+            let currentContent = activeContent
+            let defaultTerm = AcademicTerm(
+                academicYear: 2026,
+                semesterCode: "3",
+                displayLabel: "2026-2027 第一学期"
+            )
+            WeekPickerAndCalendarSheetView(
+                selectedWeek: currentContent?.selectedWeek ?? 1,
+                currentRealWeek: currentContent?.currentRealWeek?.int32Value,
+                calendarState: currentContent?.calendarState,
+                selectedTerm: currentContent?.selectedTerm ?? defaultTerm,
+                onSelectWeek: { week in
+                    session.academicViewModel.onEvent(event: AcademicUiEventSelectWeek(week: week))
+                    weekChangeTrigger += 1
+                },
+                onJumpToday: {
+                    session.academicViewModel.onEvent(event: AcademicUiEventJumpToToday.shared)
+                    weekChangeTrigger += 1
+                },
+                onSelectTerm: { year, code in
+                    session.academicViewModel.onEvent(event: AcademicUiEventSelectTerm(year: year, semesterCode: code))
+                },
+                onCalibrateCurrentWeek: { week in
+                    session.academicViewModel.onEvent(event: AcademicUiEventCalibrateCurrentWeek(week: week))
+                    weekChangeTrigger += 1
+                },
+                onSetStartMonday: { iso in
+                    session.academicViewModel.onEvent(event: AcademicUiEventSetSemesterStartDate(firstMondayIso: iso))
+                },
+                onResetCalendar: {
+                    session.academicViewModel.onEvent(event: AcademicUiEventResetCalendarCalibration.shared)
+                }
+            )
+            .presentationDetents([.large])
+        }
+        .sheet(isPresented: $showSettings) {
+            if let currentContent = activeContent {
+                TimetableSettingsSheetView(
+                    prefs: currentContent.displayPrefs,
+                    onUpdate: { prefs in
+                        session.academicViewModel.onEvent(event: AcademicUiEventUpdateDisplayPrefs(prefs: prefs))
+                    }
+                )
+                .presentationDetents([.medium, .large])
+            }
+        }
+    }
+
+    private var activeContent: AcademicUiStateContent? {
+        guard let current = uiState, case .content(let content) = onEnum(of: current) else {
+            return nil
+        }
+        return content
     }
 }
 
 private struct AcademicContentListView: View {
     let content: AcademicUiStateContent
+    let nowEpochSeconds: Int64
     let onSelectCourse: (CourseBlockSummary) -> Void
-    let onSelectOverlap: ([CourseBlockSummary]) -> Void
+    let onSelectOverlap: ([RenderedCourseItem]) -> Void
     let onSelectTab: (AcademicTab) -> Void
-    let onSelectTerm: (Int32, String) -> Void
-    let onRefresh: () -> Void
-    let onPreviousWeek: () -> Void
+    let onSelectWeek: (Int32) -> Void
     let onJumpToday: () -> Void
-    let onNextWeek: () -> Void
+    let onOpenWeekPicker: () -> Void
+    let onOpenSettings: () -> Void
+    let onRefresh: () -> Void
 
     @AppStorage("ujs_academic_view_mode") private var isGridView = true
     @State private var selectedTab: AcademicTab = .timetable
+    @State private var pagerWeek: Int = 1
     @Namespace private var weekBarNamespace
 
+    private var homeWeek: Int32 {
+        if let real = content.currentRealWeek?.int32Value {
+            return real
+        }
+        if let status = content.calendarState?.status {
+            switch onEnum(of: status) {
+            case .beforeTerm: return 1
+            case .inTerm(let value): return value.week
+            case .afterTerm(let value): return value.lastWeek
+            }
+        }
+        return 1
+    }
+
+    private var isViewingHomeWeek: Bool {
+        content.selectedWeek == homeWeek
+    }
+
+    private var derivedTermConfig: TermCalendarConfig {
+        if let cal = content.calendarState {
+            return TermCalendarConfig(
+                termKey: UjsAcademicCalendar.shared.termKeyFor(term: content.selectedTerm),
+                firstMondayIso: cal.firstMondayIso,
+                totalWeeks: cal.totalWeeks,
+                source: cal.source,
+                holidaySwaps: []
+            )
+        }
+        return UjsAcademicCalendar.shared.defaultConfigFor(term: content.selectedTerm)
+    }
+
     var body: some View {
-        let shanghaiMonth = UjsClassSchedule.shared.currentShanghaiMonth()
-        let todayWindow = UjsClassSchedule.shared.todayCourseWindow(
-            courses: content.courses,
-            selectedWeek: content.selectedWeek,
-            nowEpochSeconds: Int64(Date().timeIntervalSince1970)
-        )
+        let baseContent = VStack(spacing: UjsSpacing.xs) {
+            headerBar
+            segmentedTabBar
 
-        let baseContent = VStack(spacing: UjsSpacing.sm) {
-            Picker("教务视图", selection: $selectedTab) {
-                Text("课表").tag(AcademicTab.timetable)
-                Text("成绩").tag(AcademicTab.grades)
-                Text("考试").tag(AcademicTab.exams)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, UjsSpacing.lg)
-            .padding(.top, UjsSpacing.sm)
-
-            HStack {
-                Menu {
-                    ForEach(curatedTermOptions) { option in
-                        Button(option.label) {
-                            onSelectTerm(option.year, option.code)
-                        }
-                    }
-                } label: {
-                    Label(content.termLabel.isEmpty ? "当前学期" : content.termLabel, systemImage: "chevron.down")
-                        .font(.subheadline.weight(.medium))
-                        .monospacedDigit()
-                        .frame(minHeight: UjsTouchTarget.minimum)
-                }
-
-                Spacer()
-
-                if content.activeTab == .timetable {
-                    Button {
-                        isGridView.toggle()
-                    } label: {
-                        Image(systemName: isGridView ? "list.bullet" : "square.grid.2x2")
-                            .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
-                    }
-                    .accessibilityLabel(isGridView ? "切换为列表课表" : "切换为网格课表")
-                }
-
-                Button(action: onRefresh) {
-                    Image(systemName: "arrow.clockwise")
-                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
-                }
-                .accessibilityLabel("刷新教务数据")
-            }
-            .padding(.horizontal, UjsSpacing.lg)
-
-            if content.activeTab == .timetable, let todayWindow {
-                let matchedCourse = content.courses.first { $0.courseId == todayWindow.courseId }
-                let slot = matchedCourse.flatMap {
-                    UjsClassSchedule.shared.slotForCourse(
-                        firstPeriod: $0.firstPeriod,
-                        periodCount: $0.periodCount,
-                        room: $0.room,
-                        month: shanghaiMonth
-                    )
-                }
-                Button {
-                    if let matchedCourse {
-                        onSelectCourse(matchedCourse)
-                    }
-                } label: {
-                    HStack(spacing: UjsSpacing.sm) {
-                        Image(systemName: todayWindow.isOngoing ? "clock.fill" : "clock")
-                            .foregroundStyle(.tint)
-                        Text("\(todayWindow.isOngoing ? "正在上课" : "今日下节") · \(todayWindow.title)")
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        if let slot {
-                            Text(todayWindow.isOngoing ? "\(slot.endText) 下课" : "\(slot.startText) 开始")
-                                .font(.caption.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(.tint)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+            if content.activeTab == .timetable, let summary = content.todaySummary, summary.phase != .noClassToday {
+                TodayContextBannerView(summary: summary, onSelectCourse: onSelectCourse)
                     .padding(.horizontal, UjsSpacing.lg)
-                    .background(
-                        UjsSemanticColors.surfaceSecondary,
-                        in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(matchedCourse == nil)
-                .padding(.horizontal, UjsSpacing.lg)
             }
 
-            if content.isOfflineCached || !(content.inlineNotice ?? "").isEmpty {
-                HStack(spacing: UjsSpacing.sm) {
-                    if content.isOfflineCached {
-                        Text("离线缓存")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, UjsSpacing.sm)
-                            .padding(.vertical, UjsSpacing.xs)
-                            .background(UjsSemanticColors.warningTint.opacity(0.18), in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous))
-                    }
-                    Text(content.inlineNotice.flatMap { $0.isEmpty ? nil : $0 } ?? "当前优先展示本机已缓存的教务快照。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, UjsSpacing.lg)
-                .padding(.vertical, UjsSpacing.sm)
-                .background(
-                    UjsSemanticColors.surfaceSecondary,
-                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                )
-                .padding(.horizontal, UjsSpacing.lg)
-            }
+            noticeStrip
 
             switch content.activeTab {
             case .timetable:
-                timetableBody(shanghaiMonth: shanghaiMonth)
+                timetableBody
             case .grades:
                 gradesBody
             case .exams:
@@ -301,6 +258,7 @@ private struct AcademicContentListView: View {
         }
         .onAppear {
             selectedTab = content.activeTab
+            pagerWeek = Int(content.selectedWeek)
         }
         .onChange(of: content.activeTab) { _, next in
             if selectedTab != next {
@@ -312,12 +270,24 @@ private struct AcademicContentListView: View {
                 onSelectTab(next)
             }
         }
+        .onChange(of: content.selectedWeek) { _, next in
+            if pagerWeek != Int(next) {
+                pagerWeek = Int(next)
+            }
+        }
+        .onChange(of: pagerWeek) { _, next in
+            if Int32(next) != content.selectedWeek {
+                onSelectWeek(Int32(next))
+            }
+        }
 
-        if content.activeTab == .timetable {
-            baseContent.ujsBottomBar {
+        baseContent.ujsBottomBar {
+            if content.activeTab == .timetable && !isViewingHomeWeek {
                 UjsGlassContainer(spacing: UjsSpacing.sm) {
-                    HStack(spacing: UjsSpacing.md) {
-                        Button(action: onPreviousWeek) {
+                    HStack(spacing: UjsSpacing.sm) {
+                        Button {
+                            onSelectWeek(max(1, content.selectedWeek - 1))
+                        } label: {
                             Image(systemName: "chevron.left")
                                 .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
                         }
@@ -326,22 +296,18 @@ private struct AcademicContentListView: View {
                         .ujsGlassEffectID("prev", in: weekBarNamespace)
                         .disabled(content.selectedWeek <= 1)
 
-                        Text("第 \(content.selectedWeek) 周")
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                            .padding(.horizontal, UjsSpacing.lg)
-                            .padding(.vertical, UjsSpacing.md)
-                            .ujsGlassSurface()
-                            .ujsGlassEffectID("week", in: weekBarNamespace)
-
                         Button(action: onJumpToday) {
-                            Text("本周")
+                            Text(content.currentRealWeek != nil ? "回本周 · 第 \(homeWeek) 周" : "回第 \(homeWeek) 周")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
                                 .frame(minHeight: UjsTouchTarget.minimum)
                         }
                         .ujsGlassButton(prominent: true)
                         .ujsGlassEffectID("today", in: weekBarNamespace)
 
-                        Button(action: onNextWeek) {
+                        Button {
+                            onSelectWeek(min(30, content.selectedWeek + 1))
+                        } label: {
                             Image(systemName: "chevron.right")
                                 .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
                         }
@@ -354,85 +320,192 @@ private struct AcademicContentListView: View {
                     .padding(.vertical, UjsSpacing.sm)
                 }
             }
-        } else {
-            baseContent
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: UjsSpacing.sm) {
+            Button(action: onOpenWeekPicker) {
+                HStack(spacing: UjsSpacing.xs) {
+                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                        HStack(spacing: UjsSpacing.xs) {
+                            Text(content.activeTab == .timetable ? "第 \(content.selectedWeek) 周" : (content.termLabel.isEmpty ? content.selectedTerm.displayLabel : content.termLabel))
+                                .font(.headline)
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            if content.activeTab == .timetable, content.currentRealWeek != nil {
+                                Text(isViewingHomeWeek ? "本周" : "非本周")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(isViewingHomeWeek ? Color.accentColor : UjsSemanticColors.warningTint)
+                                    .padding(.horizontal, UjsSpacing.xs)
+                                    .background(
+                                        (isViewingHomeWeek ? Color.accentColor : UjsSemanticColors.warningTint).opacity(0.14),
+                                        in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                                    )
+                            }
+
+                            if content.isOfflineCached {
+                                Text("离线")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, UjsSpacing.xs)
+                                    .background(
+                                        UjsSemanticColors.surfaceSecondary,
+                                        in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                                    )
+                            }
+                        }
+
+                        if content.activeTab == .timetable {
+                            let sub = [
+                                content.renderedWeek?.monthLabel ?? "",
+                                content.termLabel.isEmpty ? content.selectedTerm.displayLabel : content.termLabel,
+                            ].filter { !$0.isEmpty }.joined(separator: " · ")
+                            Text(sub)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, UjsSpacing.md)
+                .padding(.vertical, UjsSpacing.xs)
+                .frame(minHeight: UjsTouchTarget.minimum)
+                .background(UjsSemanticColors.surfaceSecondary, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("切换周次与校准校历")
+
+            Spacer(minLength: UjsSpacing.xs)
+
+            if content.activeTab == .timetable {
+                Button {
+                    isGridView.toggle()
+                } label: {
+                    Image(systemName: isGridView ? "list.bullet" : "square.grid.2x2")
+                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                }
+                .accessibilityLabel(isGridView ? "切换为列表课表" : "切换为网格课表")
+
+                Button(action: onOpenSettings) {
+                    Image(systemName: "slider.horizontal.3")
+                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                }
+                .accessibilityLabel("课表显示设置")
+            }
+
+            Button(action: onRefresh) {
+                Image(systemName: "arrow.clockwise")
+                    .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+            }
+            .accessibilityLabel("刷新教务数据")
+        }
+        .padding(.horizontal, UjsSpacing.lg)
+        .padding(.top, UjsSpacing.xs)
+    }
+
+    private var segmentedTabBar: some View {
+        Picker("教务视图", selection: $selectedTab) {
+            Text("课表").tag(AcademicTab.timetable)
+            Text("成绩").tag(AcademicTab.grades)
+            Text("考试").tag(AcademicTab.exams)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, UjsSpacing.lg)
+    }
+
+    @ViewBuilder
+    private var noticeStrip: some View {
+        let noticeText = content.inlineNotice.flatMap { $0.isEmpty ? nil : $0 }
+        if let noticeText {
+            HStack(spacing: UjsSpacing.sm) {
+                Text(noticeText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, UjsSpacing.md)
+            .padding(.vertical, UjsSpacing.sm)
+            .background(
+                UjsSemanticColors.surfaceSecondary,
+                in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+            )
+            .padding(.horizontal, UjsSpacing.lg)
+        } else if content.activeTab == .timetable, content.calendarState?.source == .estimatedFallback {
+            Button(action: onOpenWeekPicker) {
+                HStack(spacing: UjsSpacing.sm) {
+                    Text("当前学期开学日期为自动估算，点此 1 秒校准本周")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("去校准")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tint)
+                }
+                .padding(.horizontal, UjsSpacing.md)
+                .padding(.vertical, UjsSpacing.sm)
+                .background(
+                    UjsSemanticColors.surfaceSecondary,
+                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, UjsSpacing.lg)
         }
     }
 
     @ViewBuilder
-    private func timetableBody(shanghaiMonth: Int32) -> some View {
-        let visibleCourses = content.courses.filter { course in
-            course.weeks.isEmpty || course.weeks.contains { $0.intValue == Int(content.selectedWeek) }
-        }
-        if visibleCourses.isEmpty {
-            ScrollView {
-                UjsEmptyStateView(
-                    systemImage: "calendar",
-                    title: "第 \(content.selectedWeek) 周暂无课程",
-                    description: "可切换其他周次查看完整课表，或点击刷新同步最新排课。",
-                    actionTitle: "回到第 1 周",
-                    onAction: onJumpToday
-                )
-            }
-        } else if isGridView {
-            TimetableGridView(
-                visibleCourses: visibleCourses,
-                shanghaiMonth: shanghaiMonth,
-                onSelectCourse: onSelectCourse,
-                onSelectOverlap: onSelectOverlap
-            )
-        } else {
-            ScrollView {
-                LazyVStack(spacing: UjsSpacing.md) {
-                    ForEach(Array(visibleCourses.enumerated()), id: \.offset) { _, course in
-                        let tone = UjsSemanticColors.courseTones[courseToneIndex(course.title, count: UjsSemanticColors.courseTones.count)]
-                        let slot = UjsClassSchedule.shared.slotForCourse(
-                            firstPeriod: course.firstPeriod,
-                            periodCount: course.periodCount,
-                            room: course.room,
-                            month: shanghaiMonth
-                        )
-                        Button {
-                            onSelectCourse(course)
-                        } label: {
-                            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                                Text(course.title)
-                                    .font(.headline)
-                                    .foregroundStyle(.primary)
+    private var timetableBody: some View {
+        let currentMinute = UjsClassSchedule.shared.currentShanghaiMinuteOfDay(nowEpochSeconds: nowEpochSeconds)
+        let ongoingCourse = content.todaySummary?.phase == .ongoing ? content.todaySummary?.course : nil
 
-                                HStack {
-                                    Text(course.room.isEmpty ? "地点待定" : course.room)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    let clock = slot.map { " · \($0.startText)–\($0.endText)" } ?? ""
-                                    Text("\(formatPeriodRange(course.weekday, firstPeriod: course.firstPeriod, periodCount: course.periodCount))\(clock)")
-                                        .font(.footnote)
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                }
-
-                                let meta = [course.teacher, course.weeksLabel].filter { !$0.isEmpty }.joined(separator: " · ")
-                                if !meta.isEmpty {
-                                    Text(meta)
-                                        .font(.caption)
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
-                            .padding(UjsSpacing.lg)
-                            .background(
-                                tone,
-                                in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
+        if isGridView {
+            TabView(selection: $pagerWeek) {
+                ForEach(1...30, id: \.self) { pageWeek in
+                    let rendered = renderedTimetable(for: Int32(pageWeek))
+                    TimetableWeekPageView(
+                        rendered: rendered,
+                        displayPrefs: content.displayPrefs,
+                        ongoingCourse: ongoingCourse,
+                        currentMinuteOfDay: currentMinute,
+                        homeWeek: homeWeek,
+                        onSelectCourse: onSelectCourse,
+                        onSelectOverlap: onSelectOverlap,
+                        onJumpToday: onJumpToday
+                    )
+                    .tag(pageWeek)
                 }
-                .padding(UjsSpacing.lg)
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+        } else {
+            let rendered = renderedTimetable(for: content.selectedWeek)
+            TimetableListPaneView(
+                rendered: rendered,
+                homeWeek: homeWeek,
+                onSelectCourse: onSelectCourse,
+                onJumpToday: onJumpToday
+            )
         }
+    }
+
+    private func renderedTimetable(for week: Int32) -> RenderedWeekTimetable {
+        if week == content.selectedWeek, let preRendered = content.renderedWeek {
+            return preRendered
+        }
+        return TimetableWeekProjector.shared.project(
+            courses: content.courses,
+            termConfig: derivedTermConfig,
+            selectedWeek: week,
+            displayPrefs: content.displayPrefs,
+            nowEpochSeconds: nowEpochSeconds
+        )
     }
 
     @ViewBuilder
@@ -519,75 +592,210 @@ private struct AcademicContentListView: View {
     }
 }
 
-private struct TimetableGridView: View {
-    let visibleCourses: [CourseBlockSummary]
-    let shanghaiMonth: Int32
+private struct TodayContextBannerView: View {
+    let summary: TodayScheduleSummary
     let onSelectCourse: (CourseBlockSummary) -> Void
-    let onSelectOverlap: ([CourseBlockSummary]) -> Void
-
-    private let periodHeight: CGFloat = UjsSpacing.xxxl * 2
-    private let gutterWidth: CGFloat = UjsTouchTarget.minimum
 
     var body: some View {
-        let todayWeekday = currentShanghaiWeekday()
-        let showWeekend = visibleCourses.contains { $0.weekday >= 6 }
-        let weekdays: [Int32] = showWeekend ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5]
-
-        VStack(spacing: UjsSpacing.xs) {
-            HStack(spacing: UjsSpacing.xs) {
-                Text("节次")
-                    .font(.caption2)
+        if summary.phase == .finished || summary.course == nil {
+            HStack {
+                Text("今日 \(summary.totalCountToday) 节课程已全部结束")
+                    .font(.subheadline.weight(.medium))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
-                    .frame(width: gutterWidth)
-
-                ForEach(weekdays, id: \.self) { day in
-                    let isToday = day == todayWeekday
-                    Text("周\(weekdayName(day))")
-                        .font(.caption.weight(isToday ? .semibold : .regular))
-                        .foregroundStyle(isToday ? Color.accentColor : .secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, UjsSpacing.xs)
-                        .background(
-                            isToday ? Color.accentColor.opacity(0.14) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
-                        )
-                }
+                Spacer()
+                Text("好好休息")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, UjsSpacing.sm)
+            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+            .padding(.horizontal, UjsSpacing.md)
+            .background(
+                UjsSemanticColors.surfaceSecondary,
+                in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+            )
+        } else if let course = summary.course {
+            let isOngoing = summary.phase == .ongoing
+            Button {
+                onSelectCourse(course)
+            } label: {
+                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                    HStack(spacing: UjsSpacing.sm) {
+                        Image(systemName: isOngoing ? "clock.fill" : "clock")
+                            .foregroundStyle(.tint)
+                        Text("\(isOngoing ? "正在上课" : "下节") · \(course.title)")
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .foregroundStyle(.primary)
+                        if !course.room.isEmpty {
+                            Text(course.room)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: UjsSpacing.xs)
+                        if let badge = summary.staggerBadge {
+                            Text(badge)
+                                .font(.caption2.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.tint)
+                        }
+                        if let slot = summary.clockSlot {
+                            Text(isOngoing ? "\(slot.endText)下课" : "\(slot.startText)上课")
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.tint)
+                        }
+                    }
 
-            ScrollView {
-                HStack(alignment: .top, spacing: UjsSpacing.xs) {
-                    TimetablePeriodGutterView(
-                        shanghaiMonth: shanghaiMonth,
-                        gutterWidth: gutterWidth,
-                        periodHeight: periodHeight
-                    )
-
-                    ForEach(weekdays, id: \.self) { day in
-                        TimetableDayColumnView(
-                            isToday: day == todayWeekday,
-                            slots: groupOverlappingCourses(visibleCourses.filter { $0.weekday == day }),
-                            periodHeight: periodHeight,
-                            onSelectCourse: onSelectCourse,
-                            onSelectOverlap: onSelectOverlap
-                        )
+                    if let transition = summary.transitionHint, transition.isCrossBuilding {
+                        Text("跨楼换乘：\(transition.label)")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(UjsSemanticColors.warningTint)
+                            .lineLimit(1)
                     }
                 }
-                .padding(.horizontal, UjsSpacing.sm)
-                .padding(.bottom, UjsSpacing.lg)
+                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+                .padding(.horizontal, UjsSpacing.md)
+                .padding(.vertical, UjsSpacing.sm)
+                .background(
+                    isOngoing ? Color.accentColor.opacity(0.12) : UjsSemanticColors.surfaceSecondary,
+                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+private struct TimetableWeekPageView: View {
+    let rendered: RenderedWeekTimetable
+    let displayPrefs: TimetableDisplayPrefs
+    let ongoingCourse: CourseBlockSummary?
+    let currentMinuteOfDay: Int32
+    let homeWeek: Int32
+    let onSelectCourse: (CourseBlockSummary) -> Void
+    let onSelectOverlap: ([RenderedCourseItem]) -> Void
+    let onJumpToday: () -> Void
+
+    private var periodHeight: CGFloat {
+        switch displayPrefs.gridDensity {
+        case .compact: return UjsTimetableMetrics.rowCompact
+        case .standard: return UjsTimetableMetrics.rowStandard
+        case .comfortable: return UjsTimetableMetrics.rowComfortable
+        }
+    }
+
+    var body: some View {
+        let visiblePeriods = min(11, max(8, Int(rendered.visiblePeriodCount)))
+        let gutterMonth = rendered.days.first?.header.month ?? UjsClassSchedule.shared.currentShanghaiMonth()
+        let hasAnySlots = rendered.days.contains { !$0.slots.isEmpty }
+
+        VStack(spacing: 0) {
+            TimetableDayHeaderRow(
+                monthLabel: rendered.monthLabel,
+                days: rendered.days,
+                gutterWidth: UjsTimetableMetrics.gutterWidth
+            )
+            Divider().opacity(0.45)
+
+            if !hasAnySlots {
+                ScrollView {
+                    UjsEmptyStateView(
+                        systemImage: "calendar",
+                        title: "第 \(rendered.week) 周暂无排课",
+                        description: "可左右滑动切换周次，或在右上角设置中开启「显示非本周课程」查看整学期排课。",
+                        actionTitle: rendered.week != homeWeek ? "回到第 \(homeWeek) 周" : nil,
+                        onAction: rendered.week != homeWeek ? onJumpToday : nil
+                    )
+                }
+            } else {
+                ScrollView {
+                    HStack(alignment: .top, spacing: UjsSpacing.xs) {
+                        TimetablePeriodGutterView(
+                            visiblePeriods: visiblePeriods,
+                            shanghaiMonth: gutterMonth,
+                            gutterWidth: UjsTimetableMetrics.gutterWidth,
+                            periodHeight: periodHeight
+                        )
+
+                        ForEach(rendered.days, id: \.header.dateIso) { dayColumn in
+                            TimetableDayColumnView(
+                                dayColumn: dayColumn,
+                                visiblePeriods: visiblePeriods,
+                                periodHeight: periodHeight,
+                                showClockTime: displayPrefs.showClockTimeOnGrid,
+                                ongoingCourse: ongoingCourse,
+                                currentMinuteOfDay: currentMinuteOfDay,
+                                onSelectCourse: onSelectCourse,
+                                onSelectOverlap: onSelectOverlap
+                            )
+                        }
+                    }
+                    .padding(.horizontal, UjsSpacing.sm)
+                    .padding(.bottom, UjsSpacing.xxxl * 2)
+                }
             }
         }
     }
 }
 
+private struct TimetableDayHeaderRow: View {
+    let monthLabel: String
+    let days: [RenderedDayColumn]
+    let gutterWidth: CGFloat
+
+    var body: some View {
+        HStack(spacing: UjsSpacing.xs) {
+            Text(monthLabel)
+                .font(.caption.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: gutterWidth)
+
+            ForEach(days, id: \.header.dateIso) { dayColumn in
+                let header = dayColumn.header
+                VStack(spacing: UjsSpacing.xs) {
+                    Text("周\(academicWeekdayName(header.weekday))")
+                        .font(.caption2.weight(header.isToday ? .semibold : .regular))
+                        .foregroundStyle(header.isToday ? Color.accentColor : .secondary)
+
+                    Text("\(header.dayOfMonth)")
+                        .font(.caption.weight(header.isToday ? .semibold : .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(header.isToday ? Color.white : .primary)
+                        .padding(.horizontal, UjsSpacing.sm)
+                        .padding(.vertical, UjsSpacing.xs)
+                        .background(
+                            header.isToday ? Color.accentColor : Color.clear,
+                            in: Capsule()
+                        )
+
+                    if let badge = header.holidayBadge {
+                        Text(badge)
+                            .font(.caption2)
+                            .foregroundStyle(header.isDayOff ? UjsSemanticColors.warningTint : Color.accentColor)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.horizontal, UjsSpacing.sm)
+        .padding(.vertical, UjsSpacing.xs)
+    }
+}
+
 private struct TimetablePeriodGutterView: View {
+    let visiblePeriods: Int
     let shanghaiMonth: Int32
     let gutterWidth: CGFloat
     let periodHeight: CGFloat
 
     var body: some View {
         VStack(spacing: 0) {
-            ForEach(1...11, id: \.self) { period in
+            ForEach(1...visiblePeriods, id: \.self) { period in
                 VStack(spacing: UjsSpacing.xs) {
                     Text("\(period)")
                         .font(.caption.weight(.medium))
@@ -604,18 +812,32 @@ private struct TimetablePeriodGutterView: View {
 }
 
 private struct TimetableDayColumnView: View {
-    let isToday: Bool
-    let slots: [CourseGridSlot]
+    let dayColumn: RenderedDayColumn
+    let visiblePeriods: Int
     let periodHeight: CGFloat
+    let showClockTime: Bool
+    let ongoingCourse: CourseBlockSummary?
+    let currentMinuteOfDay: Int32
     let onSelectCourse: (CourseBlockSummary) -> Void
-    let onSelectOverlap: ([CourseBlockSummary]) -> Void
+    let onSelectOverlap: ([RenderedCourseItem]) -> Void
 
     var body: some View {
+        let isToday = dayColumn.header.isToday
+        let indicatorY = isToday
+            ? computeCurrentTimeOffsetY(
+                minuteOfDay: currentMinuteOfDay,
+                visiblePeriods: visiblePeriods,
+                periodHeight: periodHeight,
+                month: dayColumn.header.month
+            )
+            : nil
+
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                ForEach(1...11, id: \.self) { _ in
+                ForEach(0..<visiblePeriods, id: \.self) { index in
+                    let isSessionBreak = index == 4 || index == 8
                     VStack(spacing: 0) {
-                        Divider().opacity(0.45)
+                        Divider().opacity(isSessionBreak ? 0.75 : 0.35)
                         Spacer()
                     }
                     .frame(height: periodHeight)
@@ -624,56 +846,103 @@ private struct TimetableDayColumnView: View {
             .frame(maxWidth: .infinity)
             .background(isToday ? Color.accentColor.opacity(0.06) : Color.clear)
 
-            ForEach(slots) { slot in
-                TimetableSlotCardButton(
-                    slot: slot,
-                    periodHeight: periodHeight,
-                    onSelectCourse: onSelectCourse,
-                    onSelectOverlap: onSelectOverlap
-                )
+            ForEach(dayColumn.slots, id: \.slotId) { slot in
+                if Int(slot.firstPeriod) <= visiblePeriods {
+                    TimetableSlotCardButton(
+                        slot: slot,
+                        visiblePeriods: visiblePeriods,
+                        periodHeight: periodHeight,
+                        showClockTime: showClockTime,
+                        isOngoing: isToday &&
+                            slot.primary.kind == .active &&
+                            ongoingCourse != nil &&
+                            slot.primary.course.courseId == ongoingCourse?.courseId &&
+                            slot.primary.course.firstPeriod == ongoingCourse?.firstPeriod &&
+                            slot.primary.course.weekday == ongoingCourse?.weekday,
+                        onSelectCourse: onSelectCourse,
+                        onSelectOverlap: onSelectOverlap
+                    )
+                }
+            }
+
+            if let indicatorY {
+                CurrentTimeLineView()
+                    .padding(.top, max(0, indicatorY - UjsSpacing.xs))
             }
         }
         .frame(maxWidth: .infinity)
     }
 }
 
+private struct CurrentTimeLineView: View {
+    var body: some View {
+        HStack(spacing: 0) {
+            Circle()
+                .fill(UjsSemanticColors.currentTimeTint)
+                .frame(width: UjsSpacing.sm, height: UjsSpacing.sm)
+            Rectangle()
+                .fill(UjsSemanticColors.currentTimeTint)
+                .frame(height: 2)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 private struct TimetableSlotCardButton: View {
-    let slot: CourseGridSlot
+    let slot: RenderedGridSlot
+    let visiblePeriods: Int
     let periodHeight: CGFloat
+    let showClockTime: Bool
+    let isOngoing: Bool
     let onSelectCourse: (CourseBlockSummary) -> Void
-    let onSelectOverlap: ([CourseBlockSummary]) -> Void
+    let onSelectOverlap: ([RenderedCourseItem]) -> Void
 
     var body: some View {
-        let primary = slot.courses[0]
-        let span = max(1, slot.lastPeriod - slot.firstPeriod + 1)
-        let extraCount = slot.courses.count - 1
+        let primary = slot.primary
+        let isGhost = primary.kind == .ghost
+        let clampedLast = min(visiblePeriods, Int(slot.lastPeriod))
+        let span = max(1, clampedLast - Int(slot.firstPeriod) + 1)
+        let extraCount = slot.items.count - 1
         let cardHeight = CGFloat(span) * periodHeight - UjsSpacing.xs
-        let topOffset = CGFloat(slot.firstPeriod - 1) * periodHeight
-        let toneIndex = courseToneIndex(primary.title, count: UjsSemanticColors.courseTones.count)
-        let tone = UjsSemanticColors.courseTones[toneIndex]
+        let topOffset = CGFloat(Int(slot.firstPeriod) - 1) * periodHeight
+        let tones = UjsSemanticColors.courseTones
+        let toneIndex = max(0, min(tones.count - 1, Int(primary.toneIndex)))
+        let fillColor = isGhost ? UjsSemanticColors.surfaceSecondary.opacity(0.65) : tones[toneIndex]
 
         Button {
-            if slot.courses.count == 1 {
-                onSelectCourse(primary)
+            if slot.items.count == 1 {
+                onSelectCourse(primary.course)
             } else {
-                onSelectOverlap(slot.courses)
+                onSelectOverlap(slot.items)
             }
         } label: {
             ZStack(alignment: .bottomTrailing) {
                 VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                    Text(primary.title)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.primary)
+                    Text(isGhost ? "[非本周] \(primary.displayTitle)" : primary.displayTitle)
+                        .font(.caption2.weight(isGhost ? .regular : .semibold))
+                        .foregroundStyle(isGhost ? .secondary : .primary)
                         .lineLimit(span >= 2 ? 3 : 1)
                         .multilineTextAlignment(.leading)
 
-                    if !primary.room.isEmpty {
-                        Text(primary.room)
+                    if !primary.course.room.isEmpty {
+                        Text(primary.course.room)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(span >= 2 ? 2 : 1)
                     }
+
                     Spacer(minLength: 0)
+
+                    if showClockTime, let clockSlot = primary.clockSlot, (span >= 2 || primary.staggerBadge != nil) {
+                        let timeText = [clockSlot.startText, primary.staggerBadge ?? ""]
+                            .filter { !$0.isEmpty }
+                            .joined(separator: " ")
+                        Text(timeText)
+                            .font(.caption2.weight(primary.staggerBadge != nil ? .semibold : .regular))
+                            .monospacedDigit()
+                            .foregroundStyle(primary.staggerBadge != nil && !isGhost ? Color.accentColor : .secondary)
+                            .lineLimit(1)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
@@ -683,7 +952,7 @@ private struct TimetableSlotCardButton: View {
                         .monospacedDigit()
                         .padding(.horizontal, UjsSpacing.xs)
                         .background(
-                            UjsSemanticColors.surfaceSecondary.opacity(0.85),
+                            UjsSemanticColors.surfaceSecondary.opacity(0.9),
                             in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
                         )
                 }
@@ -691,223 +960,181 @@ private struct TimetableSlotCardButton: View {
             .padding(UjsSpacing.xs)
             .frame(maxWidth: .infinity, minHeight: cardHeight, maxHeight: cardHeight, alignment: .topLeading)
             .background(
-                tone,
+                fillColor,
                 in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
             )
+            .overlay {
+                if isOngoing {
+                    RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                } else if isGhost {
+                    RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                        .strokeBorder(Color.secondary.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                }
+            }
+            .opacity(isGhost ? 0.75 : (primary.isPassedToday ? 0.62 : 1.0))
         }
         .buttonStyle(.plain)
         .padding(.top, topOffset)
     }
 }
 
-private struct CourseDetailSheetView: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(UjsSession.self) private var session
-    let course: CourseBlockSummary
-    let semesterLabel: String
+private struct TimetableListPaneView: View {
+    let rendered: RenderedWeekTimetable
+    let homeWeek: Int32
+    let onSelectCourse: (CourseBlockSummary) -> Void
+    let onJumpToday: () -> Void
 
     var body: some View {
-        let month = UjsClassSchedule.shared.currentShanghaiMonth()
-        let slot = UjsClassSchedule.shared.slotForCourse(
-            firstPeriod: course.firstPeriod,
-            periodCount: course.periodCount,
-            room: course.room,
-            month: month
-        )
-        let liveWindow = UjsClassSchedule.shared.windowForCourseToday(
-            course: course,
-            nowEpochSeconds: Int64(Date().timeIntervalSince1970)
-        )
-        let isTracked = session.liveActivities.activeCourseId == course.courseId
-
-        NavigationStack {
-            Form {
-                Section("课程详情") {
-                    LabeledContent("课程", value: course.title)
-                    LabeledContent("地点", value: course.room.isEmpty ? "待定" : course.room)
-                    LabeledContent("时间") {
-                        let periodText = formatPeriodRange(
-                            course.weekday,
-                            firstPeriod: course.firstPeriod,
-                            periodCount: course.periodCount
-                        )
-                        let clockText = slot.map { "（\($0.startText)–\($0.endText)）" } ?? ""
-                        Text("\(periodText)\(clockText)")
-                            .monospacedDigit()
-                    }
-                    if !course.teacher.isEmpty {
-                        LabeledContent("教师", value: course.teacher)
-                    }
-                    if !course.weeksLabel.isEmpty {
-                        LabeledContent("周次") {
-                            Text(course.weeksLabel)
-                                .monospacedDigit()
-                        }
-                    }
-                }
-
-                if let liveWindow {
-                    Section {
-                        Button {
-                            session.liveActivities.toggleCourseActivity(
-                                window: liveWindow,
-                                semesterLabel: semesterLabel
-                            )
-                        } label: {
-                            Label(
-                                isTracked ? "结束课程灵动岛" : "发送到灵动岛（今日倒计时）",
-                                systemImage: isTracked ? "pin.slash" : "pin"
-                            )
-                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-
-                        if let notice = session.liveActivities.courseActivityNotice {
-                            Text(notice)
-                                .font(.footnote)
-                                .foregroundStyle(UjsSemanticColors.warningTint)
-                        }
-                    } header: {
-                        Text("灵动岛实时倒计时")
-                    } footer: {
-                        Text("按今日江苏大学作息时间使用系统原生计时器在锁屏与灵动岛显示，无需后台轮询。")
-                    }
-                }
-            }
-            .navigationTitle("课程信息")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
+        let nonEmptyDays = rendered.days.filter { col in
+            col.slots.contains { !$0.items.isEmpty }
         }
-    }
-}
 
-private struct OverlappingCoursesSheetView: View {
-    @Environment(\.dismiss) private var dismiss
-    let courses: [CourseBlockSummary]
-    let onChoose: (CourseBlockSummary) -> Void
-
-    var body: some View {
-        let month = UjsClassSchedule.shared.currentShanghaiMonth()
-        NavigationStack {
-            List {
-                ForEach(Array(courses.enumerated()), id: \.offset) { _, course in
-                    let slot = UjsClassSchedule.shared.slotForCourse(
-                        firstPeriod: course.firstPeriod,
-                        periodCount: course.periodCount,
-                        room: course.room,
-                        month: month
-                    )
-                    Button {
-                        onChoose(course)
-                    } label: {
-                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                            Text(course.title)
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                            Text([
-                                course.room.isEmpty ? "地点待定" : course.room,
-                                slot.map { "\($0.startText)–\($0.endText)" } ?? "",
-                                course.weeksLabel,
-                            ].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.subheadline)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
-                    }
-                }
+        if nonEmptyDays.isEmpty {
+            ScrollView {
+                UjsEmptyStateView(
+                    systemImage: "calendar",
+                    title: "第 \(rendered.week) 周暂无排课",
+                    description: "点击顶部周次可快速跳转其他教学周，或在设置中显示非本周课程。",
+                    actionTitle: rendered.week != homeWeek ? "回到第 \(homeWeek) 周" : nil,
+                    onAction: rendered.week != homeWeek ? onJumpToday : nil
+                )
             }
-            .navigationTitle("同时间段课程（\(courses.count)）")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-        }
-    }
-}
-
-private func groupOverlappingCourses(_ courses: [CourseBlockSummary]) -> [CourseGridSlot] {
-    let valid = courses
-        .filter { $0.firstPeriod >= 1 && $0.firstPeriod <= 11 && $0.periodCount >= 1 }
-        .sorted {
-            if $0.firstPeriod != $1.firstPeriod {
-                return $0.firstPeriod < $1.firstPeriod
-            }
-            return $0.periodCount < $1.periodCount
-        }
-    guard let first = valid.first else { return [] }
-
-    var result: [CourseGridSlot] = []
-    var currentStart = Int(first.firstPeriod)
-    var currentEnd = min(11, currentStart + Int(first.periodCount) - 1)
-    var bucket: [CourseBlockSummary] = [first]
-
-    for course in valid.dropFirst() {
-        let cStart = Int(course.firstPeriod)
-        let cEnd = min(11, cStart + Int(course.periodCount) - 1)
-        if cStart <= currentEnd {
-            bucket.append(course)
-            if cEnd > currentEnd { currentEnd = cEnd }
         } else {
-            result.append(CourseGridSlot(
-                id: "\(currentStart)-\(currentEnd)-\(bucket[0].courseId)",
-                firstPeriod: currentStart,
-                lastPeriod: currentEnd,
-                courses: bucket
-            ))
-            currentStart = cStart
-            currentEnd = cEnd
-            bucket = [course]
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: UjsSpacing.md) {
+                    ForEach(nonEmptyDays, id: \.header.dateIso) { dayColumn in
+                        let header = dayColumn.header
+                        HStack {
+                            Text("周\(academicWeekdayName(header.weekday)) · \(header.month)月\(header.dayOfMonth)日\(header.isToday ? " · 今天" : "")")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(header.isToday ? Color.accentColor : .secondary)
+                            Spacer()
+                            if let badge = header.holidayBadge {
+                                Text(badge)
+                                    .font(.caption)
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .padding(.top, UjsSpacing.xs)
+
+                        let flatItems = dayColumn.slots.flatMap(\.items)
+                        ForEach(Array(flatItems.enumerated()), id: \.offset) { _, item in
+                            TimetableListCardRow(item: item, onSelectCourse: onSelectCourse)
+                        }
+                    }
+                }
+                .padding(.horizontal, UjsSpacing.lg)
+                .padding(.top, UjsSpacing.md)
+                .padding(.bottom, UjsSpacing.xxxl * 2)
+            }
         }
     }
-    result.append(CourseGridSlot(
-        id: "\(currentStart)-\(currentEnd)-\(bucket[0].courseId)",
-        firstPeriod: currentStart,
-        lastPeriod: currentEnd,
-        courses: bucket
-    ))
-    return result
 }
 
-private func courseToneIndex(_ title: String, count: Int) -> Int {
-    guard count > 0 else { return 0 }
-    var acc: UInt32 = 0
-    for byte in title.utf8 {
-        acc = acc &* 31 &+ UInt32(byte)
+private struct TimetableListCardRow: View {
+    let item: RenderedCourseItem
+    let onSelectCourse: (CourseBlockSummary) -> Void
+
+    var body: some View {
+        let course = item.course
+        let isGhost = item.kind == .ghost
+        let tones = UjsSemanticColors.courseTones
+        let toneIndex = max(0, min(tones.count - 1, Int(item.toneIndex)))
+        let creditText = formatAcademicCredit(course.credit?.doubleValue)
+
+        Button {
+            onSelectCourse(course)
+        } label: {
+            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                HStack {
+                    Text(course.title)
+                        .font(.headline)
+                        .foregroundStyle(isGhost ? .secondary : .primary)
+                    Spacer()
+                    if isGhost {
+                        Text("非本周")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    } else if let creditText {
+                        Text("\(creditText) 学分")
+                            .font(.caption.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack {
+                    Text(course.room.isEmpty ? "地点待定" : course.room)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    let clock = item.clockSlot.map { " · \($0.startText)–\($0.endText)" } ?? ""
+                    let stagger = item.staggerBadge.map { " (\($0))" } ?? ""
+                    Text("\(formatAcademicPeriodRange(course.weekday, firstPeriod: course.firstPeriod, periodCount: course.periodCount))\(clock)\(stagger)")
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+
+                let meta = [course.teacher, course.weeksLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+                if !meta.isEmpty {
+                    Text(meta)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+            .padding(UjsSpacing.lg)
+            .background(
+                isGhost ? UjsSemanticColors.surfaceSecondary : tones[toneIndex],
+                in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+            )
+            .opacity(item.isPassedToday && !isGhost ? 0.68 : 1.0)
+        }
+        .buttonStyle(.plain)
     }
-    return Int(acc % UInt32(count))
 }
 
-private func currentShanghaiWeekday() -> Int32 {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
-    let sundayFirst = calendar.component(.weekday, from: Date())
-    return Int32(sundayFirst == 1 ? 7 : sundayFirst - 1)
-}
-
-private func formatPeriodRange(_ weekday: Int32, firstPeriod: Int32, periodCount: Int32) -> String {
-    if periodCount <= 1 {
-        return "周\(weekdayName(weekday)) · 第\(firstPeriod)节"
+private func computeCurrentTimeOffsetY(
+    minuteOfDay: Int32,
+    visiblePeriods: Int,
+    periodHeight: CGFloat,
+    month: Int32
+) -> CGFloat? {
+    var slots: [(Int, CourseClockSlot)] = []
+    for period in 1...visiblePeriods {
+        if let slot = UjsClassSchedule.shared.slotForCourse(
+            firstPeriod: Int32(period),
+            periodCount: 1,
+            room: "",
+            month: month
+        ) {
+            slots.append((period, slot))
+        }
     }
-    return "周\(weekdayName(weekday)) · 第\(firstPeriod)-\(firstPeriod + periodCount - 1)节"
-}
-
-private func weekdayName(_ weekday: Int32) -> String {
-    switch weekday {
-    case 1: return "一"
-    case 2: return "二"
-    case 3: return "三"
-    case 4: return "四"
-    case 5: return "五"
-    case 6: return "六"
-    case 7: return "日"
-    default: return "\(weekday)"
+    guard let first = slots.first?.1.startMinuteOfDay,
+          let last = slots.last?.1.endMinuteOfDay,
+          minuteOfDay >= first,
+          minuteOfDay <= last else {
+        return nil
     }
+
+    for (index, entry) in slots.enumerated() {
+        let (period, slot) = entry
+        if minuteOfDay >= slot.startMinuteOfDay && minuteOfDay <= slot.endMinuteOfDay {
+            let duration = max(1, slot.endMinuteOfDay - slot.startMinuteOfDay)
+            let fraction = CGFloat(minuteOfDay - slot.startMinuteOfDay) / CGFloat(duration)
+            return periodHeight * (CGFloat(period - 1) + fraction)
+        }
+        if index + 1 < slots.count {
+            let nextSlot = slots[index + 1].1
+            if minuteOfDay > slot.endMinuteOfDay && minuteOfDay < nextSlot.startMinuteOfDay {
+                return periodHeight * CGFloat(period)
+            }
+        }
+    }
+    return nil
 }

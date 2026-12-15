@@ -138,8 +138,10 @@ internal object ZfAcademicParser {
         val title = row.required("kcmc")
         val label = row.text("zcd")
         val weeks = ZfWeekSpecParser.parseWeeks(label)
+        val credit = (row["xf"] as? JsonPrimitive)?.contentOrNull?.trim()?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it >= 0.0 }
         CourseBlockSummary(row.text("kch_id").ifBlank { row.text("kch").ifBlank { title } }, title, row.text("cdmc"), day,
-            first, count, row.text("xm"), label, weeks)
+            first, count, row.text("xm"), label, weeks, credit)
     }
     fun parseGrades(rawJson: String, defaultTermLabel: String) = rows(rawJson, "items").map { row ->
         val title = row.required("kcmc")

@@ -60,6 +60,17 @@ class ZfAcademicParserTest {
         val row = ZfAcademicParser.parseTimetable("""{"kbList":[{"kcmc":"数学","cdmc":"A1","xm":"教师","xqjmc":"星期二","jcs":"3-4节","zcd":"1-3周(单)","kch_id":"M"}]}""").single()
         assertEquals(CourseBlockSummary("M", "数学", "A1", 2, 3, 2, "教师", "1-3周(单)", listOf(1, 3)), row)
     }
+    @Test fun optionalTimetableCreditNeverInvalidatesCourse() {
+        fun credit(raw: String): Double? = ZfAcademicParser.parseTimetable(
+            """{"kbList":[{"kcmc":"数学","xqj":1,"jcs":"1-2","xf":$raw}]}"""
+        ).single().credit
+        assertEquals(3.5, credit("\" 3.5 \""))
+        assertEquals(4.0, credit("4"))
+        assertEquals(0.0, credit("0"))
+        for (invalid in listOf("null", "-1", "\"\"", "\"--\"", "\"NaN\"", "\"Infinity\"", "1e999", "[]", "{}", "false")) {
+            assertNull(credit(invalid))
+        }
+    }
     @Test fun grades() {
         val grades = ZfAcademicParser.parseGrades("""{"items":[{"kch":"M","kcmc":"数学","xf":"3.5","cj":60,"jd":"2.0","xnmmc":"2026-2027","xqmmc":"第一学期"},{"kcmc":"写作","cj":"不及格"},{"kcmc":"阅读","cj":"良好"}]}""", "默认学期")
         assertEquals(GradeItem("M", "数学", "2026-2027 第一学期", 3.5, "60", 2.0, true), grades.first())

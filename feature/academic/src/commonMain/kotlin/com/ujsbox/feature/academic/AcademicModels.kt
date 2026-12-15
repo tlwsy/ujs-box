@@ -1,14 +1,13 @@
 package com.ujsbox.feature.academic
 
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toLocalDateTime
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.number
 import kotlinx.serialization.Serializable
-import kotlin.time.Clock
 
 @Serializable
 data class CourseBlockSummary(val courseId: String, val title: String, val room: String, val weekday: Int,
     val firstPeriod: Int, val periodCount: Int, val teacher: String = "", val weeksLabel: String = "",
-    val weeks: List<Int> = emptyList())
+    val weeks: List<Int> = emptyList(), val credit: Double? = null)
 
 enum class AcademicTab { TIMETABLE, GRADES, EXAMS }
 
@@ -20,10 +19,11 @@ data class AcademicTerm(val academicYear: Int, val semesterCode: String, val dis
             val name = if (code == "3") "第一学期" else "第二学期"
             return AcademicTerm(year, code, "$year-${year + 1} $name")
         }
-        internal fun current(): AcademicTerm {
-            val today = Clock.System.now().toLocalDateTime(TimeZone.of("Asia/Shanghai"))
-            val month = today.month.ordinal + 1
-            return forSemester(if (month < 9) today.year - 1 else today.year, if (month in 2..8) "12" else "3")
+        internal fun current(today: LocalDate = UjsAcademicCalendar.currentShanghaiDate()): AcademicTerm {
+            val fall = forSemester(today.year, "3")
+            val start = UjsAcademicCalendar.defaultConfigFor(fall).firstMondayIso
+            if (today >= LocalDate.parse(start)) return fall
+            return forSemester(today.year - 1, if (today.month.number == 1) "3" else "12")
         }
     }
 }

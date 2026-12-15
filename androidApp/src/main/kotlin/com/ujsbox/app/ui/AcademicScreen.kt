@@ -1,5 +1,11 @@
 package com.ujsbox.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +24,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -26,27 +35,38 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.R
@@ -56,6 +76,7 @@ import com.ujsbox.app.design.UjsErrorStateView
 import com.ujsbox.app.design.UjsLoadingSkeleton
 import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
+import com.ujsbox.app.design.UjsTimetableMetrics
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.UjsVpnConflictStateView
 import com.ujsbox.app.design.tabularNumbers
@@ -65,12 +86,27 @@ import com.ujsbox.feature.academic.AcademicTerm
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicUiState
 import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.academic.CalendarSource
+import com.ujsbox.feature.academic.CalendarWeekStatus
 import com.ujsbox.feature.academic.CourseBlockSummary
+import com.ujsbox.feature.academic.CourseSlotKind
 import com.ujsbox.feature.academic.ExamItem
 import com.ujsbox.feature.academic.GradeItem
+import com.ujsbox.feature.academic.RenderedCourseItem
+import com.ujsbox.feature.academic.RenderedDayColumn
+import com.ujsbox.feature.academic.RenderedGridSlot
+import com.ujsbox.feature.academic.RenderedWeekTimetable
+import com.ujsbox.feature.academic.TermCalendarConfig
+import com.ujsbox.feature.academic.TimetableGridDensity
+import com.ujsbox.feature.academic.TimetableWeekProjector
+import com.ujsbox.feature.academic.TodaySchedulePhase
+import com.ujsbox.feature.academic.TodayScheduleSummary
+import com.ujsbox.feature.academic.UjsAcademicCalendar
 import com.ujsbox.feature.academic.UjsClassSchedule
-import java.time.LocalDate
-import java.time.ZoneId
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlin.math.abs
 
 private val AcademicTermOptions: List<AcademicTerm> = listOf(
     AcademicTerm.forSemester(2026, "3"),
@@ -81,12 +117,6 @@ private val AcademicTermOptions: List<AcademicTerm> = listOf(
     AcademicTerm.forSemester(2024, "12"),
 )
 
-private data class CourseGridSlot(
-    val firstPeriod: Int,
-    val lastPeriod: Int,
-    val courses: List<CourseBlockSummary>,
-)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AcademicScreen(
@@ -95,11 +125,22 @@ fun AcademicScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var selectedCourse by remember { mutableStateOf<CourseBlockSummary?>(null) }
-    var overlappingSlotCourses by remember { mutableStateOf<List<CourseBlockSummary>?>(null) }
-    var showTermPicker by remember { mutableStateOf(false) }
+    var overlappingSlotItems by remember { mutableStateOf<List<RenderedCourseItem>?>(null) }
+    var showWeekPicker by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
 
-    val currentMonth = remember { UjsClassSchedule.currentShanghaiMonth() }
-    val todayWeekday = remember { LocalDate.now(ZoneId.of("Asia/Shanghai")).dayOfWeek.value }
+    var nowEpochSeconds by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
+    var currentMinuteOfDay by remember { mutableIntStateOf(UjsClassSchedule.currentShanghaiMinuteOfDay(nowEpochSeconds)) }
+    val currentMonth = remember(nowEpochSeconds) { UjsClassSchedule.currentShanghaiMonth() }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            val now = System.currentTimeMillis() / 1000L
+            nowEpochSeconds = now
+            currentMinuteOfDay = UjsClassSchedule.currentShanghaiMinuteOfDay(now)
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         when (val current = state) {
@@ -118,7 +159,7 @@ fun AcademicScreen(
                     onAction = { viewModel.onEvent(AcademicUiEvent.Refresh) },
                 )
                 OutlinedButton(
-                    onClick = { showTermPicker = true },
+                    onClick = { showWeekPicker = true },
                     shape = UjsRadius.capsuleShape,
                     modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
                 ) {
@@ -149,236 +190,219 @@ fun AcademicScreen(
             is AcademicUiState.Content -> {
                 AcademicContent(
                     content = current,
+                    nowEpochSeconds = nowEpochSeconds,
+                    currentMinuteOfDay = currentMinuteOfDay,
                     currentMonth = currentMonth,
-                    todayWeekday = todayWeekday,
                     onCourseClick = { selectedCourse = it },
-                    onOverlapClick = { overlappingSlotCourses = it },
-                    onOpenTermPicker = { showTermPicker = true },
+                    onOverlapClick = { overlappingSlotItems = it },
+                    onOpenWeekPicker = { showWeekPicker = true },
+                    onOpenSettings = { showSettings = true },
                     onEvent = viewModel::onEvent,
                 )
             }
         }
     }
 
+    val contentState = state as? AcademicUiState.Content
+
     selectedCourse?.let { course ->
-        val slot = remember(course, currentMonth) {
-            UjsClassSchedule.slotForCourse(course.firstPeriod, course.periodCount, course.room, currentMonth)
-        }
-        ModalBottomSheet(
-            onDismissRequest = { selectedCourse = null },
-            shape = UjsRadius.sheetShape,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = UjsSpacing.xl)
-                    .padding(bottom = UjsSpacing.xxxl),
-                verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
-            ) {
-                Text(
-                    text = course.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "上课地点：${course.room.ifBlank { "待定" }}",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                val periodText = formatPeriodLabel(course.weekday, course.firstPeriod, course.periodCount)
-                val clockText = slot?.let { "（${it.startText}–${it.endText}）" }.orEmpty()
-                Text(
-                    text = "时间：$periodText$clockText",
-                    style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (course.teacher.isNotBlank()) {
-                    Text(
-                        text = "授课教师：${course.teacher}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (course.weeksLabel.isNotBlank()) {
-                    Text(
-                        text = "上课周次：${course.weeksLabel}",
-                        style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                TextButton(
-                    onClick = { selectedCourse = null },
-                    modifier = Modifier
-                        .align(Alignment.End)
-                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                ) {
-                    Text("关闭")
-                }
-            }
-        }
+        CourseDetailSheet(
+            course = course,
+            selectedWeek = contentState?.selectedWeek ?: 1,
+            allCourses = contentState?.courses.orEmpty(),
+            currentMonth = currentMonth,
+            onDismiss = { selectedCourse = null },
+        )
     }
 
-    overlappingSlotCourses?.let { slotCourses ->
-        ModalBottomSheet(
-            onDismissRequest = { overlappingSlotCourses = null },
-            shape = UjsRadius.sheetShape,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = UjsSpacing.xl)
-                    .padding(bottom = UjsSpacing.xxxl),
-                verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-            ) {
-                Text(
-                    text = "该时段有多门课程（${slotCourses.size}）",
-                    style = MaterialTheme.typography.titleMedium.tabularNumbers(),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = UjsSpacing.xs))
-                slotCourses.forEach { course ->
-                    val slot = UjsClassSchedule.slotForCourse(
-                        course.firstPeriod,
-                        course.periodCount,
-                        course.room,
-                        currentMonth,
-                    )
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        shape = UjsRadius.cardShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = UjsTouchTarget.minimum)
-                            .clickable {
-                                overlappingSlotCourses = null
-                                selectedCourse = course
-                            },
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(UjsSpacing.md),
-                            verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
-                        ) {
-                            Text(
-                                text = course.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = listOfNotNull(
-                                    course.room.ifBlank { "地点待定" },
-                                    slot?.let { "${it.startText}–${it.endText}" },
-                                    course.weeksLabel.takeIf { it.isNotBlank() },
-                                ).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-        }
+    overlappingSlotItems?.let { items ->
+        OverlappingCoursesSheet(
+            items = items,
+            onSelect = { chosen ->
+                overlappingSlotItems = null
+                selectedCourse = chosen
+            },
+            onDismiss = { overlappingSlotItems = null },
+        )
     }
 
-    if (showTermPicker) {
-        ModalBottomSheet(
-            onDismissRequest = { showTermPicker = false },
-            shape = UjsRadius.sheetShape,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = UjsSpacing.xl)
-                    .padding(bottom = UjsSpacing.xxxl),
-                verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-            ) {
-                Text(
-                    text = "切换学年学期",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = UjsSpacing.xs))
-                AcademicTermOptions.forEach { term ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        shape = UjsRadius.cardShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = UjsTouchTarget.minimum)
-                            .clickable {
-                                showTermPicker = false
-                                viewModel.onEvent(AcademicUiEvent.SelectTerm(term.academicYear, term.semesterCode))
-                            },
-                    ) {
-                        Text(
-                            text = term.displayLabel,
-                            style = MaterialTheme.typography.bodyLarge.tabularNumbers(),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(UjsSpacing.lg),
-                        )
-                    }
-                }
-            }
-        }
+    if (showWeekPicker) {
+        WeekPickerAndCalendarSheet(
+            selectedWeek = contentState?.selectedWeek ?: 1,
+            currentRealWeek = contentState?.currentRealWeek,
+            calendarState = contentState?.calendarState,
+            selectedTerm = contentState?.selectedTerm ?: AcademicTermOptions.first(),
+            termOptions = AcademicTermOptions,
+            onSelectWeek = { viewModel.onEvent(AcademicUiEvent.SelectWeek(it)) },
+            onJumpToday = { viewModel.onEvent(AcademicUiEvent.JumpToToday) },
+            onSelectTerm = { term ->
+                viewModel.onEvent(AcademicUiEvent.SelectTerm(term.academicYear, term.semesterCode))
+            },
+            onCalibrateCurrentWeek = { viewModel.onEvent(AcademicUiEvent.CalibrateCurrentWeek(it)) },
+            onSetStartMonday = { viewModel.onEvent(AcademicUiEvent.SetSemesterStartDate(it)) },
+            onResetCalendar = { viewModel.onEvent(AcademicUiEvent.ResetCalendarCalibration) },
+            onDismiss = { showWeekPicker = false },
+        )
+    }
+
+    if (showSettings && contentState != null) {
+        TimetableSettingsSheet(
+            prefs = contentState.displayPrefs,
+            onUpdatePrefs = { viewModel.onEvent(AcademicUiEvent.UpdateDisplayPrefs(it)) },
+            onDismiss = { showSettings = false },
+        )
     }
 }
 
 @Composable
 private fun AcademicContent(
     content: AcademicUiState.Content,
+    nowEpochSeconds: Long,
+    currentMinuteOfDay: Int,
     currentMonth: Int,
-    todayWeekday: Int,
     onCourseClick: (CourseBlockSummary) -> Unit,
-    onOverlapClick: (List<CourseBlockSummary>) -> Unit,
-    onOpenTermPicker: () -> Unit,
+    onOverlapClick: (List<RenderedCourseItem>) -> Unit,
+    onOpenWeekPicker: () -> Unit,
+    onOpenSettings: () -> Unit,
     onEvent: (AcademicUiEvent) -> Unit,
 ) {
-    val tabs = listOf(
-        AcademicTab.TIMETABLE to "课表",
-        AcademicTab.GRADES to "成绩",
-        AcademicTab.EXAMS to "考试",
-    )
+    val tabs = remember {
+        listOf(
+            AcademicTab.TIMETABLE to "课表",
+            AcademicTab.GRADES to "成绩",
+            AcademicTab.EXAMS to "考试",
+        )
+    }
     var isGridView by rememberSaveable { mutableStateOf(true) }
-    val todayWindow = remember(content.courses, content.selectedWeek) {
-        UjsClassSchedule.todayCourseWindow(content.courses, content.selectedWeek)
+
+    val derivedCalendarConfig = remember(content.selectedTerm, content.calendarState) {
+        val cal = content.calendarState
+        if (cal != null) {
+            TermCalendarConfig(
+                termKey = UjsAcademicCalendar.termKeyFor(content.selectedTerm),
+                firstMondayIso = cal.firstMondayIso,
+                totalWeeks = cal.totalWeeks,
+                source = cal.source,
+                holidaySwaps = emptyList(),
+            )
+        } else {
+            UjsAcademicCalendar.defaultConfigFor(content.selectedTerm)
+        }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        SingleChoiceSegmentedButtonRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
-        ) {
-            tabs.forEachIndexed { index, (tab, label) ->
-                SegmentedButton(
-                    selected = content.activeTab == tab,
-                    onClick = { onEvent(AcademicUiEvent.SelectTab(tab)) },
-                    shape = SegmentedButtonDefaults.itemShape(index = index, count = tabs.size),
-                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                ) {
-                    Text(label)
-                }
-            }
+    val homeWeek = remember(content.currentRealWeek, content.calendarState) {
+        content.currentRealWeek ?: when (val status = content.calendarState?.status) {
+            is CalendarWeekStatus.BeforeTerm -> 1
+            is CalendarWeekStatus.InTerm -> status.week
+            is CalendarWeekStatus.AfterTerm -> status.lastWeek
+            null -> 1
         }
+    }
+    val isViewingHomeWeek = content.selectedWeek == homeWeek
 
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Compact header bar: week/month/term selector on left + quick tools on right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = UjsSpacing.lg),
+                .padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            TextButton(
-                onClick = onOpenTermPicker,
-                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .defaultMinSize(minHeight = UjsTouchTarget.minimum)
+                    .clickable(onClick = onOpenWeekPicker),
             ) {
-                Text(
-                    text = "${content.termLabel.ifBlank { "当前学期" }} · 切换",
-                    style = MaterialTheme.typography.labelLarge.tabularNumbers(),
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                        ) {
+                            Text(
+                                text = if (content.activeTab == AcademicTab.TIMETABLE) {
+                                    "第 ${content.selectedWeek} 周"
+                                } else {
+                                    content.termLabel.ifBlank { content.selectedTerm.displayLabel }
+                                },
+                                style = MaterialTheme.typography.titleSmall.tabularNumbers(),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (content.activeTab == AcademicTab.TIMETABLE) {
+                                val badgeText = when {
+                                    content.currentRealWeek == content.selectedWeek -> "本周"
+                                    content.currentRealWeek != null -> "非本周"
+                                    else -> null
+                                }
+                                if (badgeText != null) {
+                                    Surface(
+                                        color = if (isViewingHomeWeek) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.secondaryContainer
+                                        },
+                                        contentColor = if (isViewingHomeWeek) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        },
+                                        shape = UjsRadius.smallShape,
+                                    ) {
+                                        Text(
+                                            text = badgeText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = UjsSpacing.xs),
+                                        )
+                                    }
+                                }
+                            }
+                            if (content.isOfflineCached) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    shape = UjsRadius.smallShape,
+                                ) {
+                                    Text(
+                                        text = "离线",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = UjsSpacing.xs, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (content.activeTab == AcademicTab.TIMETABLE) {
+                            val sub = listOfNotNull(
+                                content.renderedWeek?.monthLabel,
+                                content.termLabel.ifBlank { content.selectedTerm.displayLabel },
+                            ).joinToString(" · ")
+                            Text(
+                                text = sub,
+                                style = MaterialTheme.typography.labelSmall.tabularNumbers(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_expand_more),
+                        contentDescription = stringResource(R.string.cd_week_picker),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(UjsSpacing.xl),
+                    )
+                }
             }
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (content.activeTab == AcademicTab.TIMETABLE) {
                     IconButton(
@@ -393,6 +417,18 @@ private fun AcademicContent(
                                 if (isGridView) R.drawable.ic_view_list else R.drawable.ic_grid_view,
                             ),
                             contentDescription = stringResource(R.string.cd_toggle_timetable_view),
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = UjsTouchTarget.minimum,
+                            minHeight = UjsTouchTarget.minimum,
+                        ),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_tune),
+                            contentDescription = stringResource(R.string.cd_timetable_settings),
                         )
                     }
                 }
@@ -411,56 +447,37 @@ private fun AcademicContent(
             }
         }
 
-        if (content.activeTab == AcademicTab.TIMETABLE && todayWindow != null) {
-            val matchedCourse = remember(todayWindow, content.courses) {
-                content.courses.firstOrNull { it.courseId == todayWindow.courseId }
-            }
-            val slot = remember(matchedCourse, currentMonth) {
-                matchedCourse?.let {
-                    UjsClassSchedule.slotForCourse(it.firstPeriod, it.periodCount, it.room, currentMonth)
-                }
-            }
-            Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                shape = UjsRadius.cardShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xs)
-                    .defaultMinSize(minHeight = UjsTouchTarget.minimum)
-                    .clickable(enabled = matchedCourse != null) {
-                        matchedCourse?.let(onCourseClick)
-                    },
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xs),
+        ) {
+            tabs.forEachIndexed { index, (tab, label) ->
+                SegmentedButton(
+                    selected = content.activeTab == tab,
+                    onClick = { onEvent(AcademicUiEvent.SelectTab(tab)) },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = tabs.size),
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
                 ) {
-                    Text(
-                        text = buildString {
-                            append(if (todayWindow.isOngoing) "正在上课 · " else "今日下节 · ")
-                            append(todayWindow.title)
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    slot?.let {
-                        Text(
-                            text = if (todayWindow.isOngoing) "${it.endText} 下课" else "${it.startText} 开始",
-                            style = MaterialTheme.typography.labelMedium.tabularNumbers(),
-                            modifier = Modifier.padding(start = UjsSpacing.sm),
-                        )
-                    }
+                    Text(label)
                 }
             }
         }
 
-        if (content.isOfflineCached || !content.inlineNotice.isNullOrBlank()) {
+        val todaySummary = content.todaySummary
+        if (content.activeTab == AcademicTab.TIMETABLE && todaySummary != null) {
+            TodayContextBanner(
+                summary = todaySummary,
+                onCourseClick = onCourseClick,
+            )
+        }
+
+        val noticeText = content.inlineNotice?.takeIf { it.isNotBlank() }
+        val showFallbackCalHint = content.activeTab == AcademicTab.TIMETABLE &&
+            noticeText == null &&
+            content.calendarState?.source == CalendarSource.ESTIMATED_FALLBACK
+
+        if (noticeText != null) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 shape = UjsRadius.cardShape,
@@ -468,31 +485,39 @@ private fun AcademicContent(
                     .fillMaxWidth()
                     .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xs),
             ) {
+                Text(
+                    text = noticeText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.sm),
+                )
+            }
+        } else if (showFallbackCalHint) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = UjsRadius.cardShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xs)
+                    .clickable(onClick = onOpenWeekPicker),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
+                        .padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.xs),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
                 ) {
-                    if (content.isOfflineCached) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            shape = UjsRadius.smallShape,
-                        ) {
-                            Text(
-                                text = "离线缓存",
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
-                            )
-                        }
-                    }
                     Text(
-                        text = content.inlineNotice?.takeIf { it.isNotBlank() }
-                            ?: "当前优先展示本机已缓存的教务快照。",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "当前学期开学日期为自动估算，点击可 1 秒校准本周",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "去校准",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
@@ -500,52 +525,123 @@ private fun AcademicContent(
 
         when (content.activeTab) {
             AcademicTab.TIMETABLE -> {
-                val visibleCourses = remember(content.courses, content.selectedWeek) {
-                    content.courses.filter {
-                        it.weeks.isEmpty() || content.selectedWeek in it.weeks
-                    }
-                }
-                if (visibleCourses.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        UjsEmptyStateView(
-                            iconRes = R.drawable.ic_calendar_today,
-                            title = "第 ${content.selectedWeek} 周暂无课程",
-                            description = "可切换其他周次查看完整课表，或点击刷新同步最新排课。",
-                            actionLabel = "回到第 1 周",
-                            onAction = { onEvent(AcademicUiEvent.JumpToToday) },
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    if (isGridView) {
+                        val pagerState = rememberPagerState(
+                            initialPage = (content.selectedWeek - 1).coerceIn(0, 29),
+                            pageCount = { 30 },
+                        )
+                        val latestSelectedWeek by rememberUpdatedState(content.selectedWeek)
+                        LaunchedEffect(content.selectedWeek) {
+                            val targetPage = (content.selectedWeek - 1).coerceIn(0, 29)
+                            if (pagerState.currentPage != targetPage) {
+                                if (abs(pagerState.currentPage - targetPage) <= 2) {
+                                    pagerState.animateScrollToPage(targetPage)
+                                } else {
+                                    pagerState.scrollToPage(targetPage)
+                                }
+                            }
+                        }
+                        LaunchedEffect(pagerState) {
+                            snapshotFlow { pagerState.settledPage }
+                                .distinctUntilChanged()
+                                .drop(1)
+                                .collect { settled ->
+                                    val settledWeek = settled + 1
+                                    if (settledWeek != latestSelectedWeek) {
+                                        onEvent(AcademicUiEvent.SelectWeek(settledWeek))
+                                    }
+                                }
+                        }
+
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxSize(),
+                        ) { page ->
+                            val pageWeek = page + 1
+                            val rendered = remember(
+                                pageWeek,
+                                content.selectedWeek,
+                                content.renderedWeek,
+                                content.courses,
+                                derivedCalendarConfig,
+                                content.displayPrefs,
+                                nowEpochSeconds,
+                            ) {
+                                val preRendered = content.renderedWeek
+                                if (pageWeek == content.selectedWeek && preRendered != null) {
+                                    preRendered
+                                } else {
+                                    TimetableWeekProjector.project(
+                                        courses = content.courses,
+                                        termConfig = derivedCalendarConfig,
+                                        selectedWeek = pageWeek,
+                                        displayPrefs = content.displayPrefs,
+                                        nowEpochSeconds = nowEpochSeconds,
+                                    )
+                                }
+                            }
+                            TimetableGridPage(
+                                rendered = rendered,
+                                displayPrefs = content.displayPrefs,
+                                ongoingCourse = content.todaySummary
+                                    ?.takeIf { it.phase == TodaySchedulePhase.ONGOING }
+                                    ?.course,
+                                currentMinuteOfDay = currentMinuteOfDay,
+                                homeWeek = homeWeek,
+                                onCourseClick = onCourseClick,
+                                onOverlapClick = onOverlapClick,
+                                onJumpToday = { onEvent(AcademicUiEvent.JumpToToday) },
+                            )
+                        }
+                    } else {
+                        val rendered = content.renderedWeek ?: remember(
+                            content.courses,
+                            derivedCalendarConfig,
+                            content.selectedWeek,
+                            content.displayPrefs,
+                            nowEpochSeconds,
+                        ) {
+                            TimetableWeekProjector.project(
+                                courses = content.courses,
+                                termConfig = derivedCalendarConfig,
+                                selectedWeek = content.selectedWeek,
+                                displayPrefs = content.displayPrefs,
+                                nowEpochSeconds = nowEpochSeconds,
+                            )
+                        }
+                        TimetableListPane(
+                            rendered = rendered,
+                            homeWeek = homeWeek,
+                            onCourseClick = onCourseClick,
+                            onJumpToday = { onEvent(AcademicUiEvent.JumpToToday) },
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
-                } else if (isGridView) {
-                    TimetableGridPane(
-                        visibleCourses = visibleCourses,
-                        todayWeekday = todayWeekday,
-                        currentMonth = currentMonth,
-                        onCourseClick = onCourseClick,
-                        onOverlapClick = onOverlapClick,
+
+                    // Single-hand floating return-to-today capsule: only visible when browsing away from current week.
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !isViewingHomeWeek,
+                        enter = fadeIn() + slideInVertically { it / 2 },
+                        exit = fadeOut() + slideOutVertically { it / 2 },
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    )
-                } else {
-                    TimetableListPane(
-                        visibleCourses = visibleCourses,
-                        currentMonth = currentMonth,
-                        onCourseClick = onCourseClick,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    )
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = UjsSpacing.md),
+                    ) {
+                        FloatingWeekReturnCapsule(
+                            selectedWeek = content.selectedWeek,
+                            homeWeek = homeWeek,
+                            hasRealWeek = content.currentRealWeek != null,
+                            onPreviousWeek = { onEvent(AcademicUiEvent.SelectWeek((content.selectedWeek - 1).coerceAtLeast(1))) },
+                            onJumpToday = { onEvent(AcademicUiEvent.JumpToToday) },
+                            onNextWeek = { onEvent(AcademicUiEvent.SelectWeek((content.selectedWeek + 1).coerceAtMost(30))) },
+                        )
+                    }
                 }
-                WeekSwitcherBar(
-                    selectedWeek = content.selectedWeek,
-                    onEvent = onEvent,
-                )
             }
 
             AcademicTab.GRADES -> GradesPane(
@@ -568,27 +664,149 @@ private fun AcademicContent(
 }
 
 @Composable
-private fun TimetableGridPane(
-    visibleCourses: List<CourseBlockSummary>,
-    todayWeekday: Int,
-    currentMonth: Int,
+private fun TodayContextBanner(
+    summary: TodayScheduleSummary,
     onCourseClick: (CourseBlockSummary) -> Unit,
-    onOverlapClick: (List<CourseBlockSummary>) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    val tones = LocalUjsSemanticColors.current.courseTones
-    val showWeekend = remember(visibleCourses) { visibleCourses.any { it.weekday in 6..7 } }
-    val weekdays = remember(showWeekend) { if (showWeekend) (1..7).toList() else (1..5).toList() }
-    val periodHeight = UjsSpacing.xxxl * 2
-    val gutterWidth = UjsTouchTarget.minimum
-    val gridScrollState = rememberScrollState()
-    val slotsByDay = remember(visibleCourses, weekdays) {
-        weekdays.associateWith { day ->
-            groupOverlappingCourses(visibleCourses.filter { it.weekday == day })
+    val course = summary.course
+    if (summary.phase == TodaySchedulePhase.NO_CLASS_TODAY) return
+
+    Surface(
+        color = when (summary.phase) {
+            TodaySchedulePhase.ONGOING -> MaterialTheme.colorScheme.primaryContainer
+            TodaySchedulePhase.UPCOMING -> MaterialTheme.colorScheme.secondaryContainer
+            TodaySchedulePhase.FINISHED -> MaterialTheme.colorScheme.surfaceContainerLow
+            TodaySchedulePhase.NO_CLASS_TODAY -> MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        contentColor = when (summary.phase) {
+            TodaySchedulePhase.ONGOING -> MaterialTheme.colorScheme.onPrimaryContainer
+            TodaySchedulePhase.UPCOMING -> MaterialTheme.colorScheme.onSecondaryContainer
+            TodaySchedulePhase.FINISHED -> MaterialTheme.colorScheme.onSurfaceVariant
+            TodaySchedulePhase.NO_CLASS_TODAY -> MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        shape = UjsRadius.cardShape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xs)
+            .defaultMinSize(minHeight = UjsTouchTarget.minimum)
+            .clickable(enabled = course != null) { course?.let(onCourseClick) },
+    ) {
+        if (summary.phase == TodaySchedulePhase.FINISHED || course == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.sm),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "今日 ${summary.totalCountToday} 节课程已全部结束",
+                    style = MaterialTheme.typography.labelLarge.tabularNumbers(),
+                )
+                Text(
+                    text = "好好休息",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        } else {
+            val isOngoing = summary.phase == TodaySchedulePhase.ONGOING
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                    ) {
+                        Text(
+                            text = if (isOngoing) "正在上课" else "下节",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "· ${course.title}",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (course.room.isNotBlank()) {
+                            Text(
+                                text = course.room,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                        modifier = Modifier.padding(start = UjsSpacing.sm),
+                    ) {
+                        summary.staggerBadge?.let { badge ->
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall.tabularNumbers(),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        summary.clockSlot?.let { slot ->
+                            Text(
+                                text = if (isOngoing) "${slot.endText}下课" else "${slot.startText}上课",
+                                style = MaterialTheme.typography.labelMedium.tabularNumbers(),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+                val transition = summary.transitionHint
+                if (transition != null && transition.isCrossBuilding) {
+                    Text(
+                        text = "跨楼换乘：${transition.label}",
+                        style = MaterialTheme.typography.labelSmall.tabularNumbers(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
+}
 
-    Column(modifier = modifier) {
+@Composable
+private fun TimetableGridPage(
+    rendered: RenderedWeekTimetable,
+    displayPrefs: com.ujsbox.feature.academic.TimetableDisplayPrefs,
+    ongoingCourse: CourseBlockSummary?,
+    currentMinuteOfDay: Int,
+    homeWeek: Int,
+    onCourseClick: (CourseBlockSummary) -> Unit,
+    onOverlapClick: (List<RenderedCourseItem>) -> Unit,
+    onJumpToday: () -> Unit,
+) {
+    val semantic = LocalUjsSemanticColors.current
+    val rowHeight = when (displayPrefs.gridDensity) {
+        TimetableGridDensity.COMPACT -> UjsTimetableMetrics.rowCompact
+        TimetableGridDensity.STANDARD -> UjsTimetableMetrics.rowStandard
+        TimetableGridDensity.COMFORTABLE -> UjsTimetableMetrics.rowComfortable
+    }
+    val gutterWidth = UjsTimetableMetrics.gutterWidth
+    val visiblePeriods = rendered.visiblePeriodCount.coerceIn(8, 11)
+    val gutterMonth = rendered.days.firstOrNull()?.header?.month ?: UjsClassSchedule.currentShanghaiMonth()
+    val hasAnySlots = rendered.days.any { it.slots.isNotEmpty() }
+    val gridScrollState = rememberScrollState()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Real-date weekday header row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -596,36 +814,83 @@ private fun TimetableGridPane(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "节次",
-                style = MaterialTheme.typography.labelSmall,
+                text = rendered.monthLabel,
+                style = MaterialTheme.typography.labelMedium.tabularNumbers(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.width(gutterWidth),
             )
-            weekdays.forEach { day ->
-                val isToday = day == todayWeekday
-                Surface(
-                    color = if (isToday) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                    } else {
-                        Color.Transparent
-                    },
-                    shape = UjsRadius.smallShape,
-                    modifier = Modifier.weight(1f),
+            rendered.days.forEach { dayColumn ->
+                val header = dayColumn.header
+                val isToday = header.isToday
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = UjsSpacing.xs),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
                 ) {
                     Text(
-                        text = "周${weekdayLabel(day)}",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "周${weekdayLabel(header.weekday)}",
+                        style = MaterialTheme.typography.labelSmall,
                         color = if (isToday) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
+                            MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(vertical = UjsSpacing.xs),
+                        fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal,
                     )
+                    Surface(
+                        color = if (isToday) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        contentColor = if (isToday) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        shape = CircleShape,
+                    ) {
+                        Text(
+                            text = "${header.dayOfMonth}",
+                            style = MaterialTheme.typography.labelMedium.tabularNumbers(),
+                            fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
+                        )
+                    }
+                    header.holidayBadge?.let { badge ->
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (header.isDayOff) {
+                                semantic.onWarningContainer
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+        if (!hasAnySlots) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                UjsEmptyStateView(
+                    iconRes = R.drawable.ic_calendar_today,
+                    title = "第 ${rendered.week} 周暂无排课",
+                    description = "可左右滑动切换周次，或在设置中开启「显示非本周课程」查看整学期排课。",
+                    actionLabel = if (rendered.week != homeWeek) "回到第 $homeWeek 周" else null,
+                    onAction = if (rendered.week != homeWeek) onJumpToday else null,
+                )
+            }
+            return
         }
 
         Row(
@@ -633,14 +898,16 @@ private fun TimetableGridPane(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(gridScrollState)
-                .padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
+                .padding(horizontal = UjsSpacing.sm)
+                .padding(bottom = UjsSpacing.xxxl * 2),
         ) {
+            // Period gutter
             Column(modifier = Modifier.width(gutterWidth)) {
-                for (period in 1..11) {
+                for (period in 1..visiblePeriods) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(periodHeight),
+                            .height(rowHeight),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -650,7 +917,7 @@ private fun TimetableGridPane(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = UjsClassSchedule.periodStartLabel(period, currentMonth),
+                            text = UjsClassSchedule.periodStartLabel(period, gutterMonth),
                             style = MaterialTheme.typography.labelSmall.tabularNumbers(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -658,88 +925,206 @@ private fun TimetableGridPane(
                 }
             }
 
-            weekdays.forEach { day ->
-                val isToday = day == todayWeekday
-                val daySlots = slotsByDay[day].orEmpty()
+            // Day columns
+            rendered.days.forEach { dayColumn ->
+                TimetableDayColumn(
+                    dayColumn = dayColumn,
+                    visiblePeriods = visiblePeriods,
+                    rowHeight = rowHeight,
+                    showClockTime = displayPrefs.showClockTimeOnGrid,
+                    ongoingCourse = ongoingCourse,
+                    currentMinuteOfDay = currentMinuteOfDay,
+                    onCourseClick = onCourseClick,
+                    onOverlapClick = onOverlapClick,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimetableDayColumn(
+    dayColumn: RenderedDayColumn,
+    visiblePeriods: Int,
+    rowHeight: Dp,
+    showClockTime: Boolean,
+    ongoingCourse: CourseBlockSummary?,
+    currentMinuteOfDay: Int,
+    onCourseClick: (CourseBlockSummary) -> Unit,
+    onOverlapClick: (List<RenderedCourseItem>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val semantic = LocalUjsSemanticColors.current
+    val tones = semantic.courseTones
+    val isToday = dayColumn.header.isToday
+    val timeIndicatorY = remember(isToday, currentMinuteOfDay, visiblePeriods, rowHeight, dayColumn.header.month) {
+        if (!isToday) null else computeCurrentTimeOffsetY(currentMinuteOfDay, visiblePeriods, rowHeight, dayColumn.header.month)
+    }
+
+    Box(
+        modifier = modifier
+            .height(rowHeight * visiblePeriods)
+            .background(
+                if (isToday) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.12f)
+                } else {
+                    Color.Transparent
+                },
+            ),
+    ) {
+        // Horizontal period dividers with stronger morning/afternoon/evening breaks
+        for (idx in 0 until visiblePeriods) {
+            val isSessionBreak = idx == 4 || idx == 8
+            HorizontalDivider(
+                modifier = Modifier.offset(y = rowHeight * idx),
+                thickness = if (isSessionBreak) 1.dp else 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(
+                    alpha = if (isSessionBreak) 0.65f else 0.30f,
+                ),
+            )
+        }
+
+        dayColumn.slots.forEach { slot ->
+            val clampedLast = slot.lastPeriod.coerceAtMost(visiblePeriods)
+            if (slot.firstPeriod <= visiblePeriods && clampedLast >= slot.firstPeriod) {
+                val span = (clampedLast - slot.firstPeriod + 1).coerceAtLeast(1)
+                val topOffset = rowHeight * (slot.firstPeriod - 1)
+                val primary = slot.primary
+                val isGhost = primary.kind == CourseSlotKind.GHOST
+                val isOngoing = isToday &&
+                    !isGhost &&
+                    ongoingCourse != null &&
+                    primary.course.courseId == ongoingCourse.courseId &&
+                    primary.course.firstPeriod == ongoingCourse.firstPeriod &&
+                    primary.course.weekday == ongoingCourse.weekday
+                val tone = tones[primary.toneIndex.coerceIn(0, tones.lastIndex)]
+                val ghostOutline = MaterialTheme.colorScheme.outlineVariant
+
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(periodHeight * 11)
-                        .background(
-                            if (isToday) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.14f)
-                            } else {
-                                Color.Transparent
+                        .fillMaxWidth()
+                        .offset(y = topOffset)
+                        .height(rowHeight * span)
+                        .padding(start = UjsSpacing.xs, bottom = UjsSpacing.xs)
+                        .alpha(
+                            when {
+                                isGhost -> 0.72f
+                                primary.isPassedToday -> 0.62f
+                                else -> 1f
                             },
                         ),
                 ) {
-                    for (idx in 0 until 11) {
-                        HorizontalDivider(
-                            modifier = Modifier.offset(y = periodHeight * idx),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                        )
-                    }
-
-                    daySlots.forEach { slot ->
-                        val primary = slot.courses.first()
-                        val tone = tones[courseToneIndex(primary.title, tones.size)]
-                        val span = (slot.lastPeriod - slot.firstPeriod + 1).coerceAtLeast(1)
-                        val topOffset = periodHeight * (slot.firstPeriod - 1)
-
+                    Surface(
+                        color = if (isGhost) {
+                            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+                        } else {
+                            tone.container
+                        },
+                        contentColor = if (isGhost) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            tone.onContainer
+                        },
+                        border = if (isOngoing) {
+                            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                        } else {
+                            null
+                        },
+                        shape = UjsRadius.smallShape,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (isGhost) {
+                                    Modifier.drawBehind {
+                                        drawRoundRect(
+                                            color = ghostOutline,
+                                            cornerRadius = CornerRadius(UjsRadius.small.toPx()),
+                                            style = Stroke(
+                                                width = 1.dp.toPx(),
+                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)),
+                                            ),
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clickable {
+                                if (slot.items.size == 1) {
+                                    onCourseClick(primary.course)
+                                } else {
+                                    onOverlapClick(slot.items)
+                                }
+                            },
+                    ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .offset(y = topOffset)
-                                .height(periodHeight * span)
-                                .padding(start = UjsSpacing.xs, bottom = UjsSpacing.xs),
+                                .fillMaxSize()
+                                .padding(UjsSpacing.xs),
                         ) {
-                            Surface(
-                                color = tone.container,
-                                contentColor = tone.onContainer,
-                                shape = UjsRadius.smallShape,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clickable {
-                                        if (slot.courses.size == 1) {
-                                            onCourseClick(primary)
-                                        } else {
-                                            onOverlapClick(slot.courses)
-                                        }
-                                    },
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Box(modifier = Modifier.fillMaxSize().padding(UjsSpacing.xs)) {
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
-                                    ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                                    Text(
+                                        text = if (isGhost) "[非本周] ${primary.displayTitle}" else primary.displayTitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isGhost) FontWeight.Normal else FontWeight.SemiBold,
+                                        maxLines = if (span >= 2) 3 else 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (primary.course.room.isNotBlank()) {
                                         Text(
-                                            text = primary.title,
+                                            text = primary.course.room,
                                             style = MaterialTheme.typography.labelSmall,
-                                            maxLines = if (span >= 2) 3 else 1,
+                                            color = if (isGhost) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                                            } else {
+                                                tone.onContainer.copy(alpha = 0.82f)
+                                            },
+                                            maxLines = if (span >= 2) 2 else 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (primary.room.isNotBlank()) {
-                                            Text(
-                                                text = primary.room,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = tone.onContainer.copy(alpha = 0.8f),
-                                                maxLines = if (span >= 2) 2 else 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
                                     }
-                                    if (slot.courses.size > 1) {
-                                        Surface(
-                                            color = tone.onContainer.copy(alpha = 0.16f),
-                                            shape = UjsRadius.smallShape,
-                                            modifier = Modifier.align(Alignment.BottomEnd),
-                                        ) {
-                                            Text(
-                                                text = "+${slot.courses.size - 1}",
-                                                style = MaterialTheme.typography.labelSmall.tabularNumbers(),
-                                                modifier = Modifier.padding(horizontal = UjsSpacing.xs),
-                                            )
-                                        }
+                                }
+
+                                if (showClockTime && primary.clockSlot != null && (span >= 2 || primary.staggerBadge != null)) {
+                                    val timeLabel = buildString {
+                                        append(primary.clockSlot!!.startText)
+                                        primary.staggerBadge?.let { append(" ") ; append(it) }
                                     }
+                                    Text(
+                                        text = timeLabel,
+                                        style = MaterialTheme.typography.labelSmall.tabularNumbers(),
+                                        fontWeight = if (primary.staggerBadge != null) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isGhost) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                                        } else {
+                                            tone.onContainer.copy(alpha = 0.78f)
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Clip,
+                                    )
+                                }
+                            }
+
+                            if (slot.items.size > 1) {
+                                Surface(
+                                    color = if (isGhost) {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    } else {
+                                        tone.onContainer.copy(alpha = 0.16f)
+                                    },
+                                    shape = UjsRadius.smallShape,
+                                    modifier = Modifier.align(Alignment.BottomEnd),
+                                ) {
+                                    Text(
+                                        text = "+${slot.items.size - 1}",
+                                        style = MaterialTheme.typography.labelSmall.tabularNumbers(),
+                                        modifier = Modifier.padding(horizontal = UjsSpacing.xs),
+                                    )
                                 }
                             }
                         }
@@ -747,77 +1132,231 @@ private fun TimetableGridPane(
                 }
             }
         }
+
+        // Current time horizontal indicator line on today's column
+        if (timeIndicatorY != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset(y = timeIndicatorY - UjsSpacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(UjsSpacing.sm)
+                        .background(semantic.currentTimeIndicator, CircleShape),
+                )
+                HorizontalDivider(
+                    thickness = 2.dp,
+                    color = semantic.currentTimeIndicator,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingWeekReturnCapsule(
+    selectedWeek: Int,
+    homeWeek: Int,
+    hasRealWeek: Boolean,
+    onPreviousWeek: () -> Unit,
+    onJumpToday: () -> Unit,
+    onNextWeek: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = UjsRadius.capsuleShape,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = UjsSpacing.xs, vertical = UjsSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+        ) {
+            IconButton(
+                onClick = onPreviousWeek,
+                enabled = selectedWeek > 1,
+                modifier = Modifier.defaultMinSize(
+                    minWidth = UjsTouchTarget.minimum,
+                    minHeight = UjsTouchTarget.minimum,
+                ),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_left),
+                    contentDescription = stringResource(R.string.cd_previous_week),
+                )
+            }
+
+            FilledTonalButton(
+                onClick = onJumpToday,
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text(
+                    text = if (hasRealWeek) "回本周 · 第 $homeWeek 周" else "回第 $homeWeek 周",
+                    style = MaterialTheme.typography.labelLarge.tabularNumbers(),
+                )
+            }
+
+            IconButton(
+                onClick = onNextWeek,
+                enabled = selectedWeek < 30,
+                modifier = Modifier.defaultMinSize(
+                    minWidth = UjsTouchTarget.minimum,
+                    minHeight = UjsTouchTarget.minimum,
+                ),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = stringResource(R.string.cd_next_week),
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun TimetableListPane(
-    visibleCourses: List<CourseBlockSummary>,
-    currentMonth: Int,
+    rendered: RenderedWeekTimetable,
+    homeWeek: Int,
     onCourseClick: (CourseBlockSummary) -> Unit,
+    onJumpToday: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tones = LocalUjsSemanticColors.current.courseTones
+    val daysWithItems = remember(rendered) {
+        rendered.days.mapNotNull { col ->
+            val flat = col.slots.flatMap { it.items }
+            if (flat.isEmpty()) null else col.header to flat
+        }
+    }
+
+    if (daysWithItems.isEmpty()) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            UjsEmptyStateView(
+                iconRes = R.drawable.ic_calendar_today,
+                title = "第 ${rendered.week} 周暂无排课",
+                description = "点击顶部周次可快速跳转其他教学周，或在设置中显示非本周课程。",
+                actionLabel = if (rendered.week != homeWeek) "回到第 $homeWeek 周" else null,
+                onAction = if (rendered.week != homeWeek) onJumpToday else null,
+            )
+        }
+        return
+    }
 
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(UjsSpacing.lg),
+        contentPadding = PaddingValues(
+            start = UjsSpacing.lg,
+            end = UjsSpacing.lg,
+            top = UjsSpacing.md,
+            bottom = UjsSpacing.xxxl * 2,
+        ),
         verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
     ) {
-        itemsIndexed(
-            items = visibleCourses,
-            key = { index, item -> "${item.courseId}-${item.weekday}-${item.firstPeriod}-$index" },
-        ) { _, course ->
-            val tone = tones[courseToneIndex(course.title, tones.size)]
-            val slot = UjsClassSchedule.slotForCourse(
-                course.firstPeriod,
-                course.periodCount,
-                course.room,
-                currentMonth,
-            )
-            Surface(
-                color = tone.container,
-                contentColor = tone.onContainer,
-                shape = UjsRadius.cardShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = UjsTouchTarget.minimum)
-                    .clickable { onCourseClick(course) },
-            ) {
-                Column(
-                    modifier = Modifier.padding(UjsSpacing.lg),
-                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+        daysWithItems.forEach { (header, items) ->
+            item(key = "header-${header.dateIso}") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = UjsSpacing.xs),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = course.title,
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "周${weekdayLabel(header.weekday)} · ${header.month}月${header.dayOfMonth}日${if (header.isToday) " · 今天" else ""}",
+                        style = MaterialTheme.typography.titleSmall.tabularNumbers(),
+                        color = if (header.isToday) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    header.holidayBadge?.let { badge ->
                         Text(
-                            text = course.room.ifBlank { "地点待定" },
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        val periodRange = formatPeriodLabel(course.weekday, course.firstPeriod, course.periodCount)
-                        val clock = slot?.let { " · ${it.startText}–${it.endText}" }.orEmpty()
-                        Text(
-                            text = "$periodRange$clock",
-                            style = MaterialTheme.typography.labelLarge.tabularNumbers(),
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
-                    val meta = listOfNotNull(
-                        course.teacher.takeIf { it.isNotBlank() },
-                        course.weeksLabel.takeIf { it.isNotBlank() },
-                    ).joinToString(" · ")
-                    if (meta.isNotBlank()) {
-                        Text(
-                            text = meta,
-                            style = MaterialTheme.typography.bodySmall.tabularNumbers(),
-                        )
+                }
+            }
+            itemsIndexed(
+                items = items,
+                key = { idx, item -> "${header.dateIso}-${item.course.courseId}-${item.course.firstPeriod}-$idx" },
+            ) { _, item ->
+                val course = item.course
+                val isGhost = item.kind == CourseSlotKind.GHOST
+                val tone = tones[item.toneIndex.coerceIn(0, tones.lastIndex)]
+                val creditText = formatCreditText(course.credit)
+                Surface(
+                    color = if (isGhost) MaterialTheme.colorScheme.surfaceContainer else tone.container,
+                    contentColor = if (isGhost) MaterialTheme.colorScheme.onSurfaceVariant else tone.onContainer,
+                    shape = UjsRadius.cardShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = UjsTouchTarget.minimum)
+                        .alpha(if (item.isPassedToday && !isGhost) 0.68f else 1f)
+                        .clickable { onCourseClick(course) },
+                ) {
+                    Column(
+                        modifier = Modifier.padding(UjsSpacing.lg),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = course.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isGhost) {
+                                Text(
+                                    text = "非本周",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(start = UjsSpacing.sm),
+                                )
+                            } else if (creditText != null) {
+                                Text(
+                                    text = "$creditText 学分",
+                                    style = MaterialTheme.typography.labelMedium.tabularNumbers(),
+                                    modifier = Modifier.padding(start = UjsSpacing.sm),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = course.room.ifBlank { "地点待定" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            val periodRange = formatPeriodLabel(course.weekday, course.firstPeriod, course.periodCount)
+                            val clock = item.clockSlot?.let { " · ${it.startText}–${it.endText}" }.orEmpty()
+                            val stagger = item.staggerBadge?.let { " ($it)" }.orEmpty()
+                            Text(
+                                text = "$periodRange$clock$stagger",
+                                style = MaterialTheme.typography.labelLarge.tabularNumbers(),
+                            )
+                        }
+                        val meta = listOfNotNull(
+                            course.teacher.takeIf { it.isNotBlank() },
+                            course.weeksLabel.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            Text(
+                                text = meta,
+                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                            )
+                        }
                     }
                 }
             }
@@ -979,116 +1518,43 @@ private fun ExamsPane(
     }
 }
 
-@Composable
-private fun WeekSwitcherBar(
-    selectedWeek: Int,
-    onEvent: (AcademicUiEvent) -> Unit,
-) {
-    // Single-hand reachable week switcher anchored near the bottom edge per DESIGN.md §5.1.
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = UjsRadius.capsuleShape,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            IconButton(
-                onClick = { onEvent(AcademicUiEvent.SelectWeek((selectedWeek - 1).coerceIn(1, 30))) },
-                enabled = selectedWeek > 1,
-                modifier = Modifier.defaultMinSize(
-                    minWidth = UjsTouchTarget.minimum,
-                    minHeight = UjsTouchTarget.minimum,
-                ),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_chevron_left),
-                    contentDescription = stringResource(R.string.cd_previous_week),
-                    modifier = Modifier.size(UjsSpacing.xxl),
-                )
-            }
+private fun computeCurrentTimeOffsetY(
+    minuteOfDay: Int,
+    visiblePeriods: Int,
+    rowHeight: Dp,
+    month: Int,
+): Dp? {
+    val slots = (1..visiblePeriods).mapNotNull { period ->
+        UjsClassSchedule.slotForCourse(period, 1, "", month)?.let { period to it }
+    }
+    if (slots.isEmpty()) return null
+    val firstStart = slots.first().second.startMinuteOfDay
+    val lastEnd = slots.last().second.endMinuteOfDay
+    if (minuteOfDay < firstStart || minuteOfDay > lastEnd) return null
 
-            Text(
-                text = "第 $selectedWeek 周",
-                style = MaterialTheme.typography.titleSmall.tabularNumbers(),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(
-                    onClick = { onEvent(AcademicUiEvent.JumpToToday) },
-                    shape = UjsRadius.capsuleShape,
-                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                ) {
-                    Text("本周")
-                }
-                IconButton(
-                    onClick = { onEvent(AcademicUiEvent.SelectWeek((selectedWeek + 1).coerceIn(1, 30))) },
-                    enabled = selectedWeek < 30,
-                    modifier = Modifier.defaultMinSize(
-                        minWidth = UjsTouchTarget.minimum,
-                        minHeight = UjsTouchTarget.minimum,
-                    ),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_right),
-                        contentDescription = stringResource(R.string.cd_next_week),
-                        modifier = Modifier.size(UjsSpacing.xxl),
-                    )
-                }
-            }
+    for ((index, pair) in slots.withIndex()) {
+        val (period, slot) = pair
+        if (minuteOfDay in slot.startMinuteOfDay..slot.endMinuteOfDay) {
+            val duration = (slot.endMinuteOfDay - slot.startMinuteOfDay).coerceAtLeast(1)
+            val fraction = (minuteOfDay - slot.startMinuteOfDay).toFloat() / duration.toFloat()
+            return rowHeight * ((period - 1) + fraction)
+        }
+        val next = slots.getOrNull(index + 1)
+        if (next != null && minuteOfDay > slot.endMinuteOfDay && minuteOfDay < next.second.startMinuteOfDay) {
+            return rowHeight * period
         }
     }
+    return null
 }
 
-private fun groupOverlappingCourses(courses: List<CourseBlockSummary>): List<CourseGridSlot> {
-    val valid = courses
-        .filter { it.firstPeriod in 1..11 && it.periodCount >= 1 }
-        .sortedWith(compareBy<CourseBlockSummary> { it.firstPeriod }.thenBy { it.periodCount })
-    if (valid.isEmpty()) return emptyList()
-
-    val result = mutableListOf<CourseGridSlot>()
-    var currentStart = valid.first().firstPeriod
-    var currentEnd = (currentStart + valid.first().periodCount - 1).coerceAtMost(11)
-    var bucket = mutableListOf(valid.first())
-
-    for (course in valid.drop(1)) {
-        val cStart = course.firstPeriod
-        val cEnd = (cStart + course.periodCount - 1).coerceAtMost(11)
-        if (cStart <= currentEnd) {
-            bucket.add(course)
-            if (cEnd > currentEnd) currentEnd = cEnd
-        } else {
-            result.add(CourseGridSlot(currentStart, currentEnd, bucket))
-            currentStart = cStart
-            currentEnd = cEnd
-            bucket = mutableListOf(course)
-        }
-    }
-    result.add(CourseGridSlot(currentStart, currentEnd, bucket))
-    return result
-}
-
-private fun courseToneIndex(title: String, size: Int): Int {
-    if (size <= 0) return 0
-    val hash = title.fold(0) { acc, ch -> acc * 31 + ch.code }
-    return (hash and 0x7fffffff) % size
-}
-
-private fun formatPeriodLabel(weekday: Int, firstPeriod: Int, periodCount: Int): String =
+internal fun formatPeriodLabel(weekday: Int, firstPeriod: Int, periodCount: Int): String =
     if (periodCount <= 1) {
         "周${weekdayLabel(weekday)} · 第${firstPeriod}节"
     } else {
         "周${weekdayLabel(weekday)} · 第${firstPeriod}-${firstPeriod + periodCount - 1}节"
     }
 
-private fun weekdayLabel(weekday: Int): String = when (weekday) {
+internal fun weekdayLabel(weekday: Int): String = when (weekday) {
     1 -> "一"
     2 -> "二"
     3 -> "三"

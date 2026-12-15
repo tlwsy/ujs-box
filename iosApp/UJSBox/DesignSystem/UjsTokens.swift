@@ -24,6 +24,14 @@ enum UjsTouchTarget {
     static let waterPrimary: CGFloat = 56
 }
 
+/// Timetable period row heights composed strictly from UjsSpacing tokens.
+enum UjsTimetableMetrics {
+    static let rowCompact: CGFloat = UjsSpacing.xxxl + UjsSpacing.xl
+    static let rowStandard: CGFloat = UjsSpacing.xxxl * 2
+    static let rowComfortable: CGFloat = UjsSpacing.xxxl * 2 + UjsSpacing.md
+    static let gutterWidth: CGFloat = UjsTouchTarget.minimum
+}
+
 /// System semantic palettes with light/dark mode support (zero hardcoded hex literals).
 enum UjsSemanticColors {
     static let surfaceSecondary = Color(.secondarySystemBackground)
@@ -33,11 +41,29 @@ enum UjsSemanticColors {
     static let warningTint = Color.orange
     static let dangerTint = Color.red
     static let successTint = Color.green
+    static let examTint = Color.red
+    static let currentTimeTint = Color.red
 
+    /// 8-slot low-saturation adaptive system palette matching KMP `CourseTitleFormatter.stableToneIndex(paletteSize = 8)`.
     static let courseTones: [Color] = [
         Color.blue.opacity(0.14),
-        Color.teal.opacity(0.14),
+        Color.teal.opacity(0.15),
         Color.indigo.opacity(0.14),
-        Color.mint.opacity(0.16),
+        Color.orange.opacity(0.14),
+        Color.pink.opacity(0.14),
+        Color.green.opacity(0.14),
+        Color.purple.opacity(0.14),
+        Color.cyan.opacity(0.15),
+    ]
+
+    static let courseAccents: [Color] = [
+        Color.blue,
+        Color.teal,
+        Color.indigo,
+        Color.orange,
+        Color.pink,
+        Color.green,
+        Color.purple,
+        Color.cyan,
     ]
 }

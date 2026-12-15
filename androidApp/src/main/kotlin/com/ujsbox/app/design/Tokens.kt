@@ -42,6 +42,16 @@ object UjsTouchTarget {
 }
 
 /**
+ * Timetable period row heights composed strictly from UjsSpacing tokens.
+ */
+object UjsTimetableMetrics {
+    val rowCompact = UjsSpacing.xxxl + UjsSpacing.xl
+    val rowStandard = UjsSpacing.xxxl * 2
+    val rowComfortable = UjsSpacing.xxxl * 2 + UjsSpacing.md
+    val gutterWidth = UjsTouchTarget.minimum
+}
+
+/**
  * Enforces tabular numerals on dynamic timers, balances, and transit countdowns.
  */
 fun TextStyle.tabularNumbers(): TextStyle = copy(fontFeatureSettings = "tnum")
