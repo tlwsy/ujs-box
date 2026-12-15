@@ -1051,10 +1051,13 @@ internal fun TimetableSettingsSheet(
     reminderSettings: CourseReminderSettings,
     scheduledAlertCount: Int?,
     effectiveHolidaySwapCount: Int,
+    friendCount: Int,
     alarms: AcademicAlarms,
     onUpdatePrefs: (TimetableDisplayPrefs) -> Unit,
     onToggleExamOverlay: (Boolean) -> Unit,
     onOpenHolidaySwaps: () -> Unit,
+    onOpenCalendarExport: () -> Unit,
+    onOpenShareAndCompare: () -> Unit,
     onUpdateReminderSettings: (CourseReminderSettings) -> Unit,
     onRetryReminders: () -> Unit,
     onDismiss: () -> Unit,
@@ -1199,6 +1202,86 @@ internal fun TimetableSettingsSheet(
                                 "当前学期已生效 $effectiveHolidaySwapCount 条放假 / 补课规则"
                             } else {
                                 "配置放假停课或周末补班按指定日课表上课"
+                            },
+                            style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_chevron_right),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onOpenCalendarExport,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = UjsRadius.cardShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                    ) {
+                        Text(
+                            text = "系统日历同步与 .ics 导出",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "精确展开夏冬令时与错峰时间，支持独立本地日历或导出 .ics 文件",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_chevron_right),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onOpenShareAndCompare,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = UjsRadius.cardShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                    ) {
+                        Text(
+                            text = "课表分享与共同空课对比",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (friendCount > 0) {
+                                "已保存 $friendCount 位好友课表 · 支持仅忙闲脱敏分享与扫码导入"
+                            } else {
+                                "生成脱敏分享码/二维码，导入好友课表一键查找共同空闲时段"
                             },
                             style = MaterialTheme.typography.bodySmall.tabularNumbers(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -25,6 +25,7 @@ targets:
       - path: SharedWidgetModels
     dependencies:
       - target: UJSBoxWidgets
+      - sdk: EventKit.framework
       - sdk: MapKit.framework
       - sdk: UserNotifications.framework
       - sdk: WebKit.framework

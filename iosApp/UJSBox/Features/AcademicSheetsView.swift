@@ -632,9 +632,12 @@ struct TimetableSettingsSheetView: View {
     let reminderSettings: CourseReminderSettings
     let scheduledAlertCount: Int?
     let effectiveHolidaySwapCount: Int
+    let friendCount: Int
     let onUpdate: (TimetableDisplayPrefs) -> Void
     let onToggleExamOverlay: (Bool) -> Void
     let onOpenHolidaySwaps: () -> Void
+    let onOpenCalendarExport: () -> Void
+    let onOpenShareAndCompare: () -> Void
     let onUpdateReminders: (CourseReminderSettings) -> Void
 
     private func makePrefs(
@@ -703,6 +706,33 @@ struct TimetableSettingsSheetView: View {
                     Text("内容展示与调休")
                 } footer: {
                     Text("开启非本周课程将以低饱和虚线框标出其他周次；考试周日程将自动投影到课表、小组件与提醒。")
+                }
+
+                Section {
+                    Button {
+                        onOpenCalendarExport()
+                    } label: {
+                        LabeledContent("系统日历同步与 .ics 导出") {
+                            Image(systemName: "calendar")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                    }
+
+                    Button {
+                        onOpenShareAndCompare()
+                    } label: {
+                        LabeledContent("课表分享与共同空课对比") {
+                            Text(friendCount > 0 ? "\(friendCount) 位好友" : "配置")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                    }
+                } header: {
+                    Text("日历导出与空课分享")
+                } footer: {
+                    Text("支持精确展开夏冬令时与错峰时间至 Apple 日历，或生成仅忙闲脱敏口令与好友一键查空课。")
                 }
 
                 Section("布局密度") {

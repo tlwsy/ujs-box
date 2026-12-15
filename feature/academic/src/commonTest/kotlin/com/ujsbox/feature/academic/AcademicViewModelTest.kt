@@ -149,6 +149,18 @@ class AcademicViewModelTest {
     private class FakeRepository : AcademicRepository {
         override val cacheScope = MutableStateFlow<String?>("one")
         val overlays = mutableMapOf<Pair<String, AcademicTerm>, TimetableOverlayStoreData>()
+        val friends = mutableMapOf<Pair<String, AcademicTerm>, List<SharedTimetable>>()
+        var failFriends = false
+        var friendWrites = 0
+        override suspend fun readFriendTimetables(scope: String, term: AcademicTerm): List<SharedTimetable> {
+            if (failFriends) error("Unreadable friends")
+            return friends[scope to term].orEmpty()
+        }
+        override suspend fun writeFriendTimetables(scope: String, term: AcademicTerm, friends: List<SharedTimetable>) {
+            assertEquals(cacheScope.value, scope)
+            friendWrites++
+            this.friends[scope to term] = friends
+        }
         var overlayWrites = 0
         override suspend fun readOverlay(scope: String, term: AcademicTerm) = overlays[scope to term] ?: TimetableOverlayStoreData()
         override suspend fun writeOverlay(scope: String, term: AcademicTerm, overlay: TimetableOverlayStoreData) {
@@ -605,5 +617,110 @@ class AcademicViewModelTest {
         assertFailsWith<IllegalArgumentException> { data.copy(customCourses = List(201) { extra }).normalized() }
         assertFailsWith<IllegalArgumentException> { data.copy(courseOverrides = List(501) { rule }).normalized() }
         assertFailsWith<IllegalArgumentException> { data.copy(customHolidaySwaps = List(101) { swap }).normalized() }
+    }
+
+    private fun friendCode(year: Int = 2026): String {
+        val term = AcademicTerm.forSemester(year, "3")
+        return TimetableShareCodec.encode("好友昵称", term, term.displayLabel,
+            listOf(vmCourse().copy(title = "好友专属课程")), UjsAcademicCalendar.defaultConfigFor(term),
+            privacyMode = SharePrivacyMode.FULL)
+    }
+
+    @Test fun friendEditsAreCappedScopedAndNeverPublishToWidgetOrReminders() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository()
+            repo.savedReminders.value = CourseReminderSettings(true)
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday - 4 * 3600 }
+            vm.state.first { it is AcademicUiState.Content }
+            val term = vm.content().selectedTerm
+            val widget = assertNotNull(vm.widgetSnapshot.value)
+            val plan = vm.reminderPlan.value
+            assertTrue(plan.alerts.isNotEmpty())
+            vm.onEvent(AcademicUiEvent.ImportFriendTimetable("bad code"))
+            assertNotNull(vm.content().inlineNotice)
+            assertEquals(0, repo.friendWrites)
+            vm.onEvent(AcademicUiEvent.ImportFriendTimetable(friendCode(2025), "  小\n明  "))
+            val friend = vm.content().friendTimetables.single()
+            assertEquals("小明", friend.nickname)
+            assertTrue(friend.id.matches(Regex("friend:[0-9a-f]+")))
+            assertContains(assertNotNull(vm.content().inlineNotice), "2025-2026 第一学期")
+            vm.onEvent(AcademicUiEvent.RenameFriendTimetable(friend.id, "\n \u007f"))
+            assertEquals(1, repo.friendWrites)
+            vm.onEvent(AcademicUiEvent.RenameFriendTimetable(friend.id, "改".repeat(30)))
+            assertEquals("改".repeat(24), vm.content().friendTimetables.single().nickname)
+            repeat(3) { vm.onEvent(AcademicUiEvent.ImportFriendTimetable(friendCode())) }
+            assertEquals(4, vm.content().friendTimetables.map { it.id }.distinct().size)
+            assertNull(vm.content().inlineNotice)
+            vm.onEvent(AcademicUiEvent.ImportFriendTimetable(friendCode()))
+            assertContains(assertNotNull(vm.content().inlineNotice), "最多保存 4 份")
+            assertEquals(5, repo.friendWrites)
+            vm.onEvent(AcademicUiEvent.RemoveFriendTimetable(friend.id))
+            assertFalse(vm.content().friendTimetables.any { it.id == friend.id })
+            assertEquals(3, vm.content().friendTimetables.size)
+            assertEquals(vm.content().friendTimetables, repo.friends["one" to term])
+            vm.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+            assertEquals(widget, vm.widgetSnapshot.value)
+            assertEquals(plan, vm.reminderPlan.value)
+            vm.onEvent(AcademicUiEvent.DebugSetState(AcademicPreset.CONTENT))
+            assertTrue(vm.content().friendTimetables.isEmpty())
+            vm.onEvent(AcademicUiEvent.ImportFriendTimetable(friendCode()))
+            assertEquals(1, vm.content().friendTimetables.size)
+            assertEquals(6, repo.friendWrites)
+        }
+    }
+
+    @Test fun friendsSurviveRefreshAndOfflineCacheButNeverCrossScopeOrTerm() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository()
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Content }
+            val term = vm.content().selectedTerm
+            vm.onEvent(AcademicUiEvent.ImportFriendTimetable(friendCode()))
+            val saved = vm.content().friendTimetables
+            vm.onEvent(AcademicUiEvent.Refresh)
+            vm.state.first { it is AcademicUiState.Content }
+            assertEquals(saved, vm.content().friendTimetables)
+            vm.onEvent(AcademicUiEvent.SelectTerm(2025, "3"))
+            vm.state.first { it is AcademicUiState.Content && it.selectedTerm.academicYear == 2025 }
+            assertTrue(vm.content().friendTimetables.isEmpty())
+            vm.onEvent(AcademicUiEvent.SelectTerm(2026, "3"))
+            vm.state.first { it is AcademicUiState.Content && it.selectedTerm == term }
+            assertEquals(saved, vm.content().friendTimetables)
+            repo.cacheScope.value = "two"
+            vm.state.first { it is AcademicUiState.Content && it.friendTimetables.isEmpty() }
+            vm.onEvent(AcademicUiEvent.ImportFriendTimetable(friendCode(), "另一个账号"))
+            assertEquals(saved, repo.friends["one" to term])
+            assertEquals("另一个账号", repo.friends["two" to term]?.single()?.nickname)
+            repo.cacheScope.value = null
+            vm.state.first { it is AcademicUiState.Error }
+            repo.cachedSnapshot = AcademicSnapshot(term, listOf(vmCourse()), emptyList(), emptyList(), 1L)
+            repo.refreshOverride = { throw CampusFailure(DomainError.NetworkUnavailable) }
+            repo.cacheScope.value = "one"
+            vm.state.first { it is AcademicUiState.Content && it.isOfflineCached && it.inlineNotice != null }
+            assertEquals(saved, vm.content().friendTimetables)
+        }
+    }
+
+    @Test fun failedFriendReadProtectsStoredDataUntilRefreshSucceeds() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository()
+            val term = AcademicTerm.forSemester(2026, "3")
+            val saved = listOf(SharedTimetable("friend:aa", "原好友", "2026-3", "", SharePrivacyMode.BUSY_ONLY, emptyList()))
+            repo.friends["one" to term] = saved
+            repo.failFriends = true
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Content }
+            assertNotNull(vm.content().inlineNotice)
+            vm.onEvent(AcademicUiEvent.ImportFriendTimetable(friendCode()))
+            assertContains(assertNotNull(vm.content().inlineNotice), "未能读取")
+            vm.onEvent(AcademicUiEvent.RemoveFriendTimetable("friend:aa"))
+            assertEquals(0, repo.friendWrites)
+            assertEquals(saved, repo.friends["one" to term])
+            repo.failFriends = false
+            vm.onEvent(AcademicUiEvent.Refresh)
+            vm.state.first { it is AcademicUiState.Content && it.friendTimetables == saved }
+            vm.onEvent(AcademicUiEvent.ImportFriendTimetable(friendCode()))
+            assertEquals(2, repo.friends["one" to term]?.size)
+        }
     }
 }

@@ -32,7 +32,11 @@
 		</dict>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>用于扫描趣智饮水机或胖乖生活设备的机身二维码，识别并添加设备。</string>
+	<string>用于扫描趣智饮水机、胖乖生活设备或好友分享的课表二维码。</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>仅用于在系统日历中创建、更新和一键清理独立的「UJS Box 课表」日历；绝不读取、修改或上传你的其他个人日历。</string>
+	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+	<string>用于将本学期课表与考试日程写入独立的「UJS Box 课表」日历。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>开启自动选站后，打开公交页时在本机查找最近的校车站。查询预报只发送线路、方向和站序，不上传或保存你的坐标。</string>
 	<key>NSAppTransportSecurity</key>

@@ -40,6 +40,8 @@ interface AcademicRepository {
     suspend fun writeReminderSettings(scope: String?, settings: CourseReminderSettings) = Unit
     suspend fun readOverlay(scope: String, term: AcademicTerm): TimetableOverlayStoreData = TimetableOverlayStoreData()
     suspend fun writeOverlay(scope: String, term: AcademicTerm, overlay: TimetableOverlayStoreData) = Unit
+    suspend fun readFriendTimetables(scope: String, term: AcademicTerm): List<SharedTimetable> = emptyList()
+    suspend fun writeFriendTimetables(scope: String, term: AcademicTerm, friends: List<SharedTimetable>) = Unit
     suspend fun cached(term: AcademicTerm): AcademicSnapshot?
     suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean = false): AcademicSnapshot
 }
@@ -53,6 +55,10 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
     private fun overlayKey(scope: String, term: AcademicTerm): String {
         require(term.academicYear in 1900..9998 && term.semesterCode in setOf("3", "12"))
         return "overlay.v1.$scope.${term.academicYear}.${term.semesterCode}"
+    }
+    private fun friendsKey(scope: String, term: AcademicTerm): String {
+        require(term.academicYear in 1900..9998 && term.semesterCode in setOf("3", "12"))
+        return "friends.v1.$scope.${term.academicYear}.${term.semesterCode}"
     }
     private fun calendarKey(scope: String, term: AcademicTerm) = "calendar.v1.$scope.${term.academicYear}.${term.semesterCode}"
     private fun remindersKey(scope: String?) = "reminders.v1.${scope ?: "global"}"
@@ -118,6 +124,20 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
         val raw = timetableJson.encodeToString(overlay.normalized())
         require(raw.length <= 5_000_000)
         cache.write(StorageNamespace.ACADEMIC, overlayKey(scope, term), raw)
+    }
+
+    override suspend fun readFriendTimetables(scope: String, term: AcademicTerm): List<SharedTimetable> = settings(scope) {
+        val raw = cache.read(StorageNamespace.ACADEMIC, friendsKey(scope, term)) ?: return@settings emptyList()
+        require(raw.length <= 500_000)
+        timetableJson.decodeFromString<FriendTimetableStoreData>(raw).sanitized().friends
+    }
+
+    override suspend fun writeFriendTimetables(
+        scope: String, term: AcademicTerm, friends: List<SharedTimetable>,
+    ): Unit = settings(scope) {
+        val raw = timetableJson.encodeToString(FriendTimetableStoreData(friends = friends).sanitized())
+        require(raw.length <= 500_000)
+        cache.write(StorageNamespace.ACADEMIC, friendsKey(scope, term), raw)
     }
 
     override suspend fun cached(term: AcademicTerm): AcademicSnapshot? = withContext(Dispatchers.Default) {

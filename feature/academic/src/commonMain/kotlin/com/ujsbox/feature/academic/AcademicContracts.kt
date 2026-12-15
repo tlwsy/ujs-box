@@ -33,6 +33,7 @@ sealed interface AcademicUiState {
         val reminderSettings: CourseReminderSettings = CourseReminderSettings(),
         val overlay: TimetableOverlayStoreData = TimetableOverlayStoreData(),
         val effectiveHolidaySwaps: List<HolidaySwapRule> = emptyList(),
+        val friendTimetables: List<SharedTimetable> = emptyList(),
     ) : AcademicUiState
 }
 enum class AcademicPreset { LOADING, EMPTY, ERROR, VPN_CONFLICT, CONTENT }
@@ -56,6 +57,9 @@ sealed interface AcademicUiEvent {
     data class SaveHolidaySwap(val rule: HolidaySwapRule) : AcademicUiEvent
     data class DeleteHolidaySwap(val dateIso: String) : AcademicUiEvent
     data class ToggleExamOverlay(val enabled: Boolean) : AcademicUiEvent
+    data class ImportFriendTimetable(val shareCode: String, val nicknameOverride: String? = null) : AcademicUiEvent
+    data class RemoveFriendTimetable(val id: String) : AcademicUiEvent
+    data class RenameFriendTimetable(val id: String, val nickname: String) : AcademicUiEvent
     data object RefreshTimeOutputs : AcademicUiEvent
     data class SelectTab(val tab: AcademicTab) : AcademicUiEvent
     data class SelectTerm(val year: Int, val semesterCode: String) : AcademicUiEvent
@@ -86,6 +90,8 @@ class AcademicViewModel internal constructor(
     )
     private var overlay = TimetableOverlayStoreData()
     private var overlayLoaded = false
+    private var friendTimetables = emptyList<SharedTimetable>()
+    private var friendsLoaded = false
     private var debug = false
     private var activeTermSource: TermSource? = null
     private var reminderSettings = CourseReminderSettings()
@@ -168,6 +174,13 @@ class AcademicViewModel internal constructor(
                 reproject(refreshOutputs = true)
                 persist { repo, scope -> repo.writeReminderSettings(scope, safe) }
             }
+            is AcademicUiEvent.ImportFriendTimetable -> importFriend(event)
+            is AcademicUiEvent.RemoveFriendTimetable -> saveFriends(friendTimetables.filterNot { it.id == event.id })
+            is AcademicUiEvent.RenameFriendTimetable -> {
+                val name = event.nickname.cleanNickname()
+                if (name.isBlank()) return notice("请输入好友昵称")
+                saveFriends(friendTimetables.map { if (it.id == event.id) it.copy(nickname = name) else it })
+            }
             AcademicUiEvent.RefreshTimeOutputs -> reproject(refreshOutputs = true)
             is AcademicUiEvent.SelectTab -> {
                 activeTab = event.tab
@@ -181,11 +194,12 @@ class AcademicViewModel internal constructor(
                 }
                 selectedWeek = null
                 calendar = UjsAcademicCalendar.defaultConfigFor(term)
-                resetOverlay()
+                resetTermData()
                 refresh(false)
             }
             is AcademicUiEvent.DebugSetState -> {
                 load?.cancel()
+                resetTermData()
                 screen.value = when (event.preset) {
                     AcademicPreset.EMPTY -> {
                         clearTimeOutputs()
@@ -196,8 +210,8 @@ class AcademicViewModel internal constructor(
                     AcademicPreset.CONTENT -> {
                         selectedWeek = null
                         debug = true
-                        resetOverlay()
                         overlayLoaded = true
+                        friendsLoaded = true
                         val today = UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds())
                         val week = UjsAcademicCalendar.recommendedWeek(calendar, today)
                         val days = UjsAcademicCalendar.weekDaysFor(calendar, week, today)
@@ -211,10 +225,45 @@ class AcademicViewModel internal constructor(
         }
     }
 
-    private fun resetOverlay() {
+    private fun resetTermData() {
         overlay = TimetableOverlayStoreData()
         overlayLoaded = false
+        friendTimetables = emptyList()
+        friendsLoaded = false
     }
+
+    private fun importFriend(event: AcademicUiEvent.ImportFriendTimetable) {
+        val imported = when (val result = TimetableShareCodec.decode(event.shareCode)) {
+            is ShareDecodeResult.Failure -> return notice(result.message)
+            is ShareDecodeResult.Success -> result.timetable
+        }
+        if (friendTimetables.size >= MAX_SAVED_FRIENDS) return notice("最多保存 $MAX_SAVED_FRIENDS 份好友课表，请先移除旧的再导入")
+        val nickname = event.nicknameOverride?.cleanNickname().orEmpty().ifBlank { imported.nickname }
+        val id = generateSequence { "friend:${Random.nextLong().toULong().toString(16)}" }
+            .first { key -> friendTimetables.none { it.id == key } }
+        val message = if (imported.termKey == UjsAcademicCalendar.termKeyFor(term)) null
+            else "已导入「$nickname」（提示：该课表属于 ${imported.termLabel.ifBlank { imported.termKey }}）"
+        saveFriends(friendTimetables + imported.copy(id = id, nickname = nickname), message)
+    }
+
+    private fun saveFriends(next: List<SharedTimetable>, message: String? = null) {
+        val current = screen.value
+        if (current !is AcademicUiState.Content && current !is AcademicUiState.Empty) return
+        if (!friendsLoaded) return notice("好友课表未能读取，请刷新后重试")
+        if (!debug && (settingsScope == null || repository?.cacheScope?.value != settingsScope)) return
+        if (friendTimetables == next) return
+        val target = term
+        friendTimetables = next
+        // Friend edits never change the active term source, widget or reminder plan.
+        val base = current as? AcademicUiState.Content ?: friendOnlyContent(false, null)
+        screen.value = base.copy(friendTimetables = next, inlineNotice = message)
+        persist { repo, scope -> if (scope != null) repo.writeFriendTimetables(scope, target, next) }
+    }
+
+    private fun friendOnlyContent(offline: Boolean, notice: String?) = project(AcademicUiState.Content(
+        1, emptyList(), termLabel = term.displayLabel, selectedTerm = term, activeTab = activeTab,
+        isOfflineCached = offline, inlineNotice = notice,
+    ), nowEpochSeconds())
 
     private fun updatePrefs(next: TimetableDisplayPrefs) {
         prefs = next
@@ -293,7 +342,7 @@ class AcademicViewModel internal constructor(
         if (scopeConfirmed || scope == null || activeTermSource != null) clearTimeOutputs()
         scopeConfirmed = true
         settingsScope = scope
-        resetOverlay()
+        resetTermData()
         prefs = TimetableDisplayPrefs()
         calendar = UjsAcademicCalendar.defaultConfigFor(term)
         reminderSettings = CourseReminderSettings()
@@ -344,6 +393,7 @@ class AcademicViewModel internal constructor(
             renderedWeek = TimetableWeekProjector.project(base.courses, calendar, week, prefs, now, overlay, base.exams),
             todaySummary = UjsClassSchedule.summarizeToday(base.courses, calendar, now, overlay, base.exams, prefs),
             displayPrefs = prefs, reminderSettings = reminderSettings, overlay = overlay,
+            friendTimetables = friendTimetables,
             effectiveHolidaySwaps = TimetableMerger.effectiveCalendarConfig(calendar, overlay).holidaySwaps,
         )
     }
@@ -352,7 +402,7 @@ class AcademicViewModel internal constructor(
         load?.cancel()
         if (debug) {
             debug = false
-            resetOverlay()
+            resetTermData()
             clearTimeOutputs()
         }
         val repo = repository ?: run { screen.value = AcademicUiState.Empty; return }
@@ -391,6 +441,17 @@ class AcademicViewModel internal constructor(
                             overlayLoaded = true
                         }
                     }
+                    if (scope != null && !friendsLoaded) {
+                        val stored = readOrDefault<List<SharedTimetable>?>(null) {
+                            repo.readFriendTimetables(scope, selectedTerm)
+                        }
+                        ensureActive()
+                        if (repo.cacheScope.value != scope) return@launch
+                        if (stored != null) {
+                            friendTimetables = stored
+                            friendsLoaded = true
+                        }
+                    }
                     prefs = readOrDefault(TimetableDisplayPrefs()) { repo.readDisplayPrefs(scope) }
                     reminderSettings = readOrDefault(CourseReminderSettings()) { repo.readReminderSettings(scope).sanitized() }
                 }
@@ -411,7 +472,8 @@ class AcademicViewModel internal constructor(
                 if (repo.cacheScope.value != scope) return@launch
                 screen.value = if (fresh.isEmpty() && overlay.customCourses.isEmpty()) {
                     if (isActiveTerm(selectedTerm, nowEpochSeconds())) clearTimeOutputs()
-                    AcademicUiState.Empty
+                    if (friendTimetables.isEmpty() && friendsLoaded) AcademicUiState.Empty
+                    else friendOnlyContent(false, settingsNotice)
                 } else content(fresh, false, settingsNotice)
             } catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) {
@@ -423,6 +485,7 @@ class AcademicViewModel internal constructor(
                     error is DomainError.VpnConflict -> AcademicUiState.VpnConflict(error)
                     cached != null -> content(cached, true, "刷新失败，正在显示上次保存的数据")
                     overlay.customCourses.isNotEmpty() -> content(emptySnapshot(), true, "刷新失败，仅显示本地日程")
+                    friendTimetables.isNotEmpty() -> friendOnlyContent(true, "刷新失败，仅显示本地好友课表")
                     else -> AcademicUiState.Error(error)
                 }
             }

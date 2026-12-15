@@ -7,6 +7,9 @@
     <!-- Opt-in only for time-sensitive laundry & timetable reminders; normal reminders work without this. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Opt-in only for dedicated local "UJS Box 课表" calendar sync; .ics file export needs no calendar permission. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Foreground bus stop selection also needs fine location on API 31+, unlike legacy BLE. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:remove="android:maxSdkVersion" />
@@ -25,6 +28,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.UjsBox"
         tools:targetApi="tiramisu">
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
         <receiver
             android:name=".PangguaiAlarmReceiver"
             android:exported="false" />

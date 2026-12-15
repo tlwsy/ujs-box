@@ -140,6 +140,7 @@ fun AcademicScreen(
     var singleWeekEditTarget by remember { mutableStateOf<Pair<RenderedCourseItem, Int>?>(null) }
     var styleEditTarget by remember { mutableStateOf<RenderedCourseItem?>(null) }
     var showHolidaySwaps by remember { mutableStateOf(false) }
+    var ecosystemSheetTab by remember { mutableStateOf<AcademicEcosystemTab?>(null) }
 
     var nowEpochSeconds by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
     var currentMinuteOfDay by remember { mutableIntStateOf(UjsClassSchedule.currentShanghaiMinuteOfDay(nowEpochSeconds)) }
@@ -334,12 +335,25 @@ fun AcademicScreen(
             reminderSettings = contentState.reminderSettings,
             scheduledAlertCount = if (reminderPlan.ready) reminderPlan.alerts.size else null,
             effectiveHolidaySwapCount = contentState.effectiveHolidaySwaps.size,
+            friendCount = contentState.friendTimetables.size,
             alarms = alarms,
             onUpdatePrefs = { viewModel.onEvent(AcademicUiEvent.UpdateDisplayPrefs(it)) },
             onToggleExamOverlay = { viewModel.onEvent(AcademicUiEvent.ToggleExamOverlay(it)) },
             onOpenHolidaySwaps = {
                 showSettings = false
                 showHolidaySwaps = true
+            },
+            onOpenCalendarExport = {
+                showSettings = false
+                ecosystemSheetTab = AcademicEcosystemTab.CALENDAR
+            },
+            onOpenShareAndCompare = {
+                showSettings = false
+                ecosystemSheetTab = if (contentState.friendTimetables.isNotEmpty()) {
+                    AcademicEcosystemTab.COMPARE
+                } else {
+                    AcademicEcosystemTab.SHARE
+                }
             },
             onUpdateReminderSettings = { viewModel.onEvent(AcademicUiEvent.UpdateReminderSettings(it)) },
             onRetryReminders = {
@@ -409,6 +423,25 @@ fun AcademicScreen(
             onDeleteSwap = { dateIso -> viewModel.onEvent(AcademicUiEvent.DeleteHolidaySwap(dateIso)) },
             onDismiss = { showHolidaySwaps = false },
         )
+    }
+
+    ecosystemSheetTab?.let { initialTab ->
+        if (contentState != null) {
+            AcademicEcosystemSheet(
+                content = contentState,
+                initialTab = initialTab,
+                onImportFriend = { shareCode, nicknameOverride ->
+                    viewModel.onEvent(AcademicUiEvent.ImportFriendTimetable(shareCode, nicknameOverride))
+                },
+                onRenameFriend = { id, nickname ->
+                    viewModel.onEvent(AcademicUiEvent.RenameFriendTimetable(id, nickname))
+                },
+                onRemoveFriend = { id ->
+                    viewModel.onEvent(AcademicUiEvent.RemoveFriendTimetable(id))
+                },
+                onDismiss = { ecosystemSheetTab = null },
+            )
+        }
     }
 }
 

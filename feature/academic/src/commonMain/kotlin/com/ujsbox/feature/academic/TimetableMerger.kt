@@ -22,6 +22,19 @@ object TimetableMerger {
             ZfExamTimeParser.parse(exam.examTimeText)?.let { exam to it }
         }.groupBy { it.second.dateIso }
 
+        // Unlike a rolling reminder horizon, a whole-term export must cover explicit later teaching weeks.
+        fun lastTeachingWeek(): Int = maxOf(
+            calendar.totalWeeks,
+            courses.maxOfOrNull { it.weeks.maxOrNull() ?: 0 } ?: 0,
+            custom.maxOfOrNull { it.weeks.maxOrNull() ?: 0 } ?: 0,
+            rules.keys.maxOfOrNull { it.second ?: 0 } ?: 0,
+            calendar.holidaySwaps.maxOfOrNull { it.targetWeek ?: 0 } ?: 0,
+        ).coerceIn(1, 30)
+
+        val specificDates get() = custom.mapNotNull { it.specificDateIso }
+        val examDates get() = examDays.keys
+        val freeTimeSlots get() = custom.mapNotNull { entry -> entry.exactClock()?.let { entry.id to it } }.toSet()
+
         fun header(date: LocalDate) = UjsAcademicCalendar.dayHeader(calendar, date)
 
         fun scheduled(header: WeekDayHeader): List<RenderedCourseItem> = items(header).sortedWith(

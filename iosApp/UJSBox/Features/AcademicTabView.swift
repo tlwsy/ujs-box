@@ -36,6 +36,7 @@ struct AcademicTabView: View {
     @State private var singleWeekEditor: SingleWeekOverrideSelection?
     @State private var styleEditor: StyleOverrideSelection?
     @State private var showHolidaySwaps = false
+    @State private var ecosystemSheetTab: AcademicEcosystemTab?
     @State private var showWeekPicker = false
     @State private var showSettings = false
     @State private var queuedSelectedItem: SelectedRenderedItem?
@@ -43,6 +44,7 @@ struct AcademicTabView: View {
     @State private var queuedSingleWeekEditor: SingleWeekOverrideSelection?
     @State private var queuedStyleEditor: StyleOverrideSelection?
     @State private var queuedHolidaySwaps = false
+    @State private var queuedEcosystemTab: AcademicEcosystemTab?
     @State private var weekChangeTrigger = 0
     @State private var nowEpochSeconds: Int64 = Int64(Date().timeIntervalSince1970)
     @State private var scheduledAlertCount: Int?
@@ -361,6 +363,9 @@ struct AcademicTabView: View {
             if queuedHolidaySwaps {
                 queuedHolidaySwaps = false
                 showHolidaySwaps = true
+            } else if let pending = queuedEcosystemTab {
+                queuedEcosystemTab = nil
+                ecosystemSheetTab = pending
             }
         }) {
             if let currentContent = activeContent {
@@ -369,6 +374,7 @@ struct AcademicTabView: View {
                     reminderSettings: currentContent.reminderSettings,
                     scheduledAlertCount: scheduledAlertCount,
                     effectiveHolidaySwapCount: currentContent.effectiveHolidaySwaps.count,
+                    friendCount: currentContent.friendTimetables.count,
                     onUpdate: { prefs in
                         session.academicViewModel.onEvent(event: AcademicUiEventUpdateDisplayPrefs(prefs: prefs))
                     },
@@ -379,12 +385,44 @@ struct AcademicTabView: View {
                         queuedHolidaySwaps = true
                         showSettings = false
                     },
+                    onOpenCalendarExport: {
+                        queuedEcosystemTab = .calendar
+                        showSettings = false
+                    },
+                    onOpenShareAndCompare: {
+                        queuedEcosystemTab = currentContent.friendTimetables.isEmpty ? .share : .compare
+                        showSettings = false
+                    },
                     onUpdateReminders: { settings in
                         session.academicViewModel.onEvent(event: AcademicUiEventUpdateReminderSettings(settings: settings))
                     }
                 )
                 .environment(session)
                 .presentationDetents([.medium, .large])
+            }
+        }
+        .sheet(item: $ecosystemSheetTab) { tab in
+            if let currentContent = activeContent {
+                AcademicEcosystemSheetView(
+                    content: currentContent,
+                    initialTab: tab,
+                    onImportFriend: { shareCode, nicknameOverride in
+                        session.academicViewModel.onEvent(event: AcademicUiEventImportFriendTimetable(
+                            shareCode: shareCode,
+                            nicknameOverride: nicknameOverride
+                        ))
+                    },
+                    onRenameFriend: { id, nickname in
+                        session.academicViewModel.onEvent(event: AcademicUiEventRenameFriendTimetable(
+                            id: id,
+                            nickname: nickname
+                        ))
+                    },
+                    onRemoveFriend: { id in
+                        session.academicViewModel.onEvent(event: AcademicUiEventRemoveFriendTimetable(id: id))
+                    }
+                )
+                .presentationDetents([.large])
             }
         }
     }
