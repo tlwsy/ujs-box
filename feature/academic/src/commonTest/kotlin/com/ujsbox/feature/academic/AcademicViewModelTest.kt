@@ -1,6 +1,7 @@
 package com.ujsbox.feature.academic
 
 import com.ujsbox.core.common.DomainError
+import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusFailure
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +47,8 @@ class AcademicViewModelTest {
         // Content preset, week clamping, and JumpToToday
         viewModel.onEvent(AcademicUiEvent.DebugSetState(AcademicPreset.CONTENT))
         val initialContent = assertIs<AcademicUiState.Content>(viewModel.state.value)
+        assertFalse(initialContent.isOfflineCached || initialContent.isRefreshing || initialContent.needsReauth)
+        assertNull(initialContent.cachedAtEpochMillis)
         assertEquals(16, initialContent.selectedWeek)
         assertEquals(16, initialContent.currentRealWeek)
         assertEquals(16, initialContent.renderedWeek?.week)
@@ -148,6 +151,8 @@ class AcademicViewModelTest {
 
     private class FakeRepository : AcademicRepository {
         override val cacheScope = MutableStateFlow<String?>("one")
+        override val sessionState = MutableStateFlow<CampusAuthSessionState>(CampusAuthSessionState.Authenticated)
+        var lastIgnoreVpnConflict = false
         val overlays = mutableMapOf<Pair<String, AcademicTerm>, TimetableOverlayStoreData>()
         val friends = mutableMapOf<Pair<String, AcademicTerm>, List<SharedTimetable>>()
         var failFriends = false
@@ -200,6 +205,7 @@ class AcademicViewModelTest {
         override suspend fun cached(term: AcademicTerm): AcademicSnapshot? = cachedSnapshot
         override suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean): AcademicSnapshot {
             refreshCount++
+            lastIgnoreVpnConflict = ignoreVpnConflict
             refreshOverride?.let { return it(term) }
             fun course(id: String, title: String, credit: Double? = null) = CourseBlockSummary(id, title, "主楼", 1, 1, 2, credit = credit)
             fun grade(id: String, title: String, credit: Double) = GradeItem(id, title, term.displayLabel, credit, "良好", null, true)
@@ -330,7 +336,7 @@ class AcademicViewModelTest {
         }
     }
 
-    @Test fun loadingAndFailuresKeepOutputsButAccountSwitchAndLogoutClearThem() = runBlocking {
+    @Test fun refreshAndFailuresKeepContentAndOutputsButAccountSwitchAndLogoutClearThem() = runBlocking {
         withTimeout(5000) {
             val repo = FakeRepository()
             repo.savedReminders.value = CourseReminderSettings(enabled = true)
@@ -339,20 +345,19 @@ class AcademicViewModelTest {
             val snapshot = assertNotNull(vm.widgetSnapshot.value)
             val plan = vm.reminderPlan.value
             assertTrue(plan.alerts.isNotEmpty())
-            repo.cachedSnapshot = AcademicSnapshot(vm.content().selectedTerm, emptyList(), emptyList(), emptyList(), 0L)
             val gate = CompletableDeferred<Unit>()
             repo.refreshOverride = { gate.await(); throw CampusFailure(DomainError.NetworkUnavailable) }
             vm.onEvent(AcademicUiEvent.Refresh)
-            vm.state.first { it is AcademicUiState.Loading }
+            assertTrue(vm.content().isRefreshing)
             assertEquals(snapshot, vm.widgetSnapshot.value)
             assertEquals(plan, vm.reminderPlan.value)
             gate.complete(Unit)
-            vm.state.first { it is AcademicUiState.Error }
+            vm.state.first { it is AcademicUiState.Content && it.isOfflineCached && !it.isRefreshing }
             assertEquals(snapshot, vm.widgetSnapshot.value)
             assertEquals(plan, vm.reminderPlan.value)
             repo.refreshOverride = { throw CampusFailure(DomainError.VpnConflict("连接冲突", true)) }
             vm.onEvent(AcademicUiEvent.Refresh)
-            vm.state.first { it is AcademicUiState.VpnConflict }
+            vm.state.first { it is AcademicUiState.Content && "VPN" in it.inlineNotice.orEmpty() }
             assertEquals(snapshot, vm.widgetSnapshot.value)
             assertEquals(plan, vm.reminderPlan.value)
             repo.cacheScope.value = "two"
@@ -366,7 +371,7 @@ class AcademicViewModelTest {
             assertEquals(CourseReminderSettings(), vm.content().reminderSettings)
             assertNotNull(vm.widgetSnapshot.value)
             repo.cacheScope.value = null
-            vm.state.first { it is AcademicUiState.Error && it.error is DomainError.AuthExpired }
+            vm.state.first { it is AcademicUiState.Empty }
             assertNull(vm.widgetSnapshot.value)
             assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
         }
@@ -401,8 +406,11 @@ class AcademicViewModelTest {
         withTimeout(5000) {
             val repo = FakeRepository().apply { cacheScope.value = null }
             val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
-            vm.state.first { it is AcademicUiState.Error }
+            vm.reminderPlan.first { it.ready }
+            assertIs<AcademicUiState.Empty>(vm.state.value)
             assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
+            vm.onEvent(AcademicUiEvent.Refresh)
+            assertIs<DomainError.AuthExpired>(assertIs<AcademicUiState.Error>(vm.state.value).error)
             assertNull(vm.widgetSnapshot.value)
             assertEquals(0, repo.refreshCount)
         }
@@ -425,6 +433,174 @@ class AcademicViewModelTest {
     private val extra = CustomCourseEntry(title = " 晚自习 ", weekday = 1, firstPeriod = 9, weeks = listOf(17, 16, 0, 16, 31))
     private val rule = CourseOverrideRule("A|1|1", aliasTitle = "代数", customRoom = "三山楼", customToneIndex = 5, note = "作业")
     private val swap = HolidaySwapRule("2026-12-15", HolidaySwapKind.FOLLOW_WEEKDAY, 16, 1)
+
+    @Test fun localProfileSurvivesRestoreExpiryOfflineEditsAndLiveSync() = runBlocking {
+        withTimeout(5000) {
+            val term = AcademicTerm.forSemester(2026, "3")
+            val snapshot = AcademicSnapshot(term, listOf(vmCourse()), emptyList(), emptyList(), 123L)
+            val fresh = CompletableDeferred<AcademicSnapshot>()
+            val repo = FakeRepository().apply {
+                sessionState.value = CampusAuthSessionState.SignedOut
+                cachedSnapshot = snapshot
+                savedReminders.value = CourseReminderSettings(enabled = true)
+                refreshOverride = { fresh.await() }
+            }
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday - 4 * 3600 }
+            vm.state.first { it is AcademicUiState.Content }
+            assertTrue(vm.content().isOfflineCached)
+            assertFalse(vm.content().needsReauth || vm.content().isRefreshing)
+            assertEquals(123L, vm.content().cachedAtEpochMillis)
+            val widget = assertNotNull(vm.widgetSnapshot.value)
+            val plan = vm.reminderPlan.value
+            assertTrue(plan.alerts.isNotEmpty())
+            assertEquals(0, repo.refreshCount)
+            vm.onEvent(AcademicUiEvent.SelectWeek(7))
+            repo.sessionState.value = CampusAuthSessionState.Expired
+            vm.state.first { it is AcademicUiState.Content && it.needsReauth }
+            assertEquals(7, vm.content().selectedWeek)
+            assertEquals(widget, vm.widgetSnapshot.value)
+            assertEquals(plan, vm.reminderPlan.value)
+            vm.onEvent(AcademicUiEvent.CalibrateCurrentWeek(16))
+            vm.onEvent(AcademicUiEvent.SaveCustomCourse(extra))
+            vm.onEvent(AcademicUiEvent.UpsertCourseOverride(rule))
+            vm.onEvent(AcademicUiEvent.SaveHolidaySwap(swap))
+            vm.onEvent(AcademicUiEvent.ImportFriendTimetable(friendCode()))
+            vm.onEvent(AcademicUiEvent.UpdateDisplayPrefs(TimetableDisplayPrefs(showExamOverlay = false)))
+            vm.onEvent(AcademicUiEvent.JumpToToday)
+            vm.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+            val edited = vm.content()
+            assertTrue(edited.isOfflineCached && edited.needsReauth && !edited.isRefreshing)
+            assertEquals(123L, edited.cachedAtEpochMillis)
+            assertEquals(edited.overlay, repo.overlays["one" to term])
+            assertEquals(edited.friendTimetables, repo.friends["one" to term])
+            assertEquals(CalendarSource.USER_CALIBRATED, repo.savedCalendar.value?.source)
+            assertEquals(0, repo.refreshCount)
+            repo.sessionState.value = CampusAuthSessionState.Authenticated
+            vm.state.first { it is AcademicUiState.Content && it.isRefreshing }
+            vm.onEvent(AcademicUiEvent.SelectWeek(10))
+            assertFalse(vm.content().needsReauth)
+            assertTrue(vm.content().isRefreshing && vm.content().isOfflineCached)
+            assertEquals(123L, vm.content().cachedAtEpochMillis)
+            fresh.complete(snapshot.copy(updatedAtEpochMillis = 321L))
+            vm.state.first { it is AcademicUiState.Content && !it.isRefreshing }
+            val synced = vm.content()
+            assertFalse(synced.isOfflineCached || synced.needsReauth)
+            assertEquals(321L, synced.cachedAtEpochMillis)
+            assertEquals(10, synced.selectedWeek)
+            assertEquals(edited.overlay, synced.overlay)
+            assertEquals(edited.calendarState, synced.calendarState)
+            assertEquals(edited.friendTimetables, synced.friendTimetables)
+            assertEquals(edited.displayPrefs, synced.displayPrefs)
+            vm.onEvent(AcademicUiEvent.SelectTerm(2026, "3"))
+            assertEquals(1, repo.refreshCount)
+        }
+    }
+
+    @Test fun cachedFailuresStayInlineAndManualRetriesKeepContentEvenWhenExpired() = runBlocking {
+        withTimeout(5000) {
+            val term = AcademicTerm.forSemester(2026, "3")
+            val repo = FakeRepository().apply {
+                sessionState.value = CampusAuthSessionState.Expired
+                cachedSnapshot = AcademicSnapshot(term, listOf(vmCourse()), emptyList(), emptyList(), 123L)
+            }
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Content && it.needsReauth }
+            val errors = listOf(DomainError.AuthExpired("过期"), DomainError.VpnConflict("冲突", true),
+                DomainError.NetworkUnavailable, DomainError.Timeout, DomainError.ParseFailure("解析失败"),
+                DomainError.HttpFailure(503, "服务不可用"), DomainError.Unknown("未知"))
+            for ((i, error) in errors.withIndex()) {
+                val gate = CompletableDeferred<Unit>()
+                repo.refreshOverride = { gate.await(); throw CampusFailure(error) }
+                val event = when (i) {
+                    1 -> AcademicUiEvent.RetryAfterVpnConflict
+                    2 -> AcademicUiEvent.IgnoreVpnConflictAndRetry
+                    else -> AcademicUiEvent.Refresh
+                }
+                vm.onEvent(event)
+                assertTrue(vm.content().isRefreshing)
+                assertEquals(i == 2, repo.lastIgnoreVpnConflict)
+                gate.complete(Unit)
+                vm.state.first { it is AcademicUiState.Content && !it.isRefreshing }
+                val local = vm.content()
+                assertTrue(local.isOfflineCached && local.needsReauth)
+                assertEquals(123L, local.cachedAtEpochMillis)
+                assertEquals(listOf(vmCourse()), local.courses)
+                val expected = when (error) {
+                    is DomainError.AuthExpired -> "校内认证已过期"
+                    is DomainError.VpnConflict -> "VPN"
+                    else -> "刷新失败"
+                }
+                assertContains(assertNotNull(local.inlineNotice), expected)
+            }
+            repo.refreshOverride = { throw CampusFailure(DomainError.AuthExpired("过期")) }
+            repo.sessionState.value = CampusAuthSessionState.Authenticated
+            vm.state.first { it is AcademicUiState.Content && "认证已过期" in it.inlineNotice.orEmpty() }
+            assertTrue(vm.content().needsReauth)
+            repo.refreshOverride = { throw CampusFailure(DomainError.NetworkUnavailable) }
+            vm.onEvent(AcademicUiEvent.Refresh)
+            assertFalse(vm.content().needsReauth)
+            assertTrue(vm.content().isOfflineCached)
+        }
+    }
+
+    @Test fun expiredProfileCanStartWithLocalEditsAndRevalidateWithoutDuplicateSync() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository().apply { sessionState.value = CampusAuthSessionState.Expired }
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Error && it.error is DomainError.AuthExpired }
+            vm.onEvent(AcademicUiEvent.SaveCustomCourse(extra))
+            vm.onEvent(AcademicUiEvent.ImportFriendTimetable(friendCode()))
+            assertTrue(vm.content().isOfflineCached && vm.content().needsReauth)
+            assertNull(vm.content().cachedAtEpochMillis)
+            assertEquals(1, vm.content().friendTimetables.size)
+            assertEquals(0, repo.refreshCount)
+            val gate = CompletableDeferred<Unit>()
+            repo.refreshOverride = { term ->
+                repo.sessionState.value = CampusAuthSessionState.Authenticated
+                gate.await()
+                AcademicSnapshot(term, listOf(vmCourse()), emptyList(), emptyList(), 42L)
+            }
+            vm.onEvent(AcademicUiEvent.Refresh)
+            assertTrue(vm.content().isRefreshing)
+            gate.complete(Unit)
+            vm.state.first { it is AcademicUiState.Content && !it.isRefreshing }
+            assertFalse(vm.content().isOfflineCached || vm.content().needsReauth)
+            assertEquals(1, repo.refreshCount)
+            assertEquals(1, vm.content().overlay.customCourses.size)
+            assertEquals(1, vm.content().friendTimetables.size)
+            repo.refreshOverride = {
+                repo.sessionState.value = CampusAuthSessionState.Expired
+                throw CampusFailure(DomainError.AuthExpired("过期"))
+            }
+            vm.onEvent(AcademicUiEvent.Refresh)
+            vm.state.first { it is AcademicUiState.Content && it.needsReauth && !it.isRefreshing }
+            assertContains(assertNotNull(vm.content().inlineNotice), "校内认证已过期")
+            assertEquals(42L, vm.content().cachedAtEpochMillis)
+            assertEquals(2, repo.refreshCount)
+        }
+    }
+
+    @Test fun emptyProfileWaitsForAuthenticationAndOnlyThenShowsNetworkFailures() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository().apply { sessionState.value = CampusAuthSessionState.SignedOut }
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            repo.sessionState.subscriptionCount.first { it > 0 }
+            assertIs<AcademicUiState.Empty>(vm.state.value)
+            repo.sessionState.value = CampusAuthSessionState.Expired
+            vm.state.first { it is AcademicUiState.Error && it.error is DomainError.AuthExpired }
+            assertEquals(0, repo.refreshCount)
+            val gate = CompletableDeferred<Unit>()
+            repo.refreshOverride = { gate.await(); throw CampusFailure(DomainError.VpnConflict("冲突", true)) }
+            repo.sessionState.value = CampusAuthSessionState.Authenticated
+            vm.state.first { it is AcademicUiState.Loading }
+            gate.complete(Unit)
+            vm.state.first { it is AcademicUiState.VpnConflict }
+            repo.refreshOverride = { throw CampusFailure(DomainError.AuthExpired("过期")) }
+            vm.onEvent(AcademicUiEvent.RetryAfterVpnConflict)
+            vm.state.first { it is AcademicUiState.Error && it.error is DomainError.AuthExpired }
+            assertEquals(2, repo.refreshCount)
+        }
+    }
 
     @Test fun refreshAndOfflineFallbackRetainEditsAndCalendarResetKeepsSwaps() = runBlocking {
         withTimeout(5000) {
@@ -577,7 +753,7 @@ class AcademicViewModelTest {
             assertEquals(active, repo.overlays["one" to vm.content().selectedTerm])
             assertEquals("另一个账号", repo.overlays["two" to vm.content().selectedTerm]?.customCourses?.single()?.title)
             repo.cacheScope.value = null
-            vm.state.first { it is AcademicUiState.Error }
+            vm.state.first { it is AcademicUiState.Empty }
             assertNull(vm.widgetSnapshot.value)
         }
     }
@@ -692,7 +868,7 @@ class AcademicViewModelTest {
             assertEquals(saved, repo.friends["one" to term])
             assertEquals("另一个账号", repo.friends["two" to term]?.single()?.nickname)
             repo.cacheScope.value = null
-            vm.state.first { it is AcademicUiState.Error }
+            vm.state.first { it is AcademicUiState.Empty }
             repo.cachedSnapshot = AcademicSnapshot(term, listOf(vmCourse()), emptyList(), emptyList(), 1L)
             repo.refreshOverride = { throw CampusFailure(DomainError.NetworkUnavailable) }
             repo.cacheScope.value = "one"

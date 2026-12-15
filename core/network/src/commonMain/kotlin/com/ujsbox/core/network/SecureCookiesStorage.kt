@@ -17,7 +17,8 @@ data class StoredCookieTiming(val serverUpdatedAtMillis: Long, val remainingMill
 class SecureCookiesStorage(
     private val secureStorage: SecureStorage, val storageNamespace: StorageNamespace,
     private val key: String = "http_cookies", private val clockMillis: () -> Long = { GMTDate().timestamp },
-    private val sharedCookieDomains: Set<String> = emptySet()
+    private val sharedCookieDomains: Set<String> = emptySet(),
+    private val persistSessionCookiesTtlMillis: Long? = null,
 ) : CookiesStorage {
     @Serializable private data class Entry(val name: String, val value: String, val encoding: String,
         val domain: String, val hostOnly: Boolean, val path: String, val secure: Boolean,
@@ -78,7 +79,8 @@ class SecureCookiesStorage(
         val path = cookie.path?.takeIf { it.startsWith('/') } ?: requestUrl.encodedPath.substringBeforeLast('/', "").ifEmpty { "/" }
         val rest = active().filterNot { it.name == cookie.name && it.domain == domain && it.path == path }
         val now = clockMillis()
-        val expires = cookie.maxAge?.let { now + it.toLong() * 1000L } ?: cookie.expires?.timestamp
+        val explicitExpires = cookie.maxAge?.let { now + it.toLong() * 1000L } ?: cookie.expires?.timestamp
+        val expires = explicitExpires ?: persistSessionCookiesTtlMillis?.takeIf { it > 0L }?.let { now + it }
         replace(if (expires != null && expires <= now) rest else rest + Entry(cookie.name, cookie.value,
             cookie.encoding.name, domain, cookie.domain == null, path, cookie.secure, cookie.httpOnly, expires,
             serverUpdatedAtMillis = if (fromServer) now else 0L))

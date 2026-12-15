@@ -23,13 +23,13 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     override val sessionRoute: CampusNetworkMode get() = if (mode.value == CampusNetworkMode.AUTO &&
         verifiedSession.value?.route == CampusNetworkMode.WEBVPN) CampusNetworkMode.WEBVPN else mode.value
     private val ui = MutableStateFlow<CampusAuthUiState>(CampusAuthUiState.SignedOut("", mode.value, null))
-    // A random per-login key keeps account identifiers out of the offline database.
+    // A random local profile key keeps account identifiers out of the offline database.
     private val scopeId by lazy { MutableStateFlow(storage.read(ns, "academicCacheScope")) }
     override val cacheScope get() = scopeId.asStateFlow()
     private fun forgetScope() {
-        verifiedSession.value = null
         scopeId.value = null
         storage.delete(ns, "academicCacheScope")
+        storage.delete(ns, "lastScopeStudentId")
     }
     override val state = session.asStateFlow()
     override val networkMode = mode.asStateFlow()
@@ -66,7 +66,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         val form: CasLoginForm
         if (pending == null) {
             // A new account must never inherit a previous account's SSO session.
-            clearSession(rememberAccount)
+            clearTransientAuth(rememberAccount, forgetCacheScope = false)
             page = http.get(loginUrl, mode.value, ignoreVpnConflict).checked()
             http.casPage(page)
             form = CasLoginFormParser.parse(page.body) ?: protocolFailure()
@@ -97,18 +97,26 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         if (rememberAccount) storage.write(ns, "savedStudentId", id) else storage.delete(ns, "savedStudentId")
         authenticated(id, route)
     }
-    private suspend fun clearSession(rememberAccount: Boolean) {
+    private suspend fun clearTransientAuth(rememberAccount: Boolean, forgetCacheScope: Boolean) {
         monitor.reset()
         challenge = null
         session.value = CampusAuthSessionState.SignedOut
-        forgetScope()
+        verifiedSession.value = null
+        if (forgetCacheScope) forgetScope() else retainLegacyOwner()
         storage.delete(ns, "sessionStudentId")
         cookies.clear()
         if (!rememberAccount) storage.delete(ns, "savedStudentId")
     }
 
+    // Before the first expiry/login after an upgrade, the only owner record is the live session.
+    private fun retainLegacyOwner() {
+        if (scopeId.value != null && storage.read(ns, "lastScopeStudentId") == null) {
+            storage.read(ns, "sessionStudentId")?.let { storage.write(ns, "lastScopeStudentId", it) }
+        }
+    }
+
     override suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean) = action("打开网页认证") {
-        clearSession(rememberAccount)
+        clearTransientAuth(rememberAccount, forgetCacheScope = false)
         val id = studentId.trim()
         ui.value = CampusAuthUiState.SigningIn(id, mode.value)
         val page = http.get(webLoginServiceUrl, mode.value, ignoreVpnConflict).checked()
@@ -131,7 +139,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
 
     override suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean,
         landingUrl: String, capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean) = action {
-        clearSession(rememberAccount)
+        clearTransientAuth(rememberAccount, forgetCacheScope = false)
         val id = studentId.trim()
         ui.value = CampusAuthUiState.SigningIn(id, mode.value)
         var verified = false
@@ -144,7 +152,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
             if (imported.isEmpty() || verifySession(route, ignoreVpnConflict) != SessionCheck.VALID) {
                 throw CampusFailure(DomainError.AuthExpired("未检测到有效的校内认证会话，请在网页完成滑动验证并登录后重试"))
             }
-            val resolvedId = id.ifEmpty { "校内已认证账号" }
+            val resolvedId = id.ifEmpty { ANONYMOUS_WEB_LABEL }
             storage.write(ns, "sessionStudentId", resolvedId)
             if (rememberAccount && id.isNotEmpty()) storage.write(ns, "savedStudentId", id)
             authenticated(resolvedId, route)
@@ -153,7 +161,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         } finally {
             if (!verified) withContext(NonCancellable) {
                 diagnostics?.record("CampusAuth", "网页认证未完成", DiagnosticLogLevel.WARN)
-                clearSession(rememberAccount)
+                clearTransientAuth(rememberAccount, forgetCacheScope = false)
             }
         }
     }
@@ -167,6 +175,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     } }
 
     private companion object {
+        const val ANONYMOUS_WEB_LABEL = "校内已认证账号"
         val cookieToken = Regex("""[!#$%&'*+.^_`|~0-9a-zA-Z-]+""")
         val cookieDomain = Regex("""(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*ujs\.edu\.cn""")
     }
@@ -209,12 +218,18 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     }
     private suspend fun hasGrant(address: String) = cookies.get(Url(address)).any { it.name.equals("CASTGC", true) && it.value.isNotBlank() }
     private suspend fun authenticated(id: String, route: CampusNetworkMode) {
-        verifiedSession.value = Verification(route)
-        if (scopeId.value == null) {
-            scopeId.value = storage.read(ns, "academicCacheScope") ?: secureRandomBytes(16).toHexString().also {
-                storage.write(ns, "academicCacheScope", it)
-            }
+        val existingScope = scopeId.value ?: storage.read(ns, "academicCacheScope")
+        val previousOwner = storage.read(ns, "lastScopeStudentId")
+        val isDifferentConcreteAccount = previousOwner != null && previousOwner != ANONYMOUS_WEB_LABEL &&
+            id != ANONYMOUS_WEB_LABEL && previousOwner != id
+        val scope = if (existingScope == null || isDifferentConcreteAccount) secureRandomBytes(16).toHexString()
+            else existingScope
+        storage.write(ns, "academicCacheScope", scope)
+        if (id != ANONYMOUS_WEB_LABEL || previousOwner == null || scope != existingScope) {
+            storage.write(ns, "lastScopeStudentId", id)
         }
+        scopeId.value = scope
+        verifiedSession.value = Verification(route)
         session.value = CampusAuthSessionState.Authenticated
         ui.value = CampusAuthUiState.Authenticated(id, mode.value)
         monitor.verified(route)
@@ -263,14 +278,14 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
                 return
             }
             if (available.size > routes.size) {
-                // A manual route switch is not a logout. Hide the old scope until CAS confirms it again.
+                // The other route and the local academic profile remain available.
                 verifiedSession.value = null
-                scopeId.value = null
                 session.value = CampusAuthSessionState.SignedOut
                 ui.value = CampusAuthUiState.SignedOut(savedStudentId(), mode.value, "当前线路未登录，可切回自动模式重新校验")
                 return
             }
-            forgetScope()
+            verifiedSession.value = null
+            retainLegacyOwner()
             monitor.expired(rejectedByCas = routes.isNotEmpty())
             storage.delete(ns, "sessionStudentId"); cookies.clear()
             session.value = CampusAuthSessionState.Expired
@@ -299,11 +314,8 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         return null
     }
     override fun signOut() = runBlocking { action("退出认证") {
-        monitor.reset()
-        challenge = null
-        session.value = CampusAuthSessionState.SignedOut
-        forgetScope()
-        cookies.clear(); storage.clear(ns)
+        clearTransientAuth(rememberAccount = false, forgetCacheScope = true)
+        storage.clear(ns)
         diagnostics?.record("CampusAuth", "已退出校园认证")
         ui.value = CampusAuthUiState.SignedOut("", mode.value, null)
     } }

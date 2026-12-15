@@ -348,7 +348,7 @@ fun CampusAuthSheet(
                 }
 
                 Text(
-                    text = "仅清除校内鉴权域凭据与 Cookie，不影响第三方生活服务。",
+                    text = "退出将清除校内凭据、Cookie 与本机课表绑定（切换校内账号前请先退出），不影响第三方生活服务。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

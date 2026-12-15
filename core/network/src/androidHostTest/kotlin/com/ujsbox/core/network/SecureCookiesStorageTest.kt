@@ -6,6 +6,28 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class SecureCookiesStorageTest {
+    @Test fun optedInSessionRenewalSurvivesReopenUntilTtlDeletionOrClear() = runBlocking {
+        val store = InMemorySecureStorage()
+        var now = 10_000L
+        fun jar() = SecureCookiesStorage(store, StorageNamespace.SCHOOL_AUTH,
+            clockMillis = { now }, persistSessionCookiesTtlMillis = 5_000L)
+        val url = Url("https://pass.ujs.edu.cn/cas/login")
+        val session = Cookie("auth", "fixture", secure = true)
+        jar().importCookie(url, session.copy(maxAge = 100))
+        jar().addCookie(url, session)
+        now += 4_999L
+        assertEquals(StoredCookieTiming(10_000, 1), jar().timingFor(url, "auth"))
+        assertEquals("auth", jar().get(url).single().name)
+        now++
+        assertTrue(jar().get(url).isEmpty())
+        jar().addCookie(url, session)
+        jar().addCookie(url, session.copy(maxAge = 0))
+        assertTrue(jar().get(url).isEmpty())
+        jar().addCookie(url, session)
+        jar().clear()
+        assertTrue(jar().get(url).isEmpty())
+    }
+
     @Test fun cookieTimingIsReadOnlyAndDistinguishesImportsFromServerWrites() = runBlocking {
         val store = InMemorySecureStorage()
         var now = 1_000L

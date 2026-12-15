@@ -19,10 +19,15 @@ import java.io.IOException
 import kotlin.test.*
 
 class Phase3SchoolRepositoryTest {
-    private class Fixture(vpn: Boolean = false, handler: MockRequestHandler) : AutoCloseable {
+    private class Fixture(
+        vpn: Boolean = false,
+        val store: InMemorySecureStorage = InMemorySecureStorage().apply {
+            write(StorageNamespace.SCHOOL_AUTH, "academicCacheScope", "fixture-scope")
+        },
+        handler: MockRequestHandler,
+    ) : AutoCloseable {
         private val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also { UjsBoxCache.Schema.create(it) }
         val cache = NamespacedCacheStore(driver)
-        private val store = InMemorySecureStorage().apply { write(StorageNamespace.SCHOOL_AUTH, "academicCacheScope", "fixture-scope") }
         var now = System.currentTimeMillis()
         val jar = SecureCookiesStorage(store, StorageNamespace.SCHOOL_AUTH, clockMillis = { now }, sharedCookieDomains = setOf("ujs.edu.cn"))
         private val http = HttpClient(MockEngine(handler)) { followRedirects = false; install(HttpCookies) { storage = jar } }
@@ -42,6 +47,75 @@ class Phase3SchoolRepositoryTest {
             listOf(SyncedWebCookie("CASTGC", "fixture", "pass.ujs.edu.cn", "/cas", true, true)))
         assertEquals(CampusAuthSessionState.Authenticated, auth.state.value)
         return assertNotNull(auth.cacheScope.value)
+    }
+
+    @Test fun expiredRestartDisplaysLocalSqliteProfileAndAnonymousLoginResyncsIt() = runBlocking {
+        withTimeout(10000) {
+            var rejectCas = false
+            var timetableQueries = 0
+            val handler: MockRequestHandler = { req ->
+                when {
+                    req.url.host == "pass.ujs.edu.cn" -> if (rejectCas) respond("", HttpStatusCode.Unauthorized)
+                        else respond("登录成功")
+                    req.url.encodedPath == "/sso/jziotlogin" -> respond("ok")
+                    "kbcx" in req.url.encodedPath -> {
+                        timetableQueries++
+                        respond("""{"kbList":[{"kcmc":"课表$timetableQueries","jcs":"1-2","xqj":1,"zcd":"1-30周"}]}""")
+                    }
+                    else -> respond("""{"items":[]}""")
+                }
+            }
+            Fixture(store = InMemorySecureStorage(), handler = handler).use { first ->
+                val scope = first.login()
+                val current = AcademicUiState.Content(1, emptyList()).selectedTerm
+                val original = first.academic.refresh(current)
+                val calendar = UjsAcademicCalendar.defaultConfigFor(current).copy(
+                    firstMondayIso = UjsAcademicCalendar.calibrateFirstMondayFromCurrentWeek(3),
+                    source = CalendarSource.USER_CALIBRATED,
+                )
+                val overlay = TimetableOverlayStoreData(customCourses = listOf(
+                    CustomCourseEntry("custom:1", "自习", weekday = 3, firstPeriod = 5),
+                ))
+                first.academic.writeCalendar(scope, current, calendar)
+                first.academic.writeOverlay(scope, current, overlay)
+                first.academic.writeReminderSettings(scope, CourseReminderSettings(enabled = true))
+                // Reopen the encrypted jar and auth clients against the same persisted SQLite data.
+                Fixture(store = first.store, handler = handler).use { restarted ->
+                    val academic = DefaultAcademicRepository(restarted.session, first.cache)
+                    rejectCas = true
+                    restarted.auth.restoreSession()
+                    assertEquals(CampusAuthSessionState.Expired, academic.sessionState.value)
+                    assertEquals(scope, academic.cacheScope.value)
+                    val vm = AcademicViewModel(academic)
+                    val offline = assertIs<AcademicUiState.Content>(vm.state.first { it is AcademicUiState.Content })
+                    assertTrue(offline.isOfflineCached && offline.needsReauth && !offline.isRefreshing)
+                    assertEquals(original.updatedAtEpochMillis, offline.cachedAtEpochMillis)
+                    assertEquals("课表1", offline.courses.single().title)
+                    assertEquals(overlay, offline.overlay)
+                    assertEquals(3, vm.widgetSnapshot.value?.currentWeek)
+                    assertTrue(vm.reminderPlan.value.alerts.isNotEmpty())
+                    assertEquals(1, timetableQueries)
+                    rejectCas = false
+                    restarted.auth.completeWebLogin("", false, false, "https://pass.ujs.edu.cn/cas/login",
+                        listOf(SyncedWebCookie("CASTGC", "fixture", "pass.ujs.edu.cn", "/cas", true, true)))
+                    assertEquals(scope, academic.cacheScope.value)
+                    val live = assertIs<AcademicUiState.Content>(vm.state.first {
+                        it is AcademicUiState.Content && !it.isOfflineCached && !it.isRefreshing
+                    })
+                    assertFalse(live.needsReauth)
+                    assertEquals("课表2", live.courses.single().title)
+                    assertEquals(2, timetableQueries)
+                    assertEquals(overlay, live.overlay)
+                    assertEquals(calendar.firstMondayIso, live.calendarState?.firstMondayIso)
+                    assertEquals(CalendarSource.USER_CALIBRATED, live.calendarState?.source)
+                    restarted.auth.signOut()
+                    vm.state.first { it is AcademicUiState.Empty }
+                    assertNull(vm.widgetSnapshot.value)
+                    assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
+                    assertNull(academic.cached(current))
+                }
+            }
+        }
     }
 
     @Test fun academicReadReestablishesServiceOnceWithoutChangingCacheScope() = runBlocking {
@@ -89,7 +163,11 @@ class Phase3SchoolRepositoryTest {
                 assertContains(error.userMessage, if (casExpired) "重新认证" else "教务系统")
                 assertEquals(2, checks)
                 assertEquals(if (casExpired) 1 else 2, entries)
-                assertEquals(if (casExpired) null else scope, f.session.cacheScope.value)
+                assertEquals(scope, f.session.cacheScope.value)
+                if (casExpired) {
+                    assertEquals(CampusAuthSessionState.Expired, f.session.sessionState.value)
+                    assertTrue(f.jar.get(Url("https://pass.ujs.edu.cn/cas/login")).isEmpty())
+                }
                 assertEquals(if (casExpired) CampusAuthSessionState.Expired else CampusAuthSessionState.Authenticated, f.auth.state.value)
             }
         }
@@ -370,11 +448,13 @@ class Phase3SchoolRepositoryTest {
         Fixture { req ->
             httpRequests++
             when {
+                req.url.host == "pass.ujs.edu.cn" -> respond("登录成功")
                 "kbcx" in req.url.encodedPath -> respond("""{"kbList":[{"kcmc":"算法","cdmc":"三江楼","jcs":"1-2","xqj":1,"zcd":"1-30周"}]}""")
                 "cjcx" in req.url.encodedPath -> respond("""{"items":[{"kch":"CS1","kcmc":"算法","xf":"3.0","cj":95,"jd":"4.5"}],"totalPage":1}""")
                 else -> respond("""{"items":[{"kch":"CS1","kcmc":"算法","kssj":"第18周","cdmc":"三江楼","zwh":"08"}],"totalPage":1}""")
             }
         }.use { f ->
+            f.login()
             val vm = AcademicViewModel(f.academic)
             val initial = withTimeout(3000) {
                 assertIs<AcademicUiState.Content>(vm.state.first { it is AcademicUiState.Content })

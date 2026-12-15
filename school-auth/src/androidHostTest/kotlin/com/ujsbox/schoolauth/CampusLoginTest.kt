@@ -187,13 +187,71 @@ class CampusLoginTest {
             assertEquals(scope, f.repo.cacheScope.value)
             f.repo.restoreSession()
             assertEquals(CampusAuthSessionState.Expired, f.repo.state.value)
-            assertNull(f.repo.cacheScope.value)
+            assertEquals(scope, f.repo.cacheScope.value)
             assertTrue(f.cookies.get(Url(url)).isEmpty())
             assertEquals("fixture", f.repo.savedStudentId())
         }
     }
 
-    @Test fun manualSwitchToUnusedRouteHidesScopeWithoutDeletingTheOtherLogin() = runBlocking {
+    @Test fun profileSurvivesExpiryAndAnonymousWebLoginButRotatesForDifferentOwner() = runBlocking {
+        val ns = StorageNamespace.SCHOOL_AUTH
+        var expired = false
+        Fixture { if (expired) respond("", HttpStatusCode.Unauthorized) else respond("登录成功") }.use { f ->
+            suspend fun signIn(id: String): String {
+                f.repo.completeWebLogin(id, false, false, url,
+                    listOf(SyncedWebCookie("CASTGC", "fixture", "pass.ujs.edu.cn", "/cas", true, true)))
+                assertEquals(CampusAuthSessionState.Authenticated, f.repo.state.value)
+                return assertNotNull(f.repo.cacheScope.value)
+            }
+            val scope = signIn("fixture-a")
+            for (next in listOf("fixture-a", "", "校内已认证账号")) {
+                expired = true
+                assertIs<DomainError.AuthExpired>(assertFailsWith<CampusFailure> {
+                    f.repo.revalidateSession(scope, CampusNetworkMode.AUTO, false)
+                }.error)
+                assertEquals(CampusAuthSessionState.Expired, f.repo.state.value)
+                assertTrue(f.cookies.get(Url(url)).isEmpty())
+                assertNull(f.storage.read(ns, "sessionStudentId"))
+                assertEquals(scope, f.storage.read(ns, "academicCacheScope"))
+                assertIs<DomainError.AuthExpired>(assertFailsWith<CampusFailure> {
+                    f.repo.revalidateSession(scope, CampusNetworkMode.AUTO, false)
+                }.error)
+                expired = false
+                assertEquals(scope, signIn(next))
+                assertEquals("fixture-a", f.storage.read(ns, "lastScopeStudentId"))
+            }
+            assertNotEquals(scope, signIn("fixture-b"))
+            assertEquals("fixture-b", f.storage.read(ns, "lastScopeStudentId"))
+            f.repo.signOut()
+            assertNull(f.repo.cacheScope.value)
+            assertNull(f.storage.read(ns, "academicCacheScope"))
+            assertNull(f.storage.read(ns, "lastScopeStudentId"))
+            assertNotEquals(scope, signIn("fixture-a"))
+        }
+    }
+
+    @Test fun cancelledOrRejectedWebLoginRetainsPreviousProfile() = runBlocking {
+        var showForm = false
+        Fixture { respond(if (showForm) form else "登录成功") }.use { f ->
+            val imported = listOf(SyncedWebCookie("CASTGC", "fixture", "pass.ujs.edu.cn", "/cas", true, true))
+            f.repo.completeWebLogin("fixture-a", false, false, url, imported)
+            val scope = assertNotNull(f.repo.cacheScope.value)
+            showForm = true
+            f.repo.openWebLogin("", false, false)
+            assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value)
+            assertEquals(scope, f.repo.cacheScope.value)
+            f.repo.cancelWebLogin()
+            assertEquals(CampusAuthSessionState.SignedOut, f.repo.state.value)
+            assertEquals(scope, f.repo.cacheScope.value)
+            f.repo.completeWebLogin("fixture-b", false, false, url, imported)
+            assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value)
+            assertEquals(scope, f.repo.cacheScope.value)
+            assertTrue(f.cookies.get(Url(url)).isEmpty())
+            assertEquals("fixture-a", f.storage.read(StorageNamespace.SCHOOL_AUTH, "lastScopeStudentId"))
+        }
+    }
+
+    @Test fun manualSwitchToUnusedRouteKeepsScopeWithoutDeletingTheOtherLogin() = runBlocking {
         var checks = 0
         Fixture { req ->
             assertEquals("pass.ujs.edu.cn", req.url.host)
@@ -204,7 +262,7 @@ class CampusLoginTest {
             val scope = assertNotNull(f.repo.cacheScope.value)
             f.repo.setNetworkMode(CampusNetworkMode.WEBVPN)
             assertEquals(CampusAuthSessionState.SignedOut, f.repo.state.value)
-            assertNull(f.repo.cacheScope.value)
+            assertEquals(scope, f.repo.cacheScope.value)
             assertEquals(1, checks)
             f.repo.setNetworkMode(CampusNetworkMode.AUTO)
             assertEquals(2, checks)
@@ -328,6 +386,13 @@ class CampusLoginTest {
             f.repo.login("fixture-id", "fixture-password", true, null)
             assertIs<CampusAuthUiState.Authenticated>(f.repo.authUiState.value)
             assertEquals("fixture-id", f.repo.savedStudentId())
+            val scope = assertNotNull(f.repo.cacheScope.value)
+            f.cookies.clear()
+            f.repo.restoreSession()
+            assertEquals(CampusAuthSessionState.Expired, f.repo.state.value)
+            f.repo.login("fixture-id", "fixture-password", true, null)
+            assertEquals(CampusAuthSessionState.Authenticated, f.repo.state.value)
+            assertEquals(scope, f.repo.cacheScope.value)
             f.repo.signOut(); assertIs<CampusAuthUiState.SignedOut>(f.repo.authUiState.value)
             assertTrue(f.cookies.get(Url(url)).isEmpty()); assertEquals("", f.repo.savedStudentId())
             assertEquals("retained", f.storage.read(StorageNamespace.QUZHI, "unrelated"))
@@ -415,7 +480,10 @@ class CampusLoginTest {
     @Test fun expiredSessionDoesNotRestoreFromLocalIdAlone(): Unit = runBlocking {
         Fixture { respond(form) }.use { f ->
             f.storage.write(StorageNamespace.SCHOOL_AUTH, "sessionStudentId", "fixture")
+            f.storage.write(StorageNamespace.SCHOOL_AUTH, "academicCacheScope", "legacy-scope")
             f.repo.restoreSession()
+            assertEquals("legacy-scope", f.repo.cacheScope.value)
+            assertEquals("fixture", f.storage.read(StorageNamespace.SCHOOL_AUTH, "lastScopeStudentId"))
             assertEquals(CampusAuthSessionState.Expired, f.repo.state.value)
             assertIs<CampusAuthUiState.SignedOut>(f.repo.authUiState.value)
         }

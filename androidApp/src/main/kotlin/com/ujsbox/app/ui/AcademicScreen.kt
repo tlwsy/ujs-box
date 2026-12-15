@@ -29,6 +29,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -41,6 +42,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -83,6 +85,7 @@ import com.ujsbox.app.design.UjsTimetableMetrics
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.UjsVpnConflictStateView
 import com.ujsbox.app.design.tabularNumbers
+import com.ujsbox.core.common.DomainError
 import com.ujsbox.feature.academic.AcademicPreset
 import com.ujsbox.feature.academic.AcademicTab
 import com.ujsbox.feature.academic.AcademicTerm
@@ -113,6 +116,10 @@ import com.ujsbox.feature.academic.UjsClassSchedule
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 
 private val AcademicTermOptions: List<AcademicTerm> = listOf(
@@ -129,6 +136,8 @@ private val AcademicTermOptions: List<AcademicTerm> = listOf(
 fun AcademicScreen(
     viewModel: AcademicViewModel,
     modifier: Modifier = Modifier,
+    hasLocalCampusScope: Boolean = true,
+    onOpenAuthSheet: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var selectedItem by remember { mutableStateOf<RenderedCourseItem?>(null) }
@@ -164,29 +173,39 @@ fun AcademicScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                UjsEmptyStateView(
-                    iconRes = R.drawable.ic_calendar_today,
-                    title = "当前学期暂无教务数据",
-                    description = "请先通过右上角登录校内统一身份认证后刷新教务信息（课表、成绩与考试安排）。",
-                    actionLabel = "刷新教务数据",
-                    onAction = { viewModel.onEvent(AcademicUiEvent.Refresh) },
-                )
-                OutlinedButton(
-                    onClick = {
-                        editingCustomCourse = null
-                        showCustomCourseEditor = true
-                    },
-                    shape = UjsRadius.capsuleShape,
-                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                ) {
-                    Text("手动添加日程")
-                }
-                OutlinedButton(
-                    onClick = { showWeekPicker = true },
-                    shape = UjsRadius.capsuleShape,
-                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                ) {
-                    Text("切换学年学期")
+                if (hasLocalCampusScope) {
+                    UjsEmptyStateView(
+                        iconRes = R.drawable.ic_calendar_today,
+                        title = "当前学期暂无教务数据",
+                        description = "可以刷新同步教务课表，或先手动添加课程与切换学年学期。",
+                        actionLabel = "刷新教务数据",
+                        onAction = { viewModel.onEvent(AcademicUiEvent.Refresh) },
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            editingCustomCourse = null
+                            showCustomCourseEditor = true
+                        },
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Text("手动添加日程")
+                    }
+                    OutlinedButton(
+                        onClick = { showWeekPicker = true },
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Text("切换学年学期")
+                    }
+                } else {
+                    UjsEmptyStateView(
+                        iconRes = R.drawable.ic_calendar_today,
+                        title = "尚未导入校内课表",
+                        description = "登录江苏大学统一身份认证后可同步课表、成绩与考试；同步完成后支持离线直接查看。",
+                        actionLabel = "登录统一身份认证",
+                        onAction = onOpenAuthSheet,
+                    )
                 }
                 if (BuildConfig.DEBUG) {
                     OutlinedButton(
@@ -199,10 +218,31 @@ fun AcademicScreen(
                 }
             }
 
-            is AcademicUiState.Error -> UjsErrorStateView(
-                error = current.error,
-                onRetry = { viewModel.onEvent(AcademicUiEvent.Refresh) },
-            )
+            is AcademicUiState.Error -> if (current.error is DomainError.AuthExpired) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    UjsErrorStateView(
+                        error = current.error,
+                        onRetry = onOpenAuthSheet,
+                        retryLabel = "去登录统一身份认证",
+                    )
+                    OutlinedButton(
+                        onClick = { viewModel.onEvent(AcademicUiEvent.Refresh) },
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Text("重试同步")
+                    }
+                }
+            } else {
+                UjsErrorStateView(
+                    error = current.error,
+                    onRetry = { viewModel.onEvent(AcademicUiEvent.Refresh) },
+                )
+            }
 
             is AcademicUiState.VpnConflict -> UjsVpnConflictStateView(
                 error = current.error,
@@ -223,6 +263,7 @@ fun AcademicScreen(
                         showCustomCourseEditor = true
                     },
                     onOpenSettings = { showSettings = true },
+                    onOpenAuthSheet = onOpenAuthSheet,
                     onEvent = viewModel::onEvent,
                 )
             }
@@ -455,6 +496,7 @@ private fun AcademicContent(
     onOpenWeekPicker: () -> Unit,
     onOpenAddCustomCourse: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenAuthSheet: () -> Unit,
     onEvent: (AcademicUiEvent) -> Unit,
 ) {
     val tabs = remember {
@@ -557,14 +599,22 @@ private fun AcademicContent(
                                     }
                                 }
                             }
-                            if (content.isOfflineCached) {
+                            if (content.isRefreshing || content.isOfflineCached) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (content.isRefreshing) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHighest
+                                    },
+                                    contentColor = if (content.isRefreshing) {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                     shape = UjsRadius.smallShape,
                                 ) {
                                     Text(
-                                        text = "离线",
+                                        text = if (content.isRefreshing) "同步中" else "本地",
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.padding(horizontal = UjsSpacing.xs),
                                     )
@@ -637,15 +687,23 @@ private fun AcademicContent(
                 }
                 IconButton(
                     onClick = { onEvent(AcademicUiEvent.Refresh) },
+                    enabled = !content.isRefreshing,
                     modifier = Modifier.defaultMinSize(
                         minWidth = UjsTouchTarget.minimum,
                         minHeight = UjsTouchTarget.minimum,
                     ),
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_refresh),
-                        contentDescription = stringResource(R.string.cd_refresh),
-                    )
+                    if (content.isRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(UjsSpacing.lg),
+                            strokeWidth = UjsSpacing.xs / 2,
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_refresh),
+                            contentDescription = stringResource(R.string.cd_refresh),
+                        )
+                    }
                 }
             }
         }
@@ -676,11 +734,57 @@ private fun AcademicContent(
         }
 
         val noticeText = content.inlineNotice?.takeIf { it.isNotBlank() }
+        val syncTimeLabel = remember(content.cachedAtEpochMillis) {
+            formatCachedSyncTimestamp(content.cachedAtEpochMillis)
+        }
         val showFallbackCalHint = content.activeTab == AcademicTab.TIMETABLE &&
+            !content.needsReauth &&
             noticeText == null &&
             content.calendarState?.source == CalendarSource.ESTIMATED_FALLBACK
 
-        if (noticeText != null) {
+        if (content.needsReauth) {
+            val reauthCopy = buildString {
+                append(noticeText ?: "校内认证已过期，当前显示本地保存内容")
+                if (syncTimeLabel != null) {
+                    append("（")
+                    append(syncTimeLabel)
+                    append("同步）")
+                }
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = UjsRadius.cardShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xs),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = UjsSpacing.md, end = UjsSpacing.xs, top = UjsSpacing.xs, bottom = UjsSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                ) {
+                    Text(
+                        text = reauthCopy,
+                        style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = onOpenAuthSheet,
+                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Text("去登录")
+                    }
+                }
+            }
+        } else if (noticeText != null) {
+            val noticeCopy = if (content.isOfflineCached && syncTimeLabel != null) {
+                "$noticeText（${syncTimeLabel}同步）"
+            } else {
+                noticeText
+            }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 shape = UjsRadius.cardShape,
@@ -689,8 +793,8 @@ private fun AcademicContent(
                     .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xs),
             ) {
                 Text(
-                    text = noticeText,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = noticeCopy,
+                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.sm),
                 )
@@ -1839,4 +1943,13 @@ internal fun weekdayLabel(weekday: Int): String = when (weekday) {
     6 -> "六"
     7 -> "日"
     else -> weekday.toString()
+}
+
+private fun formatCachedSyncTimestamp(epochMillis: Long?): String? {
+    if (epochMillis == null || epochMillis <= 0L) return null
+    return runCatching {
+        SimpleDateFormat("M月d日 HH:mm", Locale.CHINA).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Shanghai")
+        }.format(Date(epochMillis))
+    }.getOrNull()
 }

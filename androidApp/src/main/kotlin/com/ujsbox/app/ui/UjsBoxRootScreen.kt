@@ -126,6 +126,7 @@ fun UjsBoxRootScreen(
     var titleUnlockTaps by remember(selectedTab) { mutableIntStateOf(0) }
     var showDevSheet by remember { mutableStateOf(false) }
     var showAuthSheet by remember { mutableStateOf(false) }
+    var hasLocalCampusScope by remember { mutableStateOf(false) }
     val authState by campusAuthViewModel.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(initialRouteHost, routeNonce) {
@@ -159,6 +160,7 @@ fun UjsBoxRootScreen(
         var previousScope: String? = null
         try {
             withContext(Dispatchers.Default) { campusSessionClient.cacheScope }.collect { nextScope ->
+                hasLocalCampusScope = nextScope != null
                 val scopeChanged = observed && previousScope != nextScope
                 val signedOutAtLaunch = !observed && nextScope == null
                 if (scopeChanged || signedOutAtLaunch) {
@@ -269,7 +271,12 @@ fun UjsBoxRootScreen(
             .imePadding()
 
         when (selectedTab) {
-            RootDestination.ACADEMIC -> AcademicScreen(academicViewModel, contentModifier)
+            RootDestination.ACADEMIC -> AcademicScreen(
+                viewModel = academicViewModel,
+                modifier = contentModifier,
+                hasLocalCampusScope = hasLocalCampusScope,
+                onOpenAuthSheet = { showAuthSheet = true },
+            )
             RootDestination.PORTAL -> PortalScreen(portalViewModel, campusSessionClient, contentModifier)
             RootDestination.LIFE -> LifeServicesScreen(quzhiViewModel, pangguaiViewModel, contentModifier)
             RootDestination.BUS -> BusScreen(busViewModel, contentModifier)

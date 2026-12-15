@@ -28,6 +28,9 @@ private struct StyleOverrideSelection: Identifiable {
 }
 
 struct AcademicTabView: View {
+    var hasLocalCampusScope: Bool = true
+    var onOpenAuthSheet: () -> Void = {}
+
     @Environment(UjsSession.self) private var session
     @State private var uiState: AcademicUiState?
     @State private var selectedItem: SelectedRenderedItem?
@@ -57,28 +60,39 @@ struct AcademicTabView: View {
                     UjsLoadingSkeletonView()
                 case .empty:
                     VStack(spacing: UjsSpacing.md) {
-                        UjsEmptyStateView(
-                            systemImage: "calendar",
-                            title: "当前学期暂无教务数据",
-                            description: "请先登录校内统一身份认证后刷新教务数据（课表、成绩与考试安排）。",
-                            actionTitle: "刷新教务数据"
-                        ) {
-                            session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
+                        if hasLocalCampusScope {
+                            UjsEmptyStateView(
+                                systemImage: "calendar",
+                                title: "当前学期暂无教务数据",
+                                description: "可以刷新同步教务课表，或先手动添加课程与切换学年学期。",
+                                actionTitle: "刷新教务数据"
+                            ) {
+                                session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
+                            }
+                            Button {
+                                customCourseEditor = CustomCourseEditorSelection(editingEntry: nil)
+                            } label: {
+                                Label("手动添加日程", systemImage: "plus")
+                                    .frame(minHeight: UjsTouchTarget.minimum)
+                            }
+                            .ujsGlassButton(prominent: false)
+                            Button {
+                                showWeekPicker = true
+                            } label: {
+                                Label("切换学年学期", systemImage: "chevron.down")
+                                    .frame(minHeight: UjsTouchTarget.minimum)
+                            }
+                            .ujsGlassButton(prominent: false)
+                        } else {
+                            UjsEmptyStateView(
+                                systemImage: "calendar",
+                                title: "尚未导入校内课表",
+                                description: "登录江苏大学统一身份认证后可同步课表、成绩与考试；同步完成后支持离线直接查看。",
+                                actionTitle: "登录统一身份认证"
+                            ) {
+                                onOpenAuthSheet()
+                            }
                         }
-                        Button {
-                            customCourseEditor = CustomCourseEditorSelection(editingEntry: nil)
-                        } label: {
-                            Label("手动添加日程", systemImage: "plus")
-                                .frame(minHeight: UjsTouchTarget.minimum)
-                        }
-                        .ujsGlassButton(prominent: false)
-                        Button {
-                            showWeekPicker = true
-                        } label: {
-                            Label("切换学年学期", systemImage: "chevron.down")
-                                .frame(minHeight: UjsTouchTarget.minimum)
-                        }
-                        .ujsGlassButton(prominent: false)
                         #if DEBUG
                         Button {
                             session.academicViewModel.onEvent(event: AcademicUiEventDebugSetState(preset: .content))
@@ -90,8 +104,23 @@ struct AcademicTabView: View {
                         #endif
                     }
                 case .error(let err):
-                    UjsErrorStateView(error: err.error) {
-                        session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
+                    if case .authExpired = onEnum(of: err.error) {
+                        VStack(spacing: UjsSpacing.md) {
+                            UjsErrorStateView(error: err.error, retryLabel: "去登录统一身份认证") {
+                                onOpenAuthSheet()
+                            }
+                            Button {
+                                session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
+                            } label: {
+                                Text("重试同步")
+                                    .frame(minHeight: UjsTouchTarget.minimum)
+                            }
+                            .ujsGlassButton(prominent: false)
+                        }
+                    } else {
+                        UjsErrorStateView(error: err.error) {
+                            session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
+                        }
                     }
                 case .vpnConflict(let conflict):
                     UjsVpnConflictStateView(
@@ -126,6 +155,7 @@ struct AcademicTabView: View {
                         onOpenWeekPicker: { showWeekPicker = true },
                         onOpenAddCustomCourse: { customCourseEditor = CustomCourseEditorSelection(editingEntry: nil) },
                         onOpenSettings: { showSettings = true },
+                        onOpenAuthSheet: onOpenAuthSheet,
                         onRefresh: {
                             session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
                         }
@@ -473,6 +503,7 @@ private struct AcademicContentListView: View {
     let onOpenWeekPicker: () -> Void
     let onOpenAddCustomCourse: () -> Void
     let onOpenSettings: () -> Void
+    let onOpenAuthSheet: () -> Void
     let onRefresh: () -> Void
 
     @AppStorage("ujs_academic_view_mode") private var isGridView = true
@@ -622,13 +653,13 @@ private struct AcademicContentListView: View {
                                     )
                             }
 
-                            if content.isOfflineCached {
-                                Text("离线")
+                            if content.isRefreshing || content.isOfflineCached {
+                                Text(content.isRefreshing ? "同步中" : "本地")
                                     .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(content.isRefreshing ? Color.accentColor : .secondary)
                                     .padding(.horizontal, UjsSpacing.xs)
                                     .background(
-                                        UjsSemanticColors.surfaceSecondary,
+                                        content.isRefreshing ? Color.accentColor.opacity(0.14) : UjsSemanticColors.surfaceSecondary,
                                         in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
                                     )
                             }
@@ -684,10 +715,17 @@ private struct AcademicContentListView: View {
             }
 
             Button(action: onRefresh) {
-                Image(systemName: "arrow.clockwise")
-                    .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                if content.isRefreshing {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                }
             }
-            .accessibilityLabel("刷新教务数据")
+            .disabled(content.isRefreshing)
+            .accessibilityLabel(content.isRefreshing ? "正在同步教务数据" : "刷新教务数据")
         }
         .padding(.horizontal, UjsSpacing.lg)
         .padding(.top, UjsSpacing.xs)
@@ -706,10 +744,39 @@ private struct AcademicContentListView: View {
     @ViewBuilder
     private var noticeStrip: some View {
         let noticeText = content.inlineNotice.flatMap { $0.isEmpty ? nil : $0 }
-        if let noticeText {
+        let syncTimeLabel = Self.formatCachedSyncTimestamp(content.cachedAtEpochMillis?.int64Value)
+        if content.needsReauth {
+            let baseText = noticeText ?? "校内认证已过期，当前显示本地保存内容"
+            let reauthCopy = syncTimeLabel.map { "\(baseText)（\($0)同步）" } ?? baseText
             HStack(spacing: UjsSpacing.sm) {
-                Text(noticeText)
+                Text(reauthCopy)
                     .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: onOpenAuthSheet) {
+                    Text("去登录")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .padding(.horizontal, UjsSpacing.sm)
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.leading, UjsSpacing.md)
+            .padding(.trailing, UjsSpacing.xs)
+            .padding(.vertical, UjsSpacing.xs)
+            .background(
+                UjsSemanticColors.surfaceSecondary,
+                in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+            )
+            .padding(.horizontal, UjsSpacing.lg)
+        } else if let noticeText {
+            let noticeCopy = (content.isOfflineCached ? syncTimeLabel.map { "\(noticeText)（\($0)同步）" } : nil) ?? noticeText
+            HStack(spacing: UjsSpacing.sm) {
+                Text(noticeCopy)
+                    .font(.footnote)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                 Spacer()
             }
@@ -741,6 +808,15 @@ private struct AcademicContentListView: View {
             .buttonStyle(.plain)
             .padding(.horizontal, UjsSpacing.lg)
         }
+    }
+
+    private static func formatCachedSyncTimestamp(_ epochMillis: Int64?) -> String? {
+        guard let epochMillis, epochMillis > 0 else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter.string(from: Date(timeIntervalSince1970: Double(epochMillis) / 1000.0))
     }
 
     @ViewBuilder

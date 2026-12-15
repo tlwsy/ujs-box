@@ -38,7 +38,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     val diagnosticLogStore = DiagnosticLogStore()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val schoolCookies = SecureCookiesStorage(platformDependencies.secureStorage, StorageNamespace.SCHOOL_AUTH,
-        sharedCookieDomains = setOf("ujs.edu.cn"))
+        sharedCookieDomains = setOf("ujs.edu.cn"), persistSessionCookiesTtlMillis = 7L * 24 * 3600 * 1000L)
     private val factory = HttpClientFactory()
     private val baseClients = NetworkNamespace.entries.associateWith { namespace ->
         factory.createClient(namespace, when (namespace) {

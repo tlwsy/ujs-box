@@ -37,7 +37,10 @@ struct RootTabView: View {
 
         TabView(selection: $bindableSession.selectedTab) {
             NavigationStack {
-                AcademicTabView()
+                AcademicTabView(
+                    hasLocalCampusScope: previousCacheScope != nil,
+                    onOpenAuthSheet: { showAuthSheet = true }
+                )
                     .navigationTitle("课表")
                     .toolbar {
                         authToolbarItem

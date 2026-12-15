@@ -3,6 +3,7 @@ package com.ujsbox.feature.academic
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ujsbox.core.common.*
+import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusFailure
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -34,6 +35,9 @@ sealed interface AcademicUiState {
         val overlay: TimetableOverlayStoreData = TimetableOverlayStoreData(),
         val effectiveHolidaySwaps: List<HolidaySwapRule> = emptyList(),
         val friendTimetables: List<SharedTimetable> = emptyList(),
+        val isRefreshing: Boolean = false,
+        val needsReauth: Boolean = false,
+        val cachedAtEpochMillis: Long? = null,
     ) : AcademicUiState
 }
 enum class AcademicPreset { LOADING, EMPTY, ERROR, VPN_CONFLICT, CONTENT }
@@ -65,6 +69,7 @@ sealed interface AcademicUiEvent {
     data class SelectTerm(val year: Int, val semesterCode: String) : AcademicUiEvent
 }
 
+private const val AUTH_EXPIRED_NOTICE = "校内认证已过期，当前显示本地缓存"
 private const val INVALID_DATE = "日期无效，请使用 YYYY-MM-DD 格式"
 
 class AcademicViewModel internal constructor(
@@ -104,14 +109,24 @@ class AcademicViewModel internal constructor(
     private var settingsScope: String? = null
     private val settingsMutex = Mutex()
     private var load: Job? = null
+    private var liveSyncedKey: Pair<String, AcademicTerm>? = null
+    private var settingsLoaded = false
 
     init {
         if (repository != null) viewModelScope.launch {
             try {
-                withContext(Dispatchers.Default) { repository.cacheScope }.collect { scope ->
-                    confirmScope(scope)
-                    refresh(false)
-                }
+                // The first scope read can touch the platform's encrypted storage.
+                val scopes = withContext(Dispatchers.Default) { repository.cacheScope }
+                combine(scopes, repository.sessionState) { scope, auth -> scope to auth }
+                    .distinctUntilChanged().collect { (scope, auth) ->
+                        if (scopes.value != scope || repository.sessionState.value != auth) return@collect
+                        // A manual sync can itself revalidate CAS. Do not cancel and replay that request.
+                        if (scopeConfirmed && settingsScope == scope && load?.isActive == true &&
+                            auth == CampusAuthSessionState.Authenticated) return@collect
+                        if (auth != CampusAuthSessionState.Authenticated) liveSyncedKey = null
+                        confirmScope(scope)
+                        refresh(ignore = false, manual = false)
+                    }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { screen.value = AcademicUiState.Error(DomainError.Unknown("无法读取本机校园会话")) }
         }
@@ -188,14 +203,18 @@ class AcademicViewModel internal constructor(
             }
             is AcademicUiEvent.SelectTerm -> {
                 load?.cancel()
-                try { term = AcademicTerm.forSemester(event.year, event.semesterCode) }
+                val nextTerm = try { AcademicTerm.forSemester(event.year, event.semesterCode) }
                 catch (_: IllegalArgumentException) {
                     screen.value = AcademicUiState.Error(DomainError.ParseFailure("无效的学年或学期")); return
                 }
-                selectedWeek = null
-                calendar = UjsAcademicCalendar.defaultConfigFor(term)
-                resetTermData()
-                refresh(false)
+                if (nextTerm != term) {
+                    term = nextTerm
+                    selectedWeek = null
+                    calendar = UjsAcademicCalendar.defaultConfigFor(term)
+                    resetTermData()
+                    screen.value = AcademicUiState.Empty
+                }
+                refresh(ignore = false, manual = false)
             }
             is AcademicUiEvent.DebugSetState -> {
                 load?.cancel()
@@ -226,6 +245,8 @@ class AcademicViewModel internal constructor(
     }
 
     private fun resetTermData() {
+        liveSyncedKey = null
+        settingsLoaded = false
         overlay = TimetableOverlayStoreData()
         overlayLoaded = false
         friendTimetables = emptyList()
@@ -246,16 +267,21 @@ class AcademicViewModel internal constructor(
         saveFriends(friendTimetables + imported.copy(id = id, nickname = nickname), message)
     }
 
+    private fun canEditLocal(state: AcademicUiState) = state is AcademicUiState.Content ||
+        state is AcademicUiState.Empty || (state is AcademicUiState.Error && state.error is DomainError.AuthExpired)
+
     private fun saveFriends(next: List<SharedTimetable>, message: String? = null) {
         val current = screen.value
-        if (current !is AcademicUiState.Content && current !is AcademicUiState.Empty) return
+        if (!canEditLocal(current)) return
         if (!friendsLoaded) return notice("好友课表未能读取，请刷新后重试")
         if (!debug && (settingsScope == null || repository?.cacheScope?.value != settingsScope)) return
         if (friendTimetables == next) return
         val target = term
         friendTimetables = next
         // Friend edits never change the active term source, widget or reminder plan.
-        val base = current as? AcademicUiState.Content ?: friendOnlyContent(false, null)
+        val base = current as? AcademicUiState.Content ?: friendOnlyContent(liveSyncedKey == null, null).copy(
+            needsReauth = repository?.sessionState?.value == CampusAuthSessionState.Expired,
+        )
         screen.value = base.copy(friendTimetables = next, inlineNotice = message)
         persist { repo, scope -> if (scope != null) repo.writeFriendTimetables(scope, target, next) }
     }
@@ -287,14 +313,16 @@ class AcademicViewModel internal constructor(
 
     private fun edit(next: TimetableOverlayStoreData) {
         val current = screen.value
-        if (current !is AcademicUiState.Content && current !is AcademicUiState.Empty) return
+        if (!canEditLocal(current)) return
         if (!overlayLoaded) return notice("课表编辑数据未能读取，请刷新后重试")
         if (!next.withinLimits()) return notice("课表编辑数量已达上限，请先删除不需要的记录")
         if (!debug && (settingsScope == null || repository?.cacheScope?.value != settingsScope)) return
         val target = term
         overlay = next
-        if (current is AcademicUiState.Empty && next.customCourses.isNotEmpty()) {
-            screen.value = content(emptySnapshot(), false)
+        if (current !is AcademicUiState.Content && next.customCourses.isNotEmpty()) {
+            screen.value = content(emptySnapshot(), liveSyncedKey == null).copy(
+                needsReauth = repository?.sessionState?.value == CampusAuthSessionState.Expired,
+            )
         } else {
             reproject(refreshOutputs = debug || isActiveTerm(term, nowEpochSeconds()), clearNotice = true)
         }
@@ -342,6 +370,7 @@ class AcademicViewModel internal constructor(
         if (scopeConfirmed || scope == null || activeTermSource != null) clearTimeOutputs()
         scopeConfirmed = true
         settingsScope = scope
+        screen.value = AcademicUiState.Empty
         resetTermData()
         prefs = TimetableDisplayPrefs()
         calendar = UjsAcademicCalendar.defaultConfigFor(term)
@@ -398,98 +427,140 @@ class AcademicViewModel internal constructor(
         )
     }
 
-    private fun refresh(ignore: Boolean) {
+    private suspend fun loadSettings(repo: AcademicRepository, scope: String, selectedTerm: AcademicTerm): String? =
+        settingsMutex.withLock {
+            var warning: String? = null
+            suspend fun <T> readOrDefault(default: T, read: suspend () -> T?): T = try {
+                read() ?: default
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                warning = "无法读取课表设置，已使用默认值"
+                default
+            }
+            val config = readOrDefault(UjsAcademicCalendar.defaultConfigFor(selectedTerm)) {
+                repo.readCalendar(scope, selectedTerm)
+            }
+            val edits = if (overlayLoaded) null else readOrDefault<TimetableOverlayStoreData?>(null) {
+                repo.readOverlay(scope, selectedTerm).normalized()
+            }
+            val friends = if (friendsLoaded) null else readOrDefault<List<SharedTimetable>?>(null) {
+                repo.readFriendTimetables(scope, selectedTerm)
+            }
+            val display = readOrDefault(TimetableDisplayPrefs()) { repo.readDisplayPrefs(scope) }
+            val reminders = readOrDefault(CourseReminderSettings()) { repo.readReminderSettings(scope).sanitized() }
+            currentCoroutineContext().ensureActive()
+            if (repo.cacheScope.value == scope && term == selectedTerm) {
+                calendar = config
+                if (edits != null) { overlay = edits; overlayLoaded = true }
+                if (friends != null) { friendTimetables = friends; friendsLoaded = true }
+                prefs = display
+                reminderSettings = reminders
+                settingsLoaded = warning == null
+            }
+            warning
+        }
+
+    private fun refresh(ignore: Boolean, manual: Boolean = true) {
         load?.cancel()
+        if (manual) liveSyncedKey = null
         if (debug) {
             debug = false
             resetTermData()
             clearTimeOutputs()
+            screen.value = AcademicUiState.Empty
         }
         val repo = repository ?: run { screen.value = AcademicUiState.Empty; return }
         val selectedTerm = term
-        screen.value = AcademicUiState.Loading
-        load = viewModelScope.launch {
-            val scope = try { withContext(Dispatchers.Default) { repo.cacheScope }.value }
-            catch (cancel: CancellationException) { throw cancel }
+        // Register before dispatch: an immediate repository callback can change sessionState inline.
+        load = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val scope = try {
+                if (scopeConfirmed) repo.cacheScope.value else withContext(Dispatchers.Default) { repo.cacheScope.value }
+            } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {
                 screen.value = AcademicUiState.Error(DomainError.Unknown("无法读取本机校园会话"))
                 return@launch
             }
+            if (repo.cacheScope.value != scope || selectedTerm != term) return@launch
             confirmScope(scope)
-            var cached: AcademicSnapshot? = null
-            var settingsNotice: String? = null
+            if (scope == null) {
+                screen.value = if (manual) AcademicUiState.Error(DomainError.AuthExpired("请先登录统一身份认证后再同步教务数据"))
+                    else AcademicUiState.Empty
+                return@launch
+            }
+            val key = scope to selectedTerm
+            fun stillCurrent(): Boolean {
+                ensureActive()
+                return repo.cacheScope.value == scope && selectedTerm == term
+            }
             try {
-                settingsMutex.withLock {
-                    suspend fun <T> readOrDefault(default: T, read: suspend () -> T?): T = try {
-                        read() ?: default
-                    } catch (cancel: CancellationException) { throw cancel }
-                    catch (_: Exception) {
-                        settingsNotice = "无法读取课表设置，已使用默认值"
-                        default
-                    }
-                    calendar = readOrDefault(UjsAcademicCalendar.defaultConfigFor(selectedTerm)) {
-                        scope?.let { repo.readCalendar(it, selectedTerm) }
-                    }
-                    if (scope != null && !overlayLoaded) {
-                        val stored = readOrDefault<TimetableOverlayStoreData?>(null) {
-                            repo.readOverlay(scope, selectedTerm).normalized()
-                        }
-                        ensureActive()
-                        if (repo.cacheScope.value != scope) return@launch
-                        if (stored != null) {
-                            overlay = stored
-                            overlayLoaded = true
-                        }
-                    }
-                    if (scope != null && !friendsLoaded) {
-                        val stored = readOrDefault<List<SharedTimetable>?>(null) {
-                            repo.readFriendTimetables(scope, selectedTerm)
-                        }
-                        ensureActive()
-                        if (repo.cacheScope.value != scope) return@launch
-                        if (stored != null) {
-                            friendTimetables = stored
-                            friendsLoaded = true
-                        }
-                    }
-                    prefs = readOrDefault(TimetableDisplayPrefs()) { repo.readDisplayPrefs(scope) }
-                    reminderSettings = readOrDefault(CourseReminderSettings()) { repo.readReminderSettings(scope).sanitized() }
-                }
-                if (repo.cacheScope.value != scope) return@launch
-                if (scope == null) {
-                    screen.value = AcademicUiState.Error(DomainError.AuthExpired("请重新登录统一身份认证"))
-                    return@launch
-                }
-                cached = try { repo.cached(selectedTerm)?.takeIf { it.term == selectedTerm && !it.isEmpty() } } catch (e: CampusFailure) {
+                val readSettings = !settingsLoaded
+                val settingsNotice = if (readSettings) loadSettings(repo, scope, selectedTerm) else null
+                if (!stillCurrent()) return@launch
+                val current = screen.value as? AcademicUiState.Content
+                val cached = if (current != null) null else try {
+                    repo.cached(selectedTerm)?.takeIf { it.term == selectedTerm }
+                } catch (e: CampusFailure) {
                     if (e.error !is DomainError.ParseFailure) throw e
                     null // A network refresh can repair an unreadable record.
                 }
-                ensureActive()
-                if (repo.cacheScope.value != scope) return@launch
-                if (cached != null) screen.value = content(cached, true, settingsNotice)
+                if (!stillCurrent()) return@launch
+                val auth = repo.sessionState.value
+                val expired = auth == CampusAuthSessionState.Expired
+                val sync = manual || (auth == CampusAuthSessionState.Authenticated && liveSyncedKey != key)
+                val local = when {
+                    current != null -> if (readSettings) project(current, nowEpochSeconds()) else current
+                    cached != null || overlay.customCourses.isNotEmpty() -> content(cached ?: emptySnapshot(), true, settingsNotice)
+                    friendTimetables.isNotEmpty() -> friendOnlyContent(true, settingsNotice)
+                    else -> null
+                }
+                screen.value = when {
+                    local != null -> local.copy(
+                        isOfflineCached = liveSyncedKey != key, isRefreshing = sync, needsReauth = expired,
+                        inlineNotice = when {
+                            sync -> settingsNotice
+                            expired && local.isRefreshing -> AUTH_EXPIRED_NOTICE
+                            else -> local.inlineNotice
+                        },
+                    )
+                    sync -> AcademicUiState.Loading
+                    expired -> AcademicUiState.Error(DomainError.AuthExpired("该学期暂无本地缓存，请重新登录统一身份认证后同步"))
+                    else -> AcademicUiState.Empty
+                }
+                if (!sync) return@launch
                 val fresh = repo.refresh(selectedTerm, ignore)
-                ensureActive()
-                if (repo.cacheScope.value != scope) return@launch
+                if (!stillCurrent()) return@launch
+                liveSyncedKey = key
                 screen.value = if (fresh.isEmpty() && overlay.customCourses.isEmpty()) {
                     if (isActiveTerm(selectedTerm, nowEpochSeconds())) clearTimeOutputs()
                     if (friendTimetables.isEmpty() && friendsLoaded) AcademicUiState.Empty
-                    else friendOnlyContent(false, settingsNotice)
+                    else friendOnlyContent(false, settingsNotice).copy(cachedAtEpochMillis = fresh.updatedAtEpochMillis)
                 } else content(fresh, false, settingsNotice)
             } catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) {
-                ensureActive()
-                if (repo.cacheScope.value != scope) return@launch
+                if (!stillCurrent()) return@launch
                 val error = (e as? CampusFailure)?.error ?: DomainError.Unknown("教务数据暂不可用")
+                // Keep the latest projection, including edits and navigation made during the request.
+                val local = screen.value as? AcademicUiState.Content ?: when {
+                    overlay.customCourses.isNotEmpty() -> content(emptySnapshot(), true)
+                    friendTimetables.isNotEmpty() -> friendOnlyContent(true, null)
+                    else -> null
+                }
                 screen.value = when {
-                    error is DomainError.AuthExpired -> AcademicUiState.Error(error)
+                    local != null -> local.copy(
+                        isOfflineCached = true, isRefreshing = false,
+                        needsReauth = error is DomainError.AuthExpired || repo.sessionState.value == CampusAuthSessionState.Expired,
+                        inlineNotice = when (error) {
+                            is DomainError.AuthExpired -> AUTH_EXPIRED_NOTICE
+                            is DomainError.VpnConflict -> "校园网或 VPN 可能冲突，当前显示本地缓存"
+                            else -> "刷新失败，正在显示本地保存的数据"
+                        },
+                    )
                     error is DomainError.VpnConflict -> AcademicUiState.VpnConflict(error)
-                    cached != null -> content(cached, true, "刷新失败，正在显示上次保存的数据")
-                    overlay.customCourses.isNotEmpty() -> content(emptySnapshot(), true, "刷新失败，仅显示本地日程")
-                    friendTimetables.isNotEmpty() -> friendOnlyContent(true, "刷新失败，仅显示本地好友课表")
                     else -> AcademicUiState.Error(error)
                 }
             }
         }
+        load?.start()
     }
 
     private fun content(
@@ -500,6 +571,7 @@ class AcademicViewModel internal constructor(
             selectedWeek = 1, courses = snapshot.coursesWithCredits(), activeTab = activeTab,
             termLabel = snapshot.term.displayLabel, grades = snapshot.grades, exams = snapshot.exams,
             isOfflineCached = offline, inlineNotice = notice, selectedTerm = snapshot.term,
+            cachedAtEpochMillis = snapshot.updatedAtEpochMillis.takeIf { it > 0L },
         )
         // Browsing an archive changes the screen, never the source of off-screen outputs.
         if (debug || isActiveTerm(snapshot.term, now)) {

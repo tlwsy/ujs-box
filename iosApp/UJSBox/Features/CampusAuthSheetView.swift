@@ -313,7 +313,7 @@ struct CampusAuthSheetView: View {
             .tint(UjsSemanticColors.dangerTint)
             .buttonBorderShape(.capsule)
 
-            Text("仅清除校内鉴权域凭据与 Cookie，不影响第三方生活服务。")
+            Text("退出将清除校内凭据、Cookie 与本机课表绑定（切换校内账号前请先退出），不影响第三方生活服务。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }

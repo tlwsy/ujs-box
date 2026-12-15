@@ -4,6 +4,7 @@ import com.ujsbox.core.common.*
 import com.ujsbox.core.storage.*
 import com.ujsbox.schoolauth.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
@@ -29,7 +30,10 @@ data class AcademicEndpointsConfig(
     constructor(timetableUrl: String, gradesUrl: String, examsUrl: String) : this(listOf(timetableUrl), listOf(gradesUrl), listOf(examsUrl))
 }
 
+private val defaultSessionState: StateFlow<CampusAuthSessionState> = MutableStateFlow(CampusAuthSessionState.Authenticated)
+
 interface AcademicRepository {
+    val sessionState: StateFlow<CampusAuthSessionState> get() = defaultSessionState
     val cacheScope: StateFlow<String?>
     suspend fun readCalendar(scope: String, term: AcademicTerm): TermCalendarConfig? = null
     suspend fun writeCalendar(scope: String, term: AcademicTerm, config: TermCalendarConfig) = Unit
@@ -50,6 +54,7 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
     private val endpoints: AcademicEndpointsConfig = AcademicEndpointsConfig(),
     private val diagnostics: DiagnosticLogStore? = null) : AcademicRepository {
     override val cacheScope get() = client.cacheScope
+    override val sessionState get() = client.sessionState
     private fun key(scope: String, term: AcademicTerm) = "snapshot.v1.$scope.${term.academicYear}.${term.semesterCode}"
 
     private fun overlayKey(scope: String, term: AcademicTerm): String {
