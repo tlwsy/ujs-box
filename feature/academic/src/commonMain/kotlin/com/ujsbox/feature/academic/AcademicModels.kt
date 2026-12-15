@@ -29,8 +29,39 @@ data class AcademicTerm(val academicYear: Int, val semesterCode: String, val dis
 }
 
 @Serializable
-data class GradeItem(val courseId: String, val courseName: String, val termLabel: String, val credit: Double,
-    val scoreText: String, val gradePoint: Double?, val isPassed: Boolean)
+data class GradeItem(
+    val courseId: String,
+    val courseName: String,
+    val termLabel: String,
+    val credit: Double,
+    val scoreText: String,
+    val gradePoint: Double?,
+    val isPassed: Boolean,
+    val recordKey: String = "",
+    val academicYear: Int? = null,
+    val semesterCode: String? = null,
+    val courseNature: String = "",
+    val courseCategory: String = "",
+    val courseMark: String = "",
+    val examNature: String = "",
+    val isOutsidePlanOther: Boolean = false,
+    val isSchoolElective: Boolean = false,
+    val isInvalidated: Boolean = false,
+)
+
+@Serializable
+enum class AuditClassificationSource {
+    ACADEMIC_AUDIT_SYNCED,
+    FALLBACK_KEYWORD_ONLY,
+}
+
+@Serializable
+data class GradeBookSnapshot(
+    val grades: List<GradeItem>,
+    val auditSource: AuditClassificationSource = AuditClassificationSource.FALLBACK_KEYWORD_ONLY,
+    val outsidePlanCourseKeys: Set<String> = emptySet(),
+    val updatedAtEpochMillis: Long = 0L,
+)
 
 @Serializable
 data class ExamItem(val examId: String, val courseName: String, val examTimeText: String, val location: String,

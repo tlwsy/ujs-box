@@ -26,6 +26,10 @@
     <string name="cd_timetable_settings">打开课表显示设置</string>
     <string name="cd_week_picker">选择周次与校准校历</string>
     <string name="cd_jump_today">回到当前教学周</string>
+    <string name="cd_grades_scope_picker">选择成绩统计范围</string>
+    <string name="cd_grades_custom_gpa">自定义计算 GPA</string>
+    <string name="cd_grades_controls">成绩口径、筛选与排序</string>
+    <string name="cd_refresh_grades">刷新本科成绩</string>
     <string name="cd_expand_drawer">展开公交抽屉</string>
     <string name="cd_collapse_drawer">收起公交抽屉</string>
     <string name="widget_timetable_label">UJS Box 课表</string>

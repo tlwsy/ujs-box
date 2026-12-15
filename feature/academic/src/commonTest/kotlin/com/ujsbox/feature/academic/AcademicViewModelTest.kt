@@ -205,10 +205,20 @@ class AcademicViewModelTest {
             savedReminders.value = settings
         }
         var cachedSnapshot: AcademicSnapshot? = null
+        var cachedGradesBook: GradeBookSnapshot? = null
+        var allGradesRefreshCount = 0
+        var allGradesRefreshOverride: (suspend () -> GradeBookSnapshot)? = null
         val firstCacheRead = CompletableDeferred<Unit>()
         override suspend fun cached(term: AcademicTerm): AcademicSnapshot? {
             firstCacheRead.complete(Unit)
             return cachedSnapshot
+        }
+        override suspend fun cachedAllGrades(): GradeBookSnapshot? = cachedGradesBook
+        override suspend fun refreshAllGrades(ignoreVpnConflict: Boolean): GradeBookSnapshot {
+            allGradesRefreshCount++
+            lastIgnoreVpnConflict = ignoreVpnConflict
+            allGradesRefreshOverride?.let { return it() }
+            return cachedGradesBook ?: GradeBookSnapshot(emptyList())
         }
         override suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean): AcademicSnapshot {
             refreshCount++
@@ -915,6 +925,83 @@ class AcademicViewModelTest {
             vm.state.first { it is AcademicUiState.Content && it.friendTimetables == saved }
             vm.onEvent(AcademicUiEvent.ImportFriendTimetable(friendCode()))
             assertEquals(2, repo.friends["one" to term]?.size)
+        }
+    }
+
+    @Test fun gradesDomainIsDecoupledFromTimetableTermAndSupportsCustomGpa() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository()
+            val sampleBook = GradeBookSnapshot(
+                grades = GradeGpaCalculator.ensureRecordKeys(
+                    listOf(
+                        GradeItem(
+                            courseId = "C1", courseName = "高等数学", termLabel = "2024-2025 第一学期",
+                            credit = 4.0, scoreText = "90", gradePoint = 4.0, isPassed = true,
+                            academicYear = 2024, semesterCode = "3", courseNature = "必修课",
+                            courseCategory = "通识教育必修", examNature = "正常考试",
+                        ),
+                        GradeItem(
+                            courseId = "C2", courseName = "计划外课", termLabel = "2024-2025 第一学期",
+                            credit = 2.0, scoreText = "70", gradePoint = 2.0, isPassed = true,
+                            academicYear = 2024, semesterCode = "3", courseNature = "必修课",
+                            courseCategory = "专业基础必修", examNature = "正常考试",
+                            isOutsidePlanOther = true,
+                        ),
+                        GradeItem(
+                            courseId = "C3", courseName = "艺术鉴赏", termLabel = "2025-2026 第一学期",
+                            credit = 2.0, scoreText = "95", gradePoint = 4.5, isPassed = true,
+                            academicYear = 2025, semesterCode = "3", courseNature = "校选修课",
+                            courseCategory = "通识教育选修", examNature = "正常考试",
+                            isSchoolElective = true,
+                        ),
+                    ),
+                ),
+                auditSource = AuditClassificationSource.ACADEMIC_AUDIT_SYNCED,
+                outsidePlanCourseKeys = setOf("C2"),
+                updatedAtEpochMillis = 999L,
+            )
+            repo.allGradesRefreshOverride = { sampleBook }
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Content }
+            val initialTimetableTerm = vm.content().selectedTerm
+
+            // Switching to GRADES triggers independent all-undergraduate sync
+            vm.onEvent(AcademicUiEvent.SelectTab(AcademicTab.GRADES))
+            vm.state.first { it is AcademicUiState.Content && it.gradesState.totalAllGradesCount == 3 && !it.gradesState.isRefreshing }
+            assertEquals(1, repo.allGradesRefreshCount)
+            assertEquals(GradesScope.All, vm.content().gradesState.selectedScope)
+
+            // Switching grades scope never mutates timetable term
+            val termScope = GradesScope.Term(2024, "3", "2024-2025 第一学期")
+            vm.onEvent(AcademicUiEvent.SelectGradesScope(termScope))
+            assertEquals(termScope, vm.content().gradesState.selectedScope)
+            assertEquals(2, vm.content().gradesState.totalCountInScope)
+            assertEquals(initialTimetableTerm, vm.content().selectedTerm)
+
+            // Switching timetable term never clears grades book or scope
+            vm.onEvent(AcademicUiEvent.SelectTerm(2025, "12"))
+            vm.state.first { it is AcademicUiState.Content && it.selectedTerm == AcademicTerm.forSemester(2025, "12") }
+            assertEquals(3, vm.content().gradesState.totalAllGradesCount)
+            assertEquals(termScope, vm.content().gradesState.selectedScope)
+
+            // Custom GPA mode: enter -> clear -> toggle C1 only -> exit resets
+            vm.onEvent(AcademicUiEvent.SelectGradesScope(GradesScope.All))
+            vm.onEvent(AcademicUiEvent.SetCustomGpaMode(true))
+            assertTrue(vm.content().gradesState.isCustomGpaMode)
+            assertEquals(3, vm.content().gradesState.customSummary.countedCourseCount)
+
+            vm.onEvent(AcademicUiEvent.ApplyCustomGpaPreset(CustomGpaPreset.CLEAR_ALL))
+            assertEquals(0, vm.content().gradesState.customSummary.countedCourseCount)
+            assertNull(vm.content().gradesState.customSummary.gpa)
+
+            val c1Key = sampleBook.grades.first { it.courseId == "C1" }.recordKey
+            vm.onEvent(AcademicUiEvent.ToggleCustomGpaCourse(c1Key))
+            assertEquals(1, vm.content().gradesState.customSummary.countedCourseCount)
+            assertEquals(4.0, vm.content().gradesState.customSummary.gpa)
+
+            vm.onEvent(AcademicUiEvent.SetCustomGpaMode(false))
+            assertFalse(vm.content().gradesState.isCustomGpaMode)
+            assertEquals(0, vm.content().gradesState.customSummary.countedCourseCount)
         }
     }
 }

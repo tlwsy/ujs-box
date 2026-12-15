@@ -42,6 +42,9 @@ struct AcademicTabView: View {
     @State private var ecosystemSheetTab: AcademicEcosystemTab?
     @State private var showWeekPicker = false
     @State private var showSettings = false
+    @State private var showGradesScopePicker = false
+    @State private var showGradesControls = false
+    @State private var isGradesSearchOpen = false
     @State private var queuedSelectedItem: SelectedRenderedItem?
     @State private var queuedCustomCourseEditor: CustomCourseEditorSelection?
     @State private var queuedSingleWeekEditor: SingleWeekOverrideSelection?
@@ -80,6 +83,13 @@ struct AcademicTabView: View {
                                 showWeekPicker = true
                             } label: {
                                 Label("切换学年学期", systemImage: "chevron.down")
+                                    .frame(minHeight: UjsTouchTarget.minimum)
+                            }
+                            .ujsGlassButton(prominent: false)
+                            Button {
+                                session.academicViewModel.onEvent(event: AcademicUiEventSelectTab(tab: .grades))
+                            } label: {
+                                Label("查看本科成绩", systemImage: "graduationcap")
                                     .frame(minHeight: UjsTouchTarget.minimum)
                             }
                             .ujsGlassButton(prominent: false)
@@ -153,11 +163,23 @@ struct AcademicTabView: View {
                             weekChangeTrigger += 1
                         },
                         onOpenWeekPicker: { showWeekPicker = true },
+                        onOpenGradesScopePicker: { showGradesScopePicker = true },
+                        onOpenGradesControls: { showGradesControls = true },
+                        isGradesSearchOpen: isGradesSearchOpen,
+                        onToggleGradesSearch: {
+                            if isGradesSearchOpen {
+                                session.academicViewModel.onEvent(event: AcademicUiEventSetGradeSearchQuery(query: ""))
+                            }
+                            isGradesSearchOpen.toggle()
+                        },
                         onOpenAddCustomCourse: { customCourseEditor = CustomCourseEditorSelection(editingEntry: nil) },
                         onOpenSettings: { showSettings = true },
                         onOpenAuthSheet: onOpenAuthSheet,
                         onRefresh: {
                             session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
+                        },
+                        onEvent: { event in
+                            session.academicViewModel.onEvent(event: event)
                         }
                     )
                 }
@@ -389,6 +411,43 @@ struct AcademicTabView: View {
             )
             .presentationDetents([.large])
         }
+        .sheet(isPresented: $showGradesScopePicker) {
+            if let currentContent = activeContent {
+                GradesScopePickerSheetView(
+                    selectedScope: currentContent.gradesState.selectedScope,
+                    availableScopes: currentContent.gradesState.availableScopes,
+                    onSelectScope: { scope in
+                        session.academicViewModel.onEvent(event: AcademicUiEventSelectGradesScope(scope: scope))
+                    }
+                )
+                .presentationDetents([.medium, .large])
+            }
+        }
+        .sheet(isPresented: $showGradesControls) {
+            if let currentContent = activeContent {
+                let gs = currentContent.gradesState
+                GradesControlSheetView(
+                    attemptPolicy: gs.attemptPolicy,
+                    filterPreset: gs.filterPreset,
+                    sortMode: gs.sortMode,
+                    onSelectAttemptPolicy: { policy in
+                        session.academicViewModel.onEvent(event: AcademicUiEventSetGpaAttemptPolicy(policy: policy))
+                    },
+                    onSelectFilterPreset: { preset in
+                        session.academicViewModel.onEvent(event: AcademicUiEventSetGradeFilterPreset(preset: preset))
+                    },
+                    onSelectSortMode: { mode in
+                        session.academicViewModel.onEvent(event: AcademicUiEventSetGradeSortMode(mode: mode))
+                    },
+                    onResetAll: {
+                        session.academicViewModel.onEvent(event: AcademicUiEventSetGpaAttemptPolicy(policy: .firstAttempt))
+                        session.academicViewModel.onEvent(event: AcademicUiEventSetGradeFilterPreset(preset: .all))
+                        session.academicViewModel.onEvent(event: AcademicUiEventSetGradeSortMode(mode: .termDesc))
+                    }
+                )
+                .presentationDetents([.medium, .large])
+            }
+        }
         .sheet(isPresented: $showSettings, onDismiss: {
             if queuedHolidaySwaps {
                 queuedHolidaySwaps = false
@@ -501,10 +560,15 @@ private struct AcademicContentListView: View {
     let onSelectWeek: (Int32) -> Void
     let onJumpToday: () -> Void
     let onOpenWeekPicker: () -> Void
+    let onOpenGradesScopePicker: () -> Void
+    let onOpenGradesControls: () -> Void
+    let isGradesSearchOpen: Bool
+    let onToggleGradesSearch: () -> Void
     let onOpenAddCustomCourse: () -> Void
     let onOpenSettings: () -> Void
     let onOpenAuthSheet: () -> Void
     let onRefresh: () -> Void
+    let onEvent: (AcademicUiEvent) -> Void
 
     @AppStorage("ujs_academic_view_mode") private var isGridView = true
     @State private var selectedTab: AcademicTab = .timetable
@@ -544,7 +608,23 @@ private struct AcademicContentListView: View {
 
     var body: some View {
         let baseContent = VStack(spacing: UjsSpacing.xs) {
-            headerBar
+            if content.activeTab == .grades {
+                GradesHeaderBarView(
+                    gradesState: content.gradesState,
+                    isSearchOpen: isGradesSearchOpen,
+                    onOpenScopePicker: onOpenGradesScopePicker,
+                    onToggleCustomGpaMode: {
+                        onEvent(AcademicUiEventSetCustomGpaMode(enabled: !content.gradesState.isCustomGpaMode))
+                    },
+                    onToggleSearch: onToggleGradesSearch,
+                    onOpenControls: onOpenGradesControls,
+                    onRefreshGrades: {
+                        onEvent(AcademicUiEventRefreshGrades.shared)
+                    }
+                )
+            } else {
+                headerBar
+            }
             segmentedTabBar
 
             if content.activeTab == .timetable, let summary = content.todaySummary, summary.phase != .noClassToday {
@@ -771,7 +851,7 @@ private struct AcademicContentListView: View {
                 in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
             )
             .padding(.horizontal, UjsSpacing.lg)
-        } else if let noticeText {
+        } else if let noticeText, content.activeTab != .grades {
             let noticeCopy = (content.isOfflineCached ? syncTimeLabel.map { "\(noticeText)（\($0)同步）" } : nil) ?? noticeText
             HStack(spacing: UjsSpacing.sm) {
                 Text(noticeCopy)
@@ -870,46 +950,13 @@ private struct AcademicContentListView: View {
 
     @ViewBuilder
     private var gradesBody: some View {
-        if content.grades.isEmpty {
-            ScrollView {
-                UjsEmptyStateView(
-                    systemImage: "doc.text.magnifyingglass",
-                    title: "当前学期暂无成绩记录",
-                    description: "待教务系统发布成绩后，点击刷新即可同步与缓存。",
-                    actionTitle: "刷新成绩",
-                    onAction: onRefresh
-                )
-            }
-        } else {
-            List {
-                ForEach(Array(content.grades.enumerated()), id: \.offset) { _, grade in
-                    HStack {
-                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                            Text(grade.courseName)
-                                .font(.headline)
-                            Text([grade.termLabel, String(format: "学分 %.1f", grade.credit)].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.footnote)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: UjsSpacing.xs) {
-                            Text(grade.scoreText.isEmpty ? "-" : grade.scoreText)
-                                .font(.headline)
-                                .monospacedDigit()
-                                .foregroundStyle(grade.isPassed ? Color.accentColor : UjsSemanticColors.dangerTint)
-                            if let gp = grade.gradePoint?.doubleValue {
-                                Text(String(format: "绩点 %.2f", gp))
-                                    .font(.caption)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .frame(minHeight: UjsTouchTarget.minimum)
-                }
-            }
-        }
+        GradesPaneView(
+            gradesState: content.gradesState,
+            isSearchOpen: isGradesSearchOpen,
+            onOpenControls: onOpenGradesControls,
+            onOpenAuthSheet: onOpenAuthSheet,
+            onEvent: onEvent
+        )
     }
 
     @ViewBuilder

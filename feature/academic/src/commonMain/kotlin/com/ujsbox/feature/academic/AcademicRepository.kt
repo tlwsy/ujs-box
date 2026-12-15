@@ -17,6 +17,13 @@ private fun gradesUrlsFor(code: String) = listOf("${ZF_ROOT}cjcx/cjcx_cxDgXscj.h
     "${ZF_ROOT}cjcx/cjcx_cxXsgrcj.html?doType=query&gnmkdm=$code")
 private fun examsUrlsFor(code: String) = listOf("${ZF_ROOT}kwgl/kscx_cxXsksxxIndex.html?doType=query&gnmkdm=$code",
     "${ZF_ROOT}kwgl/kwgl_cxXsksxx.html?doType=query&gnmkdm=$code")
+private fun auditIndexUrlFor(code: String, path: String? = null): String {
+    val cleanPath = path?.trimStart('/')?.ifBlank { null } ?: "xsxy/xsxyqk_cxXsxyqkIndex.html"
+    return "${ZF_ROOT}$cleanPath?gnmkdm=$code&layout=default"
+}
+private fun auditOtherCoursesUrlsFor(code: String) = listOf(
+    "${ZF_ROOT}xsxy/xsxyqk_cxJxzxjhxfyqKcxx.html?gnmkdm=$code",
+)
 private fun indexUrl(path: String?, code: String?) = if (path == null || code == null) null
     else "${ZF_ROOT.trimEnd('/')}$path?gnmkdm=$code&layout=default"
 
@@ -26,6 +33,8 @@ data class AcademicEndpointsConfig(
     val gradesUrls: List<String> = gradesUrlsFor("N305005"),
     val examsUrls: List<String> = examsUrlsFor("N358105"),
     val ssoEntryUrl: String? = "${ZF_ROOT}sso/jziotlogin",
+    val auditIndexUrls: List<String> = listOf(auditIndexUrlFor("N105515")),
+    val auditOtherCoursesUrls: List<String> = auditOtherCoursesUrlsFor("N105515"),
 ) {
     constructor(timetableUrl: String, gradesUrl: String, examsUrl: String) : this(listOf(timetableUrl), listOf(gradesUrl), listOf(examsUrl))
 }
@@ -48,6 +57,8 @@ interface AcademicRepository {
     suspend fun writeFriendTimetables(scope: String, term: AcademicTerm, friends: List<SharedTimetable>) = Unit
     suspend fun cached(term: AcademicTerm): AcademicSnapshot?
     suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean = false): AcademicSnapshot
+    suspend fun cachedAllGrades(): GradeBookSnapshot? = null
+    suspend fun refreshAllGrades(ignoreVpnConflict: Boolean = false): GradeBookSnapshot = GradeBookSnapshot(emptyList())
 }
 
 class DefaultAcademicRepository(private val client: CampusSessionClient, private val cache: NamespacedCacheStore,
@@ -56,6 +67,7 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
     override val cacheScope get() = client.cacheScope
     override val sessionState get() = client.sessionState
     private fun key(scope: String, term: AcademicTerm) = "snapshot.v1.$scope.${term.academicYear}.${term.semesterCode}"
+    private fun allGradesKey(scope: String) = "grades.all.v1.$scope"
 
     private fun overlayKey(scope: String, term: AcademicTerm): String {
         require(term.academicYear in 1900..9998 && term.semesterCode in setOf("3", "12"))
@@ -152,6 +164,18 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
             catch (_: SerializationException) { throw CampusFailure(DomainError.ParseFailure("无法读取教务缓存")) }
         }
     }
+
+    override suspend fun cachedAllGrades(): GradeBookSnapshot? = withContext(Dispatchers.Default) {
+        val scope = cacheScope.value ?: return@withContext null
+        cache.read(StorageNamespace.ACADEMIC, allGradesKey(scope))?.let {
+            try {
+                Json.decodeFromString<GradeBookSnapshot>(it).takeIf { cacheScope.value == scope }
+            } catch (_: SerializationException) {
+                throw CampusFailure(DomainError.ParseFailure("无法读取成绩缓存"))
+            }
+        }
+    }
+
     override suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean): AcademicSnapshot = withContext(Dispatchers.Default) {
         val scope = cacheScope.value ?: expired()
         val mode = client.networkMode.value
@@ -165,18 +189,165 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
             loadSnapshot(term, scope, ignoreVpnConflict)
         }
     }
-    private suspend fun loadSnapshot(term: AcademicTerm, scope: String, ignoreVpnConflict: Boolean): AcademicSnapshot {
+
+    override suspend fun refreshAllGrades(ignoreVpnConflict: Boolean): GradeBookSnapshot = withContext(Dispatchers.Default) {
+        val scope = cacheScope.value ?: expired()
+        val mode = client.networkMode.value
+        try {
+            loadAllGrades(scope, ignoreVpnConflict)
+        } catch (e: CampusFailure) {
+            if (e.error !is DomainError.AuthExpired || cacheScope.value != scope || client.networkMode.value != mode) throw e
+            client.revalidateSession(scope, mode, ignoreVpnConflict)
+            if (cacheScope.value != scope || client.networkMode.value != mode) expired()
+            loadAllGrades(scope, ignoreVpnConflict)
+        }
+    }
+
+    private suspend fun bootstrapMenu(scope: String, ignoreVpnConflict: Boolean): DiscoveredAcademicMenu {
         val menu = endpoints.ssoEntryUrl?.let { url ->
             val sso = client.get(url, ignoreVpnConflict)
-            diagnostics?.record("Academic", "bootstrap ${sanitizeUrlForLog(sso.finalUrl)} status=${sso.statusCode} requiresLogin=${sso.requiresLogin}",
-                if (sso.statusCode in 200..299) DiagnosticLogLevel.INFO else DiagnosticLogLevel.WARN)
+            diagnostics?.record(
+                "Academic",
+                "bootstrap ${sanitizeUrlForLog(sso.finalUrl)} status=${sso.statusCode} requiresLogin=${sso.requiresLogin}",
+                if (sso.statusCode in 200..299) DiagnosticLogLevel.INFO else DiagnosticLogLevel.WARN,
+            )
             if (sso.needsAuthentication || cacheScope.value != scope) expired()
             if (sso.statusCode >= 500) throw CampusFailure(DomainError.HttpFailure(sso.statusCode, "教务认证服务暂不可用"))
             if (sso.statusCode in 200..299) ZfAcademicParser.parseMenuGnmkdm(sso.body) else null
         } ?: DiscoveredAcademicMenu()
-        if (menu.timetableCode != null || menu.gradesCode != null || menu.examsCode != null) {
-            diagnostics?.record("Academic", "menu codes timetable=${menu.timetableCode ?: "-"} grades=${menu.gradesCode ?: "-"} exams=${menu.examsCode ?: "-"}")
+        if (menu.timetableCode != null || menu.gradesCode != null || menu.examsCode != null || menu.auditCode != null) {
+            diagnostics?.record(
+                "Academic",
+                "menu codes timetable=${menu.timetableCode ?: "-"} grades=${menu.gradesCode ?: "-"} exams=${menu.examsCode ?: "-"} audit=${menu.auditCode ?: "-"}",
+            )
         }
+        return menu
+    }
+
+    private suspend fun loadAllGrades(scope: String, ignoreVpnConflict: Boolean): GradeBookSnapshot {
+        val menu = bootstrapMenu(scope, ignoreVpnConflict)
+        fun checkResponse(response: CampusResponse) {
+            if (response.needsAuthentication || cacheScope.value != scope) expired()
+            if (response.statusCode !in 200..299) throw CampusFailure(DomainError.HttpFailure(response.statusCode, "教务服务暂不可用"))
+        }
+        suspend fun <T> fetch(url: String, params: Map<String, String>, index: String?, parse: (String) -> T): T {
+            suspend fun post(): CampusResponse {
+                if (cacheScope.value != scope) expired()
+                return client.postForm(url, params, ignoreVpnConflict)
+            }
+            fun read(response: CampusResponse): T {
+                try {
+                    checkResponse(response)
+                    return parse(response.body)
+                } catch (e: CampusFailure) {
+                    if (retryCandidate(e)) diagnostics?.record("Academic", "${sanitizeUrlForLog(url)} status=${response.statusCode} keys=${diagnosticKeys(response.body)}", DiagnosticLogLevel.WARN)
+                    throw e
+                }
+            }
+            val response = post()
+            try { return read(response) } catch (e: CampusFailure) {
+                if (index == null || e.error !is DomainError.ParseFailure) throw e
+                if (cacheScope.value != scope) expired()
+                checkResponse(client.get(index, ignoreVpnConflict))
+                return read(post())
+            }
+        }
+        suspend fun fetchAllPages(url: String, index: String?): List<GradeItem> {
+            val (first, count) = fetch(url, ZfAcademicParser.allGradesPageQuery(1), index) {
+                ZfAcademicParser.parseGrades(it, "") to ZfAcademicParser.pageCount(it)
+            }
+            return buildList {
+                addAll(first)
+                for (page in 2..count) {
+                    addAll(fetch(url, ZfAcademicParser.allGradesPageQuery(page), null) {
+                        ZfAcademicParser.parseGrades(it, "")
+                    })
+                }
+            }
+        }
+        val gradesUrls = (menu.gradesCode?.let(::gradesUrlsFor).orEmpty() + endpoints.gradesUrls).distinct()
+        val gradesIndex = indexUrl(menu.gradesIndexPath, menu.gradesCode)
+        var lastFailure: CampusFailure = CampusFailure(DomainError.ParseFailure("缺少教务成绩接口地址"))
+        var rawGrades: List<GradeItem>? = null
+        for ((position, url) in gradesUrls.withIndex()) {
+            try {
+                rawGrades = fetchAllPages(url, gradesIndex.takeIf { position == 0 })
+                break
+            } catch (e: CampusFailure) {
+                if (!retryCandidate(e)) throw e
+                lastFailure = e
+            }
+        }
+        val fetchedGrades = rawGrades ?: throw lastFailure
+        val (outsidePlanIds, auditSource) = fetchAuditOtherCourseIds(menu, scope, ignoreVpnConflict)
+        val taggedGrades = GradeGpaCalculator.ensureRecordKeys(
+            fetchedGrades.map { item ->
+                val isOutsidePlan = item.courseId.trim() in outsidePlanIds
+                if (isOutsidePlan) item.copy(isOutsidePlanOther = true) else item
+            },
+        )
+        val snapshot = GradeBookSnapshot(
+            grades = taggedGrades,
+            auditSource = auditSource,
+            outsidePlanCourseKeys = outsidePlanIds,
+            updatedAtEpochMillis = Clock.System.now().toEpochMilliseconds(),
+        )
+        if (cacheScope.value != scope) expired()
+        cache.write(StorageNamespace.ACADEMIC, allGradesKey(scope), Json.encodeToString(snapshot))
+        diagnostics?.record(
+            "Academic",
+            "allGrades count=${taggedGrades.size} audit=${auditSource.name} otherCount=${outsidePlanIds.size}",
+        )
+        return snapshot
+    }
+
+    private suspend fun fetchAuditOtherCourseIds(
+        menu: DiscoveredAcademicMenu,
+        scope: String,
+        ignoreVpnConflict: Boolean,
+    ): Pair<Set<String>, AuditClassificationSource> {
+        val indexUrls = (listOfNotNull(menu.auditCode?.let { auditIndexUrlFor(it, menu.auditIndexPath) }) +
+            endpoints.auditIndexUrls).distinct()
+        val dataUrls = (menu.auditCode?.let(::auditOtherCoursesUrlsFor).orEmpty() +
+            endpoints.auditOtherCoursesUrls).distinct()
+        if (indexUrls.isEmpty() || dataUrls.isEmpty()) {
+            return emptySet<String>() to AuditClassificationSource.FALLBACK_KEYWORD_ONLY
+        }
+        try {
+            var params: Map<String, String>? = null
+            for (indexUrl in indexUrls) {
+                if (cacheScope.value != scope) expired()
+                val res = client.get(indexUrl, ignoreVpnConflict)
+                if (res.needsAuthentication || cacheScope.value != scope) expired()
+                if (res.statusCode in 200..299) {
+                    params = ZfAcademicParser.parseAcademicAuditOtherCourseParams(res.body)
+                    if (params != null) break
+                }
+            }
+            val formParams = params ?: run {
+                diagnostics?.record("Academic", "audit index params unavailable; fallback to keyword", DiagnosticLogLevel.WARN)
+                return emptySet<String>() to AuditClassificationSource.FALLBACK_KEYWORD_ONLY
+            }
+            for (dataUrl in dataUrls) {
+                if (cacheScope.value != scope) expired()
+                val res = client.postForm(dataUrl, formParams, ignoreVpnConflict)
+                if (res.needsAuthentication || cacheScope.value != scope) expired()
+                if (res.statusCode !in 200..299) {
+                    diagnostics?.record("Academic", "${sanitizeUrlForLog(dataUrl)} status=${res.statusCode}", DiagnosticLogLevel.WARN)
+                    continue
+                }
+                val ids = ZfAcademicParser.parseAuditOtherCourseIds(res.body)
+                return ids to AuditClassificationSource.ACADEMIC_AUDIT_SYNCED
+            }
+        } catch (e: CampusFailure) {
+            if (e.error is DomainError.AuthExpired || e.error is DomainError.VpnConflict) throw e
+            diagnostics?.record("Academic", "audit other-courses degraded: ${e.error::class.simpleName}", DiagnosticLogLevel.WARN)
+        }
+        return emptySet<String>() to AuditClassificationSource.FALLBACK_KEYWORD_ONLY
+    }
+
+    private suspend fun loadSnapshot(term: AcademicTerm, scope: String, ignoreVpnConflict: Boolean): AcademicSnapshot {
+        val menu = bootstrapMenu(scope, ignoreVpnConflict)
         fun checkResponse(response: CampusResponse) {
             if (response.needsAuthentication || cacheScope.value != scope) expired()
             if (response.statusCode !in 200..299) throw CampusFailure(DomainError.HttpFailure(response.statusCode, "教务服务暂不可用"))

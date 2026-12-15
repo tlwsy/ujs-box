@@ -99,7 +99,9 @@ import com.ujsbox.feature.academic.CourseOverrideRule
 import com.ujsbox.feature.academic.CourseSlotKind
 import com.ujsbox.feature.academic.CustomCourseEntry
 import com.ujsbox.feature.academic.ExamItem
-import com.ujsbox.feature.academic.GradeItem
+import com.ujsbox.feature.academic.GpaAttemptPolicy
+import com.ujsbox.feature.academic.GradeFilterPreset
+import com.ujsbox.feature.academic.GradeSortMode
 import com.ujsbox.feature.academic.RenderedCourseItem
 import com.ujsbox.feature.academic.RenderedDayColumn
 import com.ujsbox.feature.academic.RenderedGridSlot
@@ -144,6 +146,9 @@ fun AcademicScreen(
     var overlappingSlotItems by remember { mutableStateOf<List<RenderedCourseItem>?>(null) }
     var showWeekPicker by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showGradesScopePicker by remember { mutableStateOf(false) }
+    var showGradesControls by remember { mutableStateOf(false) }
+    var isGradesSearchOpen by rememberSaveable { mutableStateOf(false) }
     var showCustomCourseEditor by remember { mutableStateOf(false) }
     var editingCustomCourse by remember { mutableStateOf<CustomCourseEntry?>(null) }
     var singleWeekEditTarget by remember { mutableStateOf<Pair<RenderedCourseItem, Int>?>(null) }
@@ -197,6 +202,13 @@ fun AcademicScreen(
                         modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
                     ) {
                         Text("切换学年学期")
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.onEvent(AcademicUiEvent.SelectTab(AcademicTab.GRADES)) },
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Text("查看本科成绩")
                     }
                 } else {
                     UjsEmptyStateView(
@@ -258,6 +270,15 @@ fun AcademicScreen(
                     onItemClick = { selectedItem = it },
                     onOverlapClick = { overlappingSlotItems = it },
                     onOpenWeekPicker = { showWeekPicker = true },
+                    onOpenGradesScopePicker = { showGradesScopePicker = true },
+                    onOpenGradesControls = { showGradesControls = true },
+                    isGradesSearchOpen = isGradesSearchOpen,
+                    onToggleGradesSearch = {
+                        if (isGradesSearchOpen) {
+                            viewModel.onEvent(AcademicUiEvent.SetGradeSearchQuery(""))
+                        }
+                        isGradesSearchOpen = !isGradesSearchOpen
+                    },
                     onOpenAddCustomCourse = {
                         editingCustomCourse = null
                         showCustomCourseEditor = true
@@ -365,6 +386,33 @@ fun AcademicScreen(
             onSetStartMonday = { viewModel.onEvent(AcademicUiEvent.SetSemesterStartDate(it)) },
             onResetCalendar = { viewModel.onEvent(AcademicUiEvent.ResetCalendarCalibration) },
             onDismiss = { showWeekPicker = false },
+        )
+    }
+
+    if (showGradesScopePicker && contentState != null) {
+        GradesScopePickerSheet(
+            selectedScope = contentState.gradesState.selectedScope,
+            availableScopes = contentState.gradesState.availableScopes,
+            onSelectScope = { viewModel.onEvent(AcademicUiEvent.SelectGradesScope(it)) },
+            onDismiss = { showGradesScopePicker = false },
+        )
+    }
+
+    if (showGradesControls && contentState != null) {
+        val gs = contentState.gradesState
+        GradesControlSheet(
+            attemptPolicy = gs.attemptPolicy,
+            filterPreset = gs.filterPreset,
+            sortMode = gs.sortMode,
+            onSelectAttemptPolicy = { viewModel.onEvent(AcademicUiEvent.SetGpaAttemptPolicy(it)) },
+            onSelectFilterPreset = { viewModel.onEvent(AcademicUiEvent.SetGradeFilterPreset(it)) },
+            onSelectSortMode = { viewModel.onEvent(AcademicUiEvent.SetGradeSortMode(it)) },
+            onResetAll = {
+                viewModel.onEvent(AcademicUiEvent.SetGpaAttemptPolicy(GpaAttemptPolicy.FIRST_ATTEMPT))
+                viewModel.onEvent(AcademicUiEvent.SetGradeFilterPreset(GradeFilterPreset.ALL))
+                viewModel.onEvent(AcademicUiEvent.SetGradeSortMode(GradeSortMode.TERM_DESC))
+            },
+            onDismiss = { showGradesControls = false },
         )
     }
 
@@ -494,6 +542,10 @@ private fun AcademicContent(
     onItemClick: (RenderedCourseItem) -> Unit,
     onOverlapClick: (List<RenderedCourseItem>) -> Unit,
     onOpenWeekPicker: () -> Unit,
+    onOpenGradesScopePicker: () -> Unit,
+    onOpenGradesControls: () -> Unit,
+    isGradesSearchOpen: Boolean,
+    onToggleGradesSearch: () -> Unit,
     onOpenAddCustomCourse: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAuthSheet: () -> Unit,
@@ -534,14 +586,27 @@ private fun AcademicContent(
     val isViewingHomeWeek = content.selectedWeek == homeWeek
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Compact header bar: week/month/term selector on left + quick tools on right
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+        if (content.activeTab == AcademicTab.GRADES) {
+            GradesHeaderBar(
+                gradesState = content.gradesState,
+                isSearchOpen = isGradesSearchOpen,
+                onOpenScopePicker = onOpenGradesScopePicker,
+                onToggleCustomGpaMode = {
+                    onEvent(AcademicUiEvent.SetCustomGpaMode(!content.gradesState.isCustomGpaMode))
+                },
+                onToggleSearch = onToggleGradesSearch,
+                onOpenControls = onOpenGradesControls,
+                onRefreshGrades = { onEvent(AcademicUiEvent.RefreshGrades) },
+            )
+        } else {
+            // Compact header bar: week/month/term selector on left + quick tools on right
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = UjsRadius.capsuleShape,
@@ -707,6 +772,7 @@ private fun AcademicContent(
                 }
             }
         }
+        }
 
         SingleChoiceSegmentedButtonRow(
             modifier = Modifier
@@ -779,7 +845,7 @@ private fun AcademicContent(
                     }
                 }
             }
-        } else if (noticeText != null) {
+        } else if (noticeText != null && content.activeTab != AcademicTab.GRADES) {
             val noticeCopy = if (content.isOfflineCached && syncTimeLabel != null) {
                 "$noticeText（${syncTimeLabel}同步）"
             } else {
@@ -960,8 +1026,11 @@ private fun AcademicContent(
             }
 
             AcademicTab.GRADES -> GradesPane(
-                grades = content.grades,
-                onRefresh = { onEvent(AcademicUiEvent.Refresh) },
+                gradesState = content.gradesState,
+                isSearchOpen = isGradesSearchOpen,
+                onOpenControls = onOpenGradesControls,
+                onOpenAuthSheet = onOpenAuthSheet,
+                onEvent = onEvent,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -1735,88 +1804,6 @@ private fun TimetableListPane(
                             Text(
                                 text = meta,
                                 style = MaterialTheme.typography.bodySmall.tabularNumbers(),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GradesPane(
-    grades: List<GradeItem>,
-    onRefresh: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (grades.isEmpty()) {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            UjsEmptyStateView(
-                iconRes = R.drawable.ic_calendar_today,
-                title = "当前学期暂无成绩记录",
-                description = "待教务系统发布成绩后，点击刷新即可同步与缓存。",
-                actionLabel = "刷新成绩",
-                onAction = onRefresh,
-            )
-        }
-        return
-    }
-
-    LazyColumn(
-        modifier = modifier,
-        contentPadding = PaddingValues(UjsSpacing.lg),
-        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
-    ) {
-        itemsIndexed(
-            items = grades,
-            key = { index, item -> "${item.courseId}-${item.termLabel}-$index" },
-        ) { _, grade ->
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = UjsRadius.cardShape,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(UjsSpacing.lg),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
-                    ) {
-                        Text(
-                            text = grade.courseName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = listOfNotNull(
-                                grade.termLabel.takeIf { it.isNotBlank() },
-                                "学分 ${grade.credit}",
-                            ).joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall.tabularNumbers(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = grade.scoreText.ifBlank { "-" },
-                            style = MaterialTheme.typography.titleMedium.tabularNumbers(),
-                            color = if (grade.isPassed) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            },
-                        )
-                        grade.gradePoint?.let { gp ->
-                            Text(
-                                text = "绩点 $gp",
-                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }

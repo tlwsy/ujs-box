@@ -38,6 +38,7 @@ sealed interface AcademicUiState {
         val isRefreshing: Boolean = false,
         val needsReauth: Boolean = false,
         val cachedAtEpochMillis: Long? = null,
+        val gradesState: GradesUiState = GradesUiState(),
     ) : AcademicUiState
 }
 enum class AcademicPreset { LOADING, EMPTY, ERROR, VPN_CONFLICT, CONTENT }
@@ -67,6 +68,17 @@ sealed interface AcademicUiEvent {
     data object RefreshTimeOutputs : AcademicUiEvent
     data class SelectTab(val tab: AcademicTab) : AcademicUiEvent
     data class SelectTerm(val year: Int, val semesterCode: String) : AcademicUiEvent
+    data object RefreshGrades : AcademicUiEvent
+    data object RetryGradesAfterVpnConflict : AcademicUiEvent
+    data object IgnoreGradesVpnConflictAndRetry : AcademicUiEvent
+    data class SelectGradesScope(val scope: GradesScope) : AcademicUiEvent
+    data class SetGpaAttemptPolicy(val policy: GpaAttemptPolicy) : AcademicUiEvent
+    data class SetGradeFilterPreset(val preset: GradeFilterPreset) : AcademicUiEvent
+    data class SetGradeSortMode(val mode: GradeSortMode) : AcademicUiEvent
+    data class SetGradeSearchQuery(val query: String) : AcademicUiEvent
+    data class SetCustomGpaMode(val enabled: Boolean) : AcademicUiEvent
+    data class ToggleCustomGpaCourse(val recordKey: String) : AcademicUiEvent
+    data class ApplyCustomGpaPreset(val preset: CustomGpaPreset) : AcademicUiEvent
 }
 
 private const val AUTH_EXPIRED_NOTICE = "校内认证已过期，当前显示本地缓存"
@@ -113,6 +125,23 @@ class AcademicViewModel internal constructor(
     private var liveSyncedKey: Pair<String, AcademicTerm>? = null
     private var settingsLoaded = false
 
+    // Grades domain state — completely decoupled from timetable term selection.
+    private var gradesLoad: Job? = null
+    private var gradeBook: GradeBookSnapshot? = null
+    private var gradesLiveSyncedScope: String? = null
+    private var gradesIsLoading: Boolean = false
+    private var gradesIsRefreshing: Boolean = false
+    private var gradesError: DomainError? = null
+    private var gradesVpnConflict: DomainError.VpnConflict? = null
+    private var gradesInlineNotice: String? = null
+    private var gradesScope: GradesScope = GradesScope.All
+    private var gpaAttemptPolicy: GpaAttemptPolicy = GpaAttemptPolicy.FIRST_ATTEMPT
+    private var gradeFilterPreset: GradeFilterPreset = GradeFilterPreset.ALL
+    private var gradeSortMode: GradeSortMode = GradeSortMode.TERM_DESC
+    private var gradeSearchQuery: String = ""
+    private var isCustomGpaMode: Boolean = false
+    private var customSelectedKeys: Set<String> = emptySet()
+
     init {
         if (repository != null) viewModelScope.launch {
             try {
@@ -125,10 +154,17 @@ class AcademicViewModel internal constructor(
                         // Session-only changes cannot refresh a missing profile or supersede its login prompt.
                         if (scope == null && scopeConfirmed && settingsScope == null) return@collect
                         // A manual sync can itself revalidate CAS. Do not cancel and replay that request.
-                        if (scopeConfirmed && settingsScope == scope && load?.isActive == true &&
+                        val activeLoad = load?.isActive == true || gradesLoad?.isActive == true
+                        if (scopeConfirmed && settingsScope == scope && activeLoad &&
                             auth == CampusAuthSessionState.Authenticated) return@collect
-                        if (auth != CampusAuthSessionState.Authenticated) liveSyncedKey = null
+                        if (auth != CampusAuthSessionState.Authenticated) {
+                            liveSyncedKey = null
+                            gradesLiveSyncedScope = null
+                        }
                         refresh(ignore = false, manual = false)
+                        if (activeTab == AcademicTab.GRADES && scope != null) {
+                            refreshGrades(ignore = false, manual = false)
+                        }
                     }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { screen.value = AcademicUiState.Error(DomainError.Unknown("无法读取本机校园会话")) }
@@ -202,7 +238,16 @@ class AcademicViewModel internal constructor(
             AcademicUiEvent.RefreshTimeOutputs -> reproject(refreshOutputs = true)
             is AcademicUiEvent.SelectTab -> {
                 activeTab = event.tab
-                (screen.value as? AcademicUiState.Content)?.let { screen.value = it.copy(activeTab = activeTab) }
+                if (activeTab == AcademicTab.GRADES) {
+                    ensureGradesContentIfNeeded()
+                    if (!debug && repository != null && gradesLiveSyncedScope != settingsScope && gradesLoad?.isActive != true) {
+                        refreshGrades(ignore = false, manual = false)
+                    } else {
+                        publishGradesState()
+                    }
+                } else {
+                    (screen.value as? AcademicUiState.Content)?.let { screen.value = it.copy(activeTab = activeTab) }
+                }
             }
             is AcademicUiEvent.SelectTerm -> {
                 load?.cancel()
@@ -219,9 +264,87 @@ class AcademicViewModel internal constructor(
                 }
                 refresh(ignore = false, manual = false)
             }
+            AcademicUiEvent.RefreshGrades, AcademicUiEvent.RetryGradesAfterVpnConflict -> refreshGrades(ignore = false, manual = true)
+            AcademicUiEvent.IgnoreGradesVpnConflictAndRetry -> refreshGrades(ignore = true, manual = true)
+            is AcademicUiEvent.SelectGradesScope -> {
+                val previousKeys = customSelectedKeys
+                gradesScope = event.scope
+                if (isCustomGpaMode) {
+                    val scoped = scopedGradesForCurrent()
+                    val eligibleKeys = scoped.filter(GradeGpaCalculator::isEligibleForGpa).map { it.recordKey }.toSet()
+                    val kept = previousKeys.intersect(eligibleKeys)
+                    customSelectedKeys = if (kept.isNotEmpty() || previousKeys.isEmpty()) {
+                        kept
+                    } else {
+                        GradeGpaCalculator.buildCustomPresetKeys(
+                            scoped,
+                            effectiveAuditSource(),
+                            gpaAttemptPolicy,
+                            CustomGpaPreset.SELECT_ALL,
+                        )
+                    }
+                }
+                publishGradesState()
+            }
+            is AcademicUiEvent.SetGpaAttemptPolicy -> {
+                gpaAttemptPolicy = event.policy
+                publishGradesState()
+            }
+            is AcademicUiEvent.SetGradeFilterPreset -> {
+                gradeFilterPreset = event.preset
+                publishGradesState()
+            }
+            is AcademicUiEvent.SetGradeSortMode -> {
+                gradeSortMode = event.mode
+                publishGradesState()
+            }
+            is AcademicUiEvent.SetGradeSearchQuery -> {
+                gradeSearchQuery = event.query
+                publishGradesState()
+            }
+            is AcademicUiEvent.SetCustomGpaMode -> {
+                isCustomGpaMode = event.enabled
+                customSelectedKeys = if (event.enabled) {
+                    GradeGpaCalculator.buildCustomPresetKeys(
+                        scopedGradesForCurrent(),
+                        effectiveAuditSource(),
+                        gpaAttemptPolicy,
+                        CustomGpaPreset.SELECT_ALL,
+                    )
+                } else {
+                    emptySet()
+                }
+                publishGradesState()
+            }
+            is AcademicUiEvent.ToggleCustomGpaCourse -> {
+                if (!isCustomGpaMode) return
+                val eligibleKeys = scopedGradesForCurrent()
+                    .filter(GradeGpaCalculator::isEligibleForGpa)
+                    .map { it.recordKey }
+                    .toSet()
+                if (event.recordKey !in eligibleKeys) return
+                customSelectedKeys = if (event.recordKey in customSelectedKeys) {
+                    customSelectedKeys - event.recordKey
+                } else {
+                    customSelectedKeys + event.recordKey
+                }
+                publishGradesState()
+            }
+            is AcademicUiEvent.ApplyCustomGpaPreset -> {
+                isCustomGpaMode = true
+                customSelectedKeys = GradeGpaCalculator.buildCustomPresetKeys(
+                    scopedGradesForCurrent(),
+                    effectiveAuditSource(),
+                    gpaAttemptPolicy,
+                    event.preset,
+                )
+                publishGradesState()
+            }
             is AcademicUiEvent.DebugSetState -> {
                 load?.cancel()
+                gradesLoad?.cancel()
                 resetTermData()
+                resetGradesState()
                 screen.value = when (event.preset) {
                     AcademicPreset.EMPTY -> {
                         clearTimeOutputs()
@@ -234,12 +357,14 @@ class AcademicViewModel internal constructor(
                         debug = true
                         overlayLoaded = true
                         friendsLoaded = true
+                        val sampleBook = sampleGradeBook()
+                        gradeBook = sampleBook
                         val today = UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds())
                         val week = UjsAcademicCalendar.recommendedWeek(calendar, today)
                         val days = UjsAcademicCalendar.weekDaysFor(calendar, week, today)
                         val date = (days.firstOrNull { it.isToday } ?: days.first()).dateIso
                         val exam = ExamItem("demo", "示例考试", "$date(14:00-16:00)", "主楼 101", "08", term.displayLabel)
-                        content(AcademicSnapshot(term, sampleCourses(), emptyList(), listOf(exam), 0L), false)
+                        content(AcademicSnapshot(term, sampleCourses(), sampleBook.grades, listOf(exam), 0L), false)
                     }
                     AcademicPreset.VPN_CONFLICT -> AcademicUiState.VpnConflict(DomainError.VpnConflict("校园服务暂不可达", true))
                 }
@@ -254,6 +379,209 @@ class AcademicViewModel internal constructor(
         overlayLoaded = false
         friendTimetables = emptyList()
         friendsLoaded = false
+    }
+
+    private fun resetGradesState() {
+        gradesLoad?.cancel()
+        gradesLoad = null
+        gradeBook = null
+        gradesLiveSyncedScope = null
+        gradesIsLoading = false
+        gradesIsRefreshing = false
+        gradesError = null
+        gradesVpnConflict = null
+        gradesInlineNotice = null
+        gradesScope = GradesScope.All
+        gpaAttemptPolicy = GpaAttemptPolicy.FIRST_ATTEMPT
+        gradeFilterPreset = GradeFilterPreset.ALL
+        gradeSortMode = GradeSortMode.TERM_DESC
+        gradeSearchQuery = ""
+        isCustomGpaMode = false
+        customSelectedKeys = emptySet()
+    }
+
+    private fun effectiveAllGrades(fallbackTermGrades: List<GradeItem> = (screen.value as? AcademicUiState.Content)?.grades.orEmpty()): List<GradeItem> =
+        GradeGpaCalculator.ensureRecordKeys(gradeBook?.grades ?: fallbackTermGrades)
+
+    private fun effectiveAuditSource(): AuditClassificationSource =
+        gradeBook?.auditSource ?: AuditClassificationSource.FALLBACK_KEYWORD_ONLY
+
+    private fun scopedGradesForCurrent(): List<GradeItem> {
+        val all = effectiveAllGrades()
+        val scopes = GradeGpaCalculator.buildAvailableScopes(all)
+        val effectiveScope = if (scopes.any { it.scope == gradesScope }) gradesScope else GradesScope.All
+        return GradeGpaCalculator.filterByScope(all, effectiveScope)
+    }
+
+    private fun buildGradesUiState(fallbackTermGrades: List<GradeItem>): GradesUiState {
+        val book = gradeBook
+        val rawGrades = book?.grades ?: fallbackTermGrades
+        val offline = when {
+            debug -> false
+            book == null && fallbackTermGrades.isEmpty() -> false
+            else -> gradesLiveSyncedScope == null || gradesLiveSyncedScope != settingsScope
+        }
+        return GradeGpaCalculator.projectState(
+            allGradesRaw = rawGrades,
+            auditSource = book?.auditSource ?: AuditClassificationSource.FALLBACK_KEYWORD_ONLY,
+            selectedScope = gradesScope,
+            attemptPolicy = gpaAttemptPolicy,
+            filterPreset = gradeFilterPreset,
+            sortMode = gradeSortMode,
+            searchQuery = gradeSearchQuery,
+            isCustomGpaMode = isCustomGpaMode,
+            customSelectedKeys = customSelectedKeys,
+            isLoading = gradesIsLoading,
+            isRefreshing = gradesIsRefreshing,
+            isOfflineCached = offline,
+            cachedAtEpochMillis = book?.updatedAtEpochMillis?.takeIf { it > 0L },
+            error = gradesError,
+            vpnConflict = gradesVpnConflict,
+            inlineNotice = gradesInlineNotice,
+        )
+    }
+
+    private fun ensureGradesContentIfNeeded() {
+        val current = screen.value
+        if (current is AcademicUiState.Content) {
+            screen.value = current.copy(
+                activeTab = activeTab,
+                gradesState = buildGradesUiState(current.grades),
+            )
+            return
+        }
+        if (activeTab == AcademicTab.GRADES && (debug || settingsScope != null)) {
+            val base = friendOnlyContent(
+                offline = liveSyncedKey == null,
+                notice = null,
+            ).copy(
+                needsReauth = repository?.sessionState?.value == CampusAuthSessionState.Expired,
+            )
+            screen.value = base.copy(gradesState = buildGradesUiState(base.grades))
+        }
+    }
+
+    private fun publishGradesState() {
+        val current = screen.value as? AcademicUiState.Content
+        if (current != null) {
+            screen.value = current.copy(
+                activeTab = activeTab,
+                gradesState = buildGradesUiState(current.grades),
+            )
+        } else if (activeTab == AcademicTab.GRADES && (gradeBook != null || gradesIsLoading || gradesError != null || gradesVpnConflict != null)) {
+            ensureGradesContentIfNeeded()
+        }
+    }
+
+    private fun refreshGrades(ignore: Boolean, manual: Boolean) {
+        gradesLoad?.cancel()
+        if (manual) gradesLiveSyncedScope = null
+        if (debug) {
+            gradesIsLoading = false
+            gradesIsRefreshing = false
+            gradesError = null
+            gradesVpnConflict = null
+            gradesInlineNotice = null
+            publishGradesState()
+            return
+        }
+        val repo = repository ?: return
+        gradesLoad = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val scope = try {
+                (observedScopes ?: withContext(Dispatchers.Default) { repo.cacheScope }).value
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                gradesError = DomainError.Unknown("无法读取本机校园会话")
+                gradesIsLoading = false
+                gradesIsRefreshing = false
+                publishGradesState()
+                return@launch
+            }
+            if (repo.cacheScope.value != scope) return@launch
+            if (scope == null) {
+                gradesError = if (manual) DomainError.AuthExpired("请先登录统一身份认证后再同步成绩") else null
+                gradesIsLoading = false
+                gradesIsRefreshing = false
+                publishGradesState()
+                return@launch
+            }
+            fun stillCurrent(): Boolean {
+                ensureActive()
+                return repo.cacheScope.value == scope
+            }
+            try {
+                if (gradeBook == null) {
+                    val cachedBook = try {
+                        repo.cachedAllGrades()
+                    } catch (e: CampusFailure) {
+                        if (e.error !is DomainError.ParseFailure) throw e
+                        null
+                    }
+                    if (!stillCurrent()) return@launch
+                    if (cachedBook != null) {
+                        gradeBook = cachedBook
+                    }
+                }
+                val auth = repo.sessionState.value
+                val expired = auth == CampusAuthSessionState.Expired
+                val sync = manual || (auth == CampusAuthSessionState.Authenticated && gradesLiveSyncedScope != scope)
+                val hasLocalGrades = gradeBook != null ||
+                    (screen.value as? AcademicUiState.Content)?.grades?.isNotEmpty() == true
+                gradesError = when {
+                    hasLocalGrades || sync -> null
+                    expired -> DomainError.AuthExpired("暂无本地成绩缓存，请重新登录统一身份认证后同步")
+                    else -> null
+                }
+                gradesVpnConflict = null
+                gradesIsLoading = !hasLocalGrades && sync
+                gradesIsRefreshing = hasLocalGrades && sync
+                gradesInlineNotice = when {
+                    sync -> null
+                    expired && hasLocalGrades -> AUTH_EXPIRED_NOTICE
+                    else -> gradesInlineNotice
+                }
+                publishGradesState()
+                if (!sync || !stillCurrent()) return@launch
+
+                val fresh = repo.refreshAllGrades(ignore)
+                if (!stillCurrent()) return@launch
+                gradeBook = fresh
+                gradesLiveSyncedScope = scope
+                gradesIsLoading = false
+                gradesIsRefreshing = false
+                gradesError = null
+                gradesVpnConflict = null
+                gradesInlineNotice = null
+                publishGradesState()
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (e: Exception) {
+                if (!stillCurrent()) return@launch
+                val error = (e as? CampusFailure)?.error ?: DomainError.Unknown("成绩数据暂不可用")
+                val hasLocalGrades = gradeBook != null ||
+                    (screen.value as? AcademicUiState.Content)?.grades?.isNotEmpty() == true
+                gradesIsLoading = false
+                gradesIsRefreshing = false
+                if (hasLocalGrades) {
+                    gradesError = null
+                    gradesVpnConflict = null
+                    gradesInlineNotice = when (error) {
+                        is DomainError.AuthExpired -> AUTH_EXPIRED_NOTICE
+                        is DomainError.VpnConflict -> "校园网或 VPN 可能冲突，当前显示本地缓存成绩"
+                        else -> "成绩刷新失败，正在显示本地保存的数据"
+                    }
+                } else if (error is DomainError.VpnConflict) {
+                    gradesError = null
+                    gradesVpnConflict = error
+                    gradesInlineNotice = null
+                } else {
+                    gradesError = error
+                    gradesVpnConflict = null
+                    gradesInlineNotice = null
+                }
+                publishGradesState()
+            }
+        }
+        gradesLoad?.start()
     }
 
     private fun importFriend(event: AcademicUiEvent.ImportFriendTimetable) {
@@ -376,6 +704,7 @@ class AcademicViewModel internal constructor(
             scopeConfirmed = true
             settingsScope = scope
             resetTermData()
+            resetGradesState()
             prefs = TimetableDisplayPrefs()
             calendar = UjsAcademicCalendar.defaultConfigFor(term)
             reminderSettings = CourseReminderSettings()
@@ -434,6 +763,7 @@ class AcademicViewModel internal constructor(
             displayPrefs = prefs, reminderSettings = reminderSettings, overlay = overlay,
             friendTimetables = friendTimetables,
             effectiveHolidaySwaps = TimetableMerger.effectiveCalendarConfig(calendar, overlay).holidaySwaps,
+            gradesState = buildGradesUiState(base.grades),
         )
     }
 
@@ -476,6 +806,7 @@ class AcademicViewModel internal constructor(
         if (debug) {
             debug = false
             resetTermData()
+            resetGradesState()
             clearTimeOutputs()
             screen.value = AcademicUiState.Empty
         }
@@ -539,7 +870,7 @@ class AcademicViewModel internal constructor(
                 liveSyncedKey = key
                 screen.value = if (fresh.isEmpty() && overlay.customCourses.isEmpty()) {
                     if (isActiveTerm(selectedTerm, nowEpochSeconds())) clearTimeOutputs()
-                    if (friendTimetables.isEmpty() && friendsLoaded) AcademicUiState.Empty
+                    if (friendTimetables.isEmpty() && friendsLoaded && activeTab != AcademicTab.GRADES) AcademicUiState.Empty
                     else friendOnlyContent(false, settingsNotice).copy(cachedAtEpochMillis = fresh.updatedAtEpochMillis)
                 } else content(fresh, false, settingsNotice)
             } catch (cancel: CancellationException) { throw cancel }
@@ -615,3 +946,66 @@ private fun sampleCourses() = listOf(
     CourseBlockSummary("english", "大学英语 II", "主楼 206", 3, 5, 2, credit = 3.0),
     CourseBlockSummary("seminar", "形势与政策", "主楼 301", 3, 6, 1, credit = 1.0),
 )
+
+private fun sampleGradeBook(): GradeBookSnapshot {
+    val items = GradeGpaCalculator.ensureRecordKeys(
+        listOf(
+            GradeItem(
+                courseId = "06610001", courseName = "高等数学(上)", termLabel = "2024-2025 第一学期",
+                credit = 5.0, scoreText = "88", gradePoint = 3.8, isPassed = true,
+                academicYear = 2024, semesterCode = "3", courseNature = "必修课",
+                courseCategory = "通识教育必修", courseMark = "主修", examNature = "正常考试",
+            ),
+            GradeItem(
+                courseId = "06610010", courseName = "大学体育(1)", termLabel = "2024-2025 第一学期",
+                credit = 1.0, scoreText = "91", gradePoint = 4.1, isPassed = true,
+                academicYear = 2024, semesterCode = "3", courseNature = "选修课",
+                courseCategory = "通识教育选修", courseMark = "主修", examNature = "正常考试",
+            ),
+            GradeItem(
+                courseId = "09900001", courseName = "前专业导论（计划外）", termLabel = "2024-2025 第一学期",
+                credit = 2.0, scoreText = "72", gradePoint = 2.2, isPassed = true,
+                academicYear = 2024, semesterCode = "3", courseNature = "必修课",
+                courseCategory = "专业基础必修", courseMark = "主修", examNature = "正常考试",
+                isOutsidePlanOther = true,
+            ),
+            GradeItem(
+                courseId = "06610002", courseName = "线性代数", termLabel = "2024-2025 第二学期",
+                credit = 3.0, scoreText = "55", gradePoint = 0.0, isPassed = false,
+                academicYear = 2024, semesterCode = "12", courseNature = "必修课",
+                courseCategory = "通识教育必修", courseMark = "主修", examNature = "正常考试",
+            ),
+            GradeItem(
+                courseId = "08590002", courseName = "创新创业导论", termLabel = "2024-2025 第二学期",
+                credit = 1.0, scoreText = "95", gradePoint = 4.5, isPassed = true,
+                academicYear = 2024, semesterCode = "12", courseNature = "校选修课",
+                courseCategory = "通识教育选修", courseMark = "主修", examNature = "正常考试",
+                isSchoolElective = true,
+            ),
+            GradeItem(
+                courseId = "38661001", courseName = "军事技能训练", termLabel = "2024-2025 第二学期",
+                credit = 2.0, scoreText = "通过", gradePoint = null, isPassed = true,
+                academicYear = 2024, semesterCode = "12", courseNature = "必修课",
+                courseCategory = "实验实践环节", courseMark = "主修", examNature = "正常考试",
+            ),
+            GradeItem(
+                courseId = "06610002", courseName = "线性代数", termLabel = "2025-2026 第一学期",
+                credit = 3.0, scoreText = "86", gradePoint = 3.6, isPassed = true,
+                academicYear = 2025, semesterCode = "3", courseNature = "必修课",
+                courseCategory = "通识教育必修", courseMark = "主修", examNature = "重修",
+            ),
+            GradeItem(
+                courseId = "25630001", courseName = "工程力学", termLabel = "2025-2026 第一学期",
+                credit = 4.0, scoreText = "92", gradePoint = 4.2, isPassed = true,
+                academicYear = 2025, semesterCode = "3", courseNature = "必修课",
+                courseCategory = "专业基础必修", courseMark = "主修", examNature = "正常考试",
+            ),
+        ),
+    )
+    return GradeBookSnapshot(
+        grades = items,
+        auditSource = AuditClassificationSource.ACADEMIC_AUDIT_SYNCED,
+        outsidePlanCourseKeys = setOf("09900001"),
+        updatedAtEpochMillis = 0L,
+    )
+}
