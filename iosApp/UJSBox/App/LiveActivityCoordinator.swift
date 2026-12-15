@@ -14,6 +14,9 @@ final class LiveActivityCoordinator {
     private var waterStartDates: [String: Date] = [:]
     private var lastWaterStates: [String: WaterLiveActivityAttributes.ContentState] = [:]
     private var lastBusStates: [String: BusLiveActivityAttributes.ContentState] = [:]
+    private var lastCourseState: CourseLiveActivityAttributes.ContentState?
+    private var autoSyncedCourseId: String?
+    private var manuallyDismissedCourseIds: Set<String> = []
 
     func refreshTrackedIdsFromSystem() {
         activeCourseId = Activity<CourseLiveActivityAttributes>.activities.first?.attributes.courseId
@@ -27,9 +30,18 @@ final class LiveActivityCoordinator {
 
     // MARK: - Course Live Activity
 
-    func toggleCourseActivity(window: CourseLiveWindow, semesterLabel: String) {
+    func toggleCourseActivity(
+        window: CourseLiveWindow,
+        semesterLabel: String,
+        timeRangeText: String? = nil,
+        staggerBadge: String? = nil,
+        transitionHint: String? = nil
+    ) {
         if activeCourseId == window.courseId {
             activeCourseId = nil
+            autoSyncedCourseId = nil
+            lastCourseState = nil
+            manuallyDismissedCourseIds.insert(window.courseId)
             Task {
                 await LiveActivityBridgeOps.endAllCourseActivities()
             }
@@ -41,6 +53,8 @@ final class LiveActivityCoordinator {
             return
         }
 
+        manuallyDismissedCourseIds.remove(window.courseId)
+        autoSyncedCourseId = nil
         courseActivityNotice = nil
         let targetCourseId = window.courseId
         activeCourseId = targetCourseId
@@ -53,8 +67,12 @@ final class LiveActivityCoordinator {
             periodLabel: window.periodLabel,
             startTime: startDate,
             endTime: endDate,
-            isOngoing: window.isOngoing
+            isOngoing: window.isOngoing,
+            timeRangeText: timeRangeText,
+            staggerBadge: staggerBadge,
+            transitionHint: transitionHint
         )
+        lastCourseState = state
         let attributes = CourseLiveActivityAttributes(
             courseId: targetCourseId,
             semesterLabel: semesterLabel
@@ -70,8 +88,89 @@ final class LiveActivityCoordinator {
             } catch {
                 if activeCourseId == targetCourseId {
                     activeCourseId = nil
+                    lastCourseState = nil
                 }
                 courseActivityNotice = "暂无法启动课程灵动岛，请稍后重试。"
+            }
+        }
+    }
+
+    func autoSyncTodayCourse(
+        summary: TodayScheduleSummary?,
+        semesterLabel: String,
+        autoSyncEnabled: Bool
+    ) {
+        guard autoSyncEnabled else { return }
+        refreshTrackedIdsFromSystem()
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+
+        guard let summary,
+              summary.phase == .ongoing || summary.phase == .upcoming,
+              let window = summary.liveWindow else {
+            if autoSyncedCourseId != nil {
+                activeCourseId = nil
+                autoSyncedCourseId = nil
+                lastCourseState = nil
+                Task {
+                    await LiveActivityBridgeOps.endAllCourseActivities()
+                }
+            }
+            return
+        }
+
+        let targetCourseId = window.courseId
+        guard !manuallyDismissedCourseIds.contains(targetCourseId) else { return }
+
+        let startDate = Date(timeIntervalSince1970: TimeInterval(window.startEpochSeconds))
+        let endDate = Date(timeIntervalSince1970: TimeInterval(window.endEpochSeconds))
+        let timeRange = summary.clockSlot.map { "\($0.startText)-\($0.endText)" }
+        let transition = summary.transitionHint?.isCrossBuilding == true ? summary.transitionHint?.label : nil
+        let state = CourseLiveActivityAttributes.ContentState(
+            courseTitle: window.title,
+            room: window.room,
+            periodLabel: window.periodLabel,
+            startTime: startDate,
+            endTime: endDate,
+            isOngoing: window.isOngoing,
+            timeRangeText: timeRange,
+            staggerBadge: summary.staggerBadge,
+            transitionHint: transition
+        )
+
+        if activeCourseId == targetCourseId && lastCourseState == state {
+            return
+        }
+
+        let isSameActiveCourse = activeCourseId == targetCourseId
+        activeCourseId = targetCourseId
+        autoSyncedCourseId = targetCourseId
+        lastCourseState = state
+        let attributes = CourseLiveActivityAttributes(
+            courseId: targetCourseId,
+            semesterLabel: semesterLabel
+        )
+
+        Task { @MainActor in
+            do {
+                if isSameActiveCourse {
+                    await LiveActivityBridgeOps.updateCourseActivity(
+                        courseId: targetCourseId,
+                        state: state,
+                        staleDate: endDate
+                    )
+                } else {
+                    try await LiveActivityBridgeOps.replaceCourseActivity(
+                        attributes: attributes,
+                        state: state,
+                        staleDate: endDate
+                    )
+                }
+            } catch {
+                if activeCourseId == targetCourseId {
+                    activeCourseId = nil
+                    autoSyncedCourseId = nil
+                    lastCourseState = nil
+                }
             }
         }
     }
@@ -335,6 +434,18 @@ private enum LiveActivityBridgeOps {
         await endAllCourseActivities()
         let content = ActivityContent(state: state, staleDate: staleDate)
         _ = try Activity.request(attributes: attributes, content: content, pushType: nil)
+    }
+
+    static func updateCourseActivity(
+        courseId: String,
+        state: CourseLiveActivityAttributes.ContentState,
+        staleDate: Date
+    ) async {
+        let content = ActivityContent(state: state, staleDate: staleDate)
+        for activity in Activity<CourseLiveActivityAttributes>.activities
+            where activity.attributes.courseId == courseId {
+            await activity.update(content)
+        }
     }
 
     static func endAllCourseActivities() async {

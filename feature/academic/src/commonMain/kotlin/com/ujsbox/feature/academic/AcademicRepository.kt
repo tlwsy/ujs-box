@@ -36,6 +36,8 @@ interface AcademicRepository {
     suspend fun resetCalendar(scope: String, term: AcademicTerm) = Unit
     suspend fun readDisplayPrefs(scope: String?): TimetableDisplayPrefs = TimetableDisplayPrefs()
     suspend fun writeDisplayPrefs(scope: String?, prefs: TimetableDisplayPrefs) = Unit
+    suspend fun readReminderSettings(scope: String?): CourseReminderSettings = CourseReminderSettings()
+    suspend fun writeReminderSettings(scope: String?, settings: CourseReminderSettings) = Unit
     suspend fun cached(term: AcademicTerm): AcademicSnapshot?
     suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean = false): AcademicSnapshot
 }
@@ -47,6 +49,7 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
     private fun key(scope: String, term: AcademicTerm) = "snapshot.v1.$scope.${term.academicYear}.${term.semesterCode}"
 
     private fun calendarKey(scope: String, term: AcademicTerm) = "calendar.v1.$scope.${term.academicYear}.${term.semesterCode}"
+    private fun remindersKey(scope: String?) = "reminders.v1.${scope ?: "global"}"
     private fun prefsKey(scope: String?) = "prefs.v1.${scope ?: "global"}"
 
     // The caller pins the original scope so queued writes cannot follow an account change.
@@ -87,6 +90,16 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
 
     override suspend fun writeDisplayPrefs(scope: String?, prefs: TimetableDisplayPrefs): Unit = settings(scope) {
         cache.write(StorageNamespace.ACADEMIC, prefsKey(scope), Json.encodeToString(prefs))
+    }
+
+    override suspend fun readReminderSettings(scope: String?): CourseReminderSettings = settings(scope) {
+        cache.read(StorageNamespace.ACADEMIC, remindersKey(scope))?.let {
+            Json.decodeFromString<CourseReminderSettings>(it).sanitized()
+        } ?: CourseReminderSettings()
+    }
+
+    override suspend fun writeReminderSettings(scope: String?, settings: CourseReminderSettings): Unit = settings(scope) {
+        cache.write(StorageNamespace.ACADEMIC, remindersKey(scope), Json.encodeToString(settings.sanitized()))
     }
 
     override suspend fun cached(term: AcademicTerm): AcademicSnapshot? = withContext(Dispatchers.Default) {

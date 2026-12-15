@@ -139,28 +139,37 @@ object UjsClassSchedule {
     ): TodayScheduleSummary {
         val today = UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds)
         val empty = TodayScheduleSummary(TodaySchedulePhase.NO_CLASS_TODAY)
-        val status = UjsAcademicCalendar.resolveWeekStatus(termConfig, today) as? CalendarWeekStatus.InTerm ?: return empty
-        val header = UjsAcademicCalendar.weekDaysFor(termConfig, status.week, today)[today.dayOfWeek.isoDayNumber - 1]
-        val week = header.effectiveSourceWeek ?: return empty
-        val scheduled = courses.asSequence()
-            .filter { it.weekday == header.effectiveSourceWeekday && it.isActiveIn(week) }
-            .mapNotNull { course -> window(course, today, nowEpochSeconds)?.let { course to it } }
-            .sortedBy { it.second.startEpochSeconds }.toList()
+        val scheduled = scheduledCourses(courses, UjsAcademicCalendar.dayHeader(termConfig, today))
         if (scheduled.isEmpty()) return empty
-        val index = scheduled.indexOfFirst { it.second.endEpochSeconds >= nowEpochSeconds }
+        val index = scheduled.indexOfFirst { epochSeconds(today, it.slot.endMinuteOfDay) >= nowEpochSeconds }
         if (index < 0) return TodayScheduleSummary(TodaySchedulePhase.FINISHED, totalCountToday = scheduled.size)
-        val (course, live) = scheduled[index]
+        val (course, slot) = scheduled[index]
+        val live = window(course, slot, today, nowEpochSeconds)
         val month = today.month.number
         return TodayScheduleSummary(
             phase = if (live.isOngoing) TodaySchedulePhase.ONGOING else TodaySchedulePhase.UPCOMING,
-            course = course, clockSlot = slotForCourse(course.firstPeriod, course.periodCount, course.room, month),
+            course = course, clockSlot = slot,
             liveWindow = live, staggerBadge = staggerBadge(course.firstPeriod, course.room),
-            transitionHint = scheduled.getOrNull(index - 1)?.let { transitionBetween(it.first, course, month) },
-            remainingCount = scheduled.count { it.second.endEpochSeconds >= nowEpochSeconds }, totalCountToday = scheduled.size,
+            transitionHint = scheduled.getOrNull(index - 1)?.let { transitionBetween(it.course, course, month) },
+            remainingCount = scheduled.count { epochSeconds(today, it.slot.endMinuteOfDay) >= nowEpochSeconds }, totalCountToday = scheduled.size,
         )
     }
 
-    private fun periodLabel(first: Int, count: Int) = if (count == 1) "第${first}节" else "第$first-${first + count - 1}节"
+    internal data class ScheduledCourse(val course: CourseBlockSummary, val slot: CourseClockSlot)
+
+    internal fun scheduledCourses(courses: List<CourseBlockSummary>, header: WeekDayHeader): List<ScheduledCourse> {
+        val week = header.effectiveSourceWeek ?: return emptyList()
+        return courses.asSequence()
+            .filter { it.weekday == header.effectiveSourceWeekday && it.isActiveIn(week) }
+            .mapNotNull { course ->
+                slotForCourse(course.firstPeriod, course.periodCount, course.room, header.month)?.let { ScheduledCourse(course, it) }
+            }
+            .sortedWith(compareBy({ it.slot.startMinuteOfDay }, { it.course.firstPeriod }, { it.course.courseId },
+                { it.course.room }, { it.course.title }, { it.course.periodCount }))
+            .toList()
+    }
+
+    internal fun periodLabel(first: Int, count: Int) = if (count == 1) "第${first}节" else "第$first-${first + count - 1}节"
 
     private fun Int.clockText() = (this / 60).toString().padStart(2, '0') + ":" + (this % 60).toString().padStart(2, '0')
 
@@ -186,9 +195,15 @@ object UjsClassSchedule {
 
     private fun window(course: CourseBlockSummary, today: LocalDate, now: Long): CourseLiveWindow? {
         val slot = slotForCourse(course.firstPeriod, course.periodCount, course.room, today.month.number) ?: return null
-        fun epoch(minute: Int) = today.atTime(minute / 60, minute % 60).toInstant(shanghai).epochSeconds
-        val start = epoch(slot.startMinuteOfDay)
-        val end = epoch(slot.endMinuteOfDay)
+        return window(course, slot, today, now)
+    }
+
+    internal fun epochSeconds(date: LocalDate, minute: Int): Long =
+        date.atTime(minute / 60, minute % 60).toInstant(shanghai).epochSeconds
+
+    private fun window(course: CourseBlockSummary, slot: CourseClockSlot, today: LocalDate, now: Long): CourseLiveWindow {
+        val start = epochSeconds(today, slot.startMinuteOfDay)
+        val end = epochSeconds(today, slot.endMinuteOfDay)
         val label = periodLabel(course.firstPeriod, course.periodCount)
         return CourseLiveWindow(course.courseId, course.title, course.room, label, start, end, now in start..end)
     }

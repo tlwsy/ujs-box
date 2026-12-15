@@ -60,6 +60,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.R
+import com.ujsbox.app.UjsBoxApplication
 import com.ujsbox.app.design.LocalUjsSemanticColors
 import com.ujsbox.app.design.UjsEmptyStateView
 import com.ujsbox.app.design.UjsErrorStateView
@@ -246,9 +248,19 @@ fun AcademicScreen(
     }
 
     if (showSettings && contentState != null) {
+        val alarms = (LocalContext.current.applicationContext as UjsBoxApplication).academicAlarms
+        val reminderPlan by viewModel.reminderPlan.collectAsStateWithLifecycle()
         TimetableSettingsSheet(
             prefs = contentState.displayPrefs,
+            reminderSettings = contentState.reminderSettings,
+            scheduledAlertCount = if (reminderPlan.ready) reminderPlan.alerts.size else null,
+            alarms = alarms,
             onUpdatePrefs = { viewModel.onEvent(AcademicUiEvent.UpdateDisplayPrefs(it)) },
+            onUpdateReminderSettings = { viewModel.onEvent(AcademicUiEvent.UpdateReminderSettings(it)) },
+            onRetryReminders = {
+                val plan = viewModel.reminderPlan.value
+                if (plan.ready) alarms.retry(plan)
+            },
             onDismiss = { showSettings = false },
         )
     }

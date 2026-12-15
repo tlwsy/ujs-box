@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UserNotifications
 @preconcurrency import UJSBoxShared
 
 @MainActor
@@ -20,9 +21,11 @@ final class UjsSession {
     let portalViewModel: PortalViewModel
     let pangguaiViewModel: PangguaiViewModel
     let pangguaiNotifications = PangguaiNotifications()
+    let academicNotifications = AcademicNotifications()
     let liveActivities = LiveActivityCoordinator()
     let quzhiViewModel: QuzhiViewModel
     let busViewModel: BusViewModel
+    @ObservationIgnored private var notificationDelegate: UjsNotificationCenterDelegate?
 
     init() {
         let dependencies = PlatformDependencies(
@@ -37,6 +40,12 @@ final class UjsSession {
         self.pangguaiViewModel = appContainer.makePangguaiViewModel()
         self.quzhiViewModel = appContainer.makeQuzhiViewModel()
         self.busViewModel = appContainer.makeBusViewModel()
+
+        let delegate = UjsNotificationCenterDelegate { [weak self] url in
+            self?.handleDeepLink(url)
+        }
+        self.notificationDelegate = delegate
+        UNUserNotificationCenter.current().delegate = delegate
     }
 
     func handleDeepLink(_ url: URL) {

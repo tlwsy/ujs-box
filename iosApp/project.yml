@@ -20,7 +20,9 @@ targets:
       - path: UJSBox
         excludes:
           - Info.plist
+          - UJSBox.entitlements
       - path: SharedLiveActivities
+      - path: SharedWidgetModels
     dependencies:
       - target: UJSBoxWidgets
       - sdk: MapKit.framework
@@ -37,6 +39,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.ujsbox.app
         PRODUCT_NAME: UJSBox
         INFOPLIST_FILE: UJSBox/Info.plist
+        CODE_SIGN_ENTITLEMENTS: UJSBox/UJSBox.entitlements
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -55,12 +58,15 @@ targets:
       - path: UJSBoxWidgets
         excludes:
           - Info.plist
+          - UJSBoxWidgets.entitlements
       - path: SharedLiveActivities
+      - path: SharedWidgetModels
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ujsbox.app.widgets
         PRODUCT_NAME: UJSBoxWidgets
         INFOPLIST_FILE: UJSBoxWidgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: UJSBoxWidgets/UJSBoxWidgets.entitlements
         GENERATE_INFOPLIST_FILE: NO
         APPLICATION_EXTENSION_API_ONLY: YES
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) UJSBOX_WIDGET_EXTENSION

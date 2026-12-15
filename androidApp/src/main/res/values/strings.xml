@@ -25,4 +25,6 @@
     <string name="cd_jump_today">回到当前教学周</string>
     <string name="cd_expand_drawer">展开公交抽屉</string>
     <string name="cd_collapse_drawer">收起公交抽屉</string>
+    <string name="widget_timetable_label">UJS Box 课表</string>
+    <string name="widget_timetable_description">实时显示今日江大错峰课程、下节教室与晚间明日预告。</string>
 </resources>

@@ -83,18 +83,32 @@ object UjsAcademicCalendar {
         val selected = week.coerceIn(1, 30)
         val monday = LocalDate.parse(config.firstMondayIso).plus(selected - 1, DateTimeUnit.WEEK)
         return List(7) { index ->
-            val date = monday.plus(index, DateTimeUnit.DAY)
-            val iso = date.toString()
-            val rule = config.holidaySwaps.firstOrNull { it.dateIso == iso }
-            val off = rule?.kind == HolidaySwapKind.DAY_OFF
-            val follow = rule?.takeIf { it.kind == HolidaySwapKind.FOLLOW_WEEKDAY }
-            WeekDayHeader(
-                index + 1, iso, date.month.number, date.day, date == todayDate,
-                holidayBadge = rule?.label?.ifBlank { if (off) "休" else "调" }, isDayOff = off,
-                effectiveSourceWeek = if (off) null else follow?.targetWeek?.takeIf { it in 1..30 } ?: selected,
-                effectiveSourceWeekday = if (off) null else follow?.targetWeekday?.takeIf { it in 1..7 } ?: (index + 1),
-            )
+            dayHeader(config, monday.plus(index, DateTimeUnit.DAY), todayDate, selected)
         }
+    }
+
+    // A real date outside the term has no source unless an explicit makeup rule applies.
+    // The grid can still request an arbitrary teaching week (including weeks beyond term end).
+    internal fun dayHeader(
+        config: TermCalendarConfig, date: LocalDate, today: LocalDate = date,
+        week: Int? = (resolveWeekStatus(config, date) as? CalendarWeekStatus.InTerm)?.week,
+    ): WeekDayHeader {
+        val iso = date.toString()
+        val weekday = date.dayOfWeek.isoDayNumber
+        val rule = config.holidaySwaps.firstOrNull { it.dateIso == iso }
+        val off = rule?.kind == HolidaySwapKind.DAY_OFF
+        val follow = rule?.takeIf { it.kind == HolidaySwapKind.FOLLOW_WEEKDAY }
+        val sourceWeek = when {
+            off -> null
+            follow == null -> week
+            else -> follow.targetWeek?.takeIf { it in 1..30 } ?: week ?: recommendedWeek(config, date)
+        }
+        return WeekDayHeader(
+            weekday, iso, date.month.number, date.day, date == today,
+            holidayBadge = rule?.label?.ifBlank { if (off) "休" else "调" }, isDayOff = off,
+            effectiveSourceWeek = sourceWeek,
+            effectiveSourceWeekday = if (sourceWeek == null) null else follow?.targetWeekday?.takeIf { it in 1..7 } ?: weekday,
+        )
     }
 }
 

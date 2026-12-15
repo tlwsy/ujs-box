@@ -9,6 +9,9 @@ struct CourseLiveActivityAttributes: ActivityAttributes, Sendable {
         var startTime: Date
         var endTime: Date
         var isOngoing: Bool
+        var timeRangeText: String? = nil
+        var staggerBadge: String? = nil
+        var transitionHint: String? = nil
     }
 
     var courseId: String

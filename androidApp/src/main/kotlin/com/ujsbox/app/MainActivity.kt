@@ -16,6 +16,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.ujsbox.app.design.UjsBoxTheme
 import com.ujsbox.app.ui.UjsBoxRootScreen
+import com.ujsbox.app.widget.TimetableWidgetStore
+import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
@@ -23,6 +25,7 @@ import com.ujsbox.feature.portal.PortalViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.schoolauth.CampusAuthViewModel
 import com.ujsbox.shared.AppContainer
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -50,11 +53,26 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             pangguaiViewModel.reminderPlan.collect(app.pangguaiAlarms::reconcile)
         }
+        lifecycleScope.launch {
+            academicViewModel.reminderPlan.collect(app.academicAlarms::reconcile)
+        }
+        lifecycleScope.launch {
+            combine(academicViewModel.widgetSnapshot, academicViewModel.reminderPlan) { snapshot, plan ->
+                snapshot to plan.ready
+            }.collect { (snapshot, ready) ->
+                TimetableWidgetStore.sync(app, snapshot, ready)
+            }
+        }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onResume(owner: LifecycleOwner) {
                 // Alarm access is a Settings toggle, not a runtime permission with a result callback.
                 val plan = pangguaiViewModel.reminderPlan.value
                 if (plan.alerts.isNotEmpty()) app.pangguaiAlarms.reconcile(plan)
+                academicViewModel.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+                val academicPlan = academicViewModel.reminderPlan.value
+                if (academicPlan.ready && academicPlan.alerts.isNotEmpty()) {
+                    app.academicAlarms.reconcile(academicPlan)
+                }
             }
         })
 

@@ -29,6 +29,7 @@ sealed interface AcademicUiState {
         val todaySummary: TodayScheduleSummary? = null,
         val displayPrefs: TimetableDisplayPrefs = TimetableDisplayPrefs(),
         val selectedTerm: AcademicTerm = AcademicTerm.current(),
+        val reminderSettings: CourseReminderSettings = CourseReminderSettings(),
     ) : AcademicUiState
 }
 enum class AcademicPreset { LOADING, EMPTY, ERROR, VPN_CONFLICT, CONTENT }
@@ -43,6 +44,8 @@ sealed interface AcademicUiEvent {
     data class SetSemesterStartDate(val firstMondayIso: String) : AcademicUiEvent
     data object ResetCalendarCalibration : AcademicUiEvent
     data class UpdateDisplayPrefs(val prefs: TimetableDisplayPrefs) : AcademicUiEvent
+    data class UpdateReminderSettings(val settings: CourseReminderSettings) : AcademicUiEvent
+    data object RefreshTimeOutputs : AcademicUiEvent
     data class SelectTab(val tab: AcademicTab) : AcademicUiEvent
     data class SelectTerm(val year: Int, val semesterCode: String) : AcademicUiEvent
 }
@@ -61,6 +64,15 @@ class AcademicViewModel internal constructor(
 
     private val screen = MutableStateFlow<AcademicUiState>(AcademicUiState.Empty)
     val state: StateFlow<AcademicUiState> = screen.asStateFlow()
+    private val widget = MutableStateFlow<TimetableWidgetSnapshot?>(null)
+    val widgetSnapshot: StateFlow<TimetableWidgetSnapshot?> = widget.asStateFlow()
+    private val plan = MutableStateFlow(CourseReminderPlan(ready = false, alerts = emptyList()))
+    val reminderPlan: StateFlow<CourseReminderPlan> = plan.asStateFlow()
+
+    private class TermSource(val label: String, val courses: List<CourseBlockSummary>, val calendar: TermCalendarConfig)
+    private var activeTermSource: TermSource? = null
+    private var reminderSettings = CourseReminderSettings()
+    private var scopeConfirmed = false
     private var activeTab = AcademicTab.TIMETABLE
     private var term = AcademicTerm.current(UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds()))
     private var calendar = UjsAcademicCalendar.defaultConfigFor(term)
@@ -73,7 +85,10 @@ class AcademicViewModel internal constructor(
     init {
         if (repository != null) viewModelScope.launch {
             try {
-                withContext(Dispatchers.Default) { repository.cacheScope }.collect { refresh(false) }
+                withContext(Dispatchers.Default) { repository.cacheScope }.collect { scope ->
+                    confirmScope(scope)
+                    refresh(false)
+                }
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { screen.value = AcademicUiState.Error(DomainError.Unknown("无法读取本机校园会话")) }
         }
@@ -107,6 +122,13 @@ class AcademicViewModel internal constructor(
                 reproject()
                 persist { repo, scope -> repo.writeDisplayPrefs(scope, event.prefs) }
             }
+            is AcademicUiEvent.UpdateReminderSettings -> {
+                val safe = event.settings.sanitized()
+                reminderSettings = safe
+                reproject(refreshOutputs = true)
+                persist { repo, scope -> repo.writeReminderSettings(scope, safe) }
+            }
+            AcademicUiEvent.RefreshTimeOutputs -> reproject(refreshOutputs = true)
             is AcademicUiEvent.SelectTab -> {
                 activeTab = event.tab
                 (screen.value as? AcademicUiState.Content)?.let { screen.value = it.copy(activeTab = activeTab) }
@@ -124,12 +146,15 @@ class AcademicViewModel internal constructor(
             is AcademicUiEvent.DebugSetState -> {
                 load?.cancel()
                 screen.value = when (event.preset) {
-                    AcademicPreset.EMPTY -> AcademicUiState.Empty
+                    AcademicPreset.EMPTY -> {
+                        clearTimeOutputs()
+                        AcademicUiState.Empty
+                    }
                     AcademicPreset.LOADING -> AcademicUiState.Loading
                     AcademicPreset.ERROR -> AcademicUiState.Error(DomainError.NetworkUnavailable)
                     AcademicPreset.CONTENT -> {
                         selectedWeek = null
-                        content(AcademicSnapshot(term, sampleCourses(), emptyList(), emptyList(), 0L), false)
+                        content(AcademicSnapshot(term, sampleCourses(), emptyList(), emptyList(), 0L), false, debug = true)
                     }
                     AcademicPreset.VPN_CONFLICT -> AcademicUiState.VpnConflict(DomainError.VpnConflict("校园服务暂不可达", true))
                 }
@@ -147,7 +172,7 @@ class AcademicViewModel internal constructor(
             else calendar.copy(firstMondayIso = monday, totalWeeks = totalWeeks, source = CalendarSource.USER_CALIBRATED)
         calendar = config
         selectedWeek = null
-        reproject()
+        reproject(refreshOutputs = true)
         persist { repo, scope ->
             if (scope != null) {
                 if (monday == null) repo.resetCalendar(scope, target) else repo.writeCalendar(scope, target, config)
@@ -169,12 +194,47 @@ class AcademicViewModel internal constructor(
         }
     }
 
-    private fun reproject() {
-        (screen.value as? AcademicUiState.Content)?.let { screen.value = project(it) }
+    private fun confirmScope(scope: String?) {
+        if (scopeConfirmed && settingsScope == scope) return
+        // On a cold start with a signed-in account, keep the platform's existing schedule until data arrives.
+        if (scopeConfirmed || scope == null || activeTermSource != null) clearTimeOutputs()
+        scopeConfirmed = true
+        settingsScope = scope
+        reminderSettings = CourseReminderSettings()
+        selectedWeek = null
     }
 
-    private fun project(base: AcademicUiState.Content): AcademicUiState.Content {
+    private fun clearTimeOutputs() {
+        activeTermSource = null
+        widget.value = null
+        plan.value = CourseReminderPlan(ready = true, alerts = emptyList())
+    }
+
+    private fun publishTimeOutputs(now: Long) {
+        val source = activeTermSource ?: return
+        widget.value = TimetableWidgetSnapshotBuilder.build(source.label, source.courses, source.calendar, now)
+        plan.value = CourseReminderPlanner.buildPlan(source.courses, source.calendar, reminderSettings, now)
+    }
+
+    private fun reproject(refreshOutputs: Boolean = false) {
         val now = nowEpochSeconds()
+        val content = screen.value as? AcademicUiState.Content
+        if (refreshOutputs) {
+            if (content != null && isActiveTerm(content.selectedTerm, now)) {
+                activeTermSource = TermSource(content.termLabel, content.courses, calendar)
+            }
+            publishTimeOutputs(now)
+        }
+        if (content != null) screen.value = project(content, now)
+    }
+
+    private fun isActiveTerm(selectedTerm: AcademicTerm, now: Long): Boolean {
+        val today = UjsAcademicCalendar.currentShanghaiDate(now)
+        return selectedTerm == AcademicTerm.current(today) ||
+            UjsAcademicCalendar.resolveWeekStatus(calendar, today) is CalendarWeekStatus.InTerm
+    }
+
+    private fun project(base: AcademicUiState.Content, now: Long): AcademicUiState.Content {
         val today = UjsAcademicCalendar.currentShanghaiDate(now)
         val status = UjsAcademicCalendar.resolveWeekStatus(calendar, today)
         val week = selectedWeek ?: UjsAcademicCalendar.recommendedWeek(calendar, today)
@@ -185,7 +245,7 @@ class AcademicViewModel internal constructor(
             calendarState = CalendarCalibrationState(calendar.firstMondayIso, calendar.totalWeeks, calendar.source, status),
             renderedWeek = TimetableWeekProjector.project(base.courses, calendar, week, prefs, now),
             todaySummary = UjsClassSchedule.summarizeToday(base.courses, calendar, now),
-            displayPrefs = prefs,
+            displayPrefs = prefs, reminderSettings = reminderSettings,
         )
     }
 
@@ -201,12 +261,11 @@ class AcademicViewModel internal constructor(
                 screen.value = AcademicUiState.Error(DomainError.Unknown("无法读取本机校园会话"))
                 return@launch
             }
+            confirmScope(scope)
             var cached: AcademicSnapshot? = null
             var settingsNotice: String? = null
             try {
                 settingsMutex.withLock {
-                    if (settingsScope != scope) selectedWeek = null
-                    settingsScope = scope
                     suspend fun <T> readOrDefault(default: T, read: suspend () -> T?): T = try {
                         read() ?: default
                     } catch (cancel: CancellationException) { throw cancel }
@@ -218,18 +277,30 @@ class AcademicViewModel internal constructor(
                         scope?.let { repo.readCalendar(it, selectedTerm) }
                     }
                     prefs = readOrDefault(TimetableDisplayPrefs()) { repo.readDisplayPrefs(scope) }
+                    reminderSettings = readOrDefault(CourseReminderSettings()) { repo.readReminderSettings(scope).sanitized() }
                 }
                 if (repo.cacheScope.value != scope) return@launch
-                cached = try { repo.cached(selectedTerm) } catch (e: CampusFailure) {
+                if (scope == null) {
+                    screen.value = AcademicUiState.Error(DomainError.AuthExpired("请重新登录统一身份认证"))
+                    return@launch
+                }
+                cached = try { repo.cached(selectedTerm)?.takeUnless { it.isEmpty() } } catch (e: CampusFailure) {
                     if (e.error !is DomainError.ParseFailure) throw e
                     null // A network refresh can repair an unreadable record.
                 }
-                if (cached != null && repo.cacheScope.value == scope) screen.value = content(cached, true, settingsNotice)
+                ensureActive()
+                if (repo.cacheScope.value != scope) return@launch
+                if (cached != null) screen.value = content(cached, true, settingsNotice)
                 val fresh = repo.refresh(selectedTerm, ignore)
-                if (repo.cacheScope.value == scope) screen.value = if (fresh.courses.isEmpty() && fresh.grades.isEmpty() && fresh.exams.isEmpty())
-                    AcademicUiState.Empty else content(fresh, false, settingsNotice)
+                ensureActive()
+                if (repo.cacheScope.value != scope) return@launch
+                screen.value = if (fresh.isEmpty()) {
+                    if (isActiveTerm(selectedTerm, nowEpochSeconds())) clearTimeOutputs()
+                    AcademicUiState.Empty
+                } else content(fresh, false, settingsNotice)
             } catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) {
+                ensureActive()
                 if (repo.cacheScope.value != scope) return@launch
                 val error = (e as? CampusFailure)?.error ?: DomainError.Unknown("教务数据暂不可用")
                 screen.value = when {
@@ -242,14 +313,25 @@ class AcademicViewModel internal constructor(
         }
     }
 
-    private fun content(snapshot: AcademicSnapshot, offline: Boolean, notice: String? = null) = project(
-        AcademicUiState.Content(
+    private fun content(
+        snapshot: AcademicSnapshot, offline: Boolean, notice: String? = null, debug: Boolean = false,
+    ): AcademicUiState.Content {
+        val now = nowEpochSeconds()
+        val base = AcademicUiState.Content(
             selectedWeek = 1, courses = snapshot.coursesWithCredits(), activeTab = activeTab,
             termLabel = snapshot.term.displayLabel, grades = snapshot.grades, exams = snapshot.exams,
             isOfflineCached = offline, inlineNotice = notice, selectedTerm = snapshot.term,
         )
-    )
+        // Browsing an archive changes the screen, never the source of off-screen outputs.
+        if (debug || isActiveTerm(snapshot.term, now)) {
+            activeTermSource = TermSource(base.termLabel, snapshot.courses, calendar)
+            publishTimeOutputs(now)
+        }
+        return project(base, now)
+    }
 }
+
+private fun AcademicSnapshot.isEmpty() = courses.isEmpty() && grades.isEmpty() && exams.isEmpty()
 
 private fun AcademicSnapshot.coursesWithCredits(): List<CourseBlockSummary> {
     if (grades.isEmpty()) return courses

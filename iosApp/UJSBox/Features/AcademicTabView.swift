@@ -20,6 +20,7 @@ struct AcademicTabView: View {
     @State private var showSettings = false
     @State private var weekChangeTrigger = 0
     @State private var nowEpochSeconds: Int64 = Int64(Date().timeIntervalSince1970)
+    @State private var scheduledAlertCount: Int?
 
     var body: some View {
         Group {
@@ -105,6 +106,11 @@ struct AcademicTabView: View {
             }
         }
         .task {
+            for await plan in session.academicViewModel.reminderPlan {
+                scheduledAlertCount = plan.ready ? plan.alerts.count : nil
+            }
+        }
+        .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
                 guard !Task.isCancelled else { return }
@@ -170,10 +176,16 @@ struct AcademicTabView: View {
             if let currentContent = activeContent {
                 TimetableSettingsSheetView(
                     prefs: currentContent.displayPrefs,
+                    reminderSettings: currentContent.reminderSettings,
+                    scheduledAlertCount: scheduledAlertCount,
                     onUpdate: { prefs in
                         session.academicViewModel.onEvent(event: AcademicUiEventUpdateDisplayPrefs(prefs: prefs))
+                    },
+                    onUpdateReminders: { settings in
+                        session.academicViewModel.onEvent(event: AcademicUiEventUpdateReminderSettings(settings: settings))
                     }
                 )
+                .environment(session)
                 .presentationDetents([.medium, .large])
             }
         }

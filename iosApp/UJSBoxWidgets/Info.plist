@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
-	<string>UJS Box 实时活动</string>
+	<string>UJS Box 小组件与实时活动</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -25,6 +25,12 @@
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.widgetkit-extension</string>
 	</dict>
+	<key>ALTAppGroups</key>
+	<array>
+		<string>group.com.ujsbox.app</string>
+	</array>
+	<key>UJSBoxAppGroupID</key>
+	<string>group.com.ujsbox.app</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 </dict>

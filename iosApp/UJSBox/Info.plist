@@ -63,6 +63,12 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>ALTAppGroups</key>
+	<array>
+		<string>group.com.ujsbox.app</string>
+	</array>
+	<key>UJSBoxAppGroupID</key>
+	<string>group.com.ujsbox.app</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>

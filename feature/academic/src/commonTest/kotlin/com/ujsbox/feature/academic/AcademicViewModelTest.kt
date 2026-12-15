@@ -1,5 +1,8 @@
 package com.ujsbox.feature.academic
 
+import com.ujsbox.core.common.DomainError
+import com.ujsbox.schoolauth.CampusFailure
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
@@ -160,8 +163,24 @@ class AcademicViewModelTest {
             assertEquals("one", scope)
             savedPrefs.value = prefs
         }
-        override suspend fun cached(term: AcademicTerm): AcademicSnapshot? = null
+        val savedReminders = MutableStateFlow(CourseReminderSettings())
+        var refreshCount = 0
+        var refreshOverride: (suspend (AcademicTerm) -> AcademicSnapshot)? = null
+        var failSettings = false
+        override suspend fun readReminderSettings(scope: String?): CourseReminderSettings {
+            if (failSettings) error("Unreadable reminder settings")
+            return if (scope == "one") savedReminders.value else CourseReminderSettings()
+        }
+        override suspend fun writeReminderSettings(scope: String?, settings: CourseReminderSettings) {
+            if (failSettings) error("Cannot save reminder settings")
+            assertEquals("one", scope)
+            savedReminders.value = settings
+        }
+        var cachedSnapshot: AcademicSnapshot? = null
+        override suspend fun cached(term: AcademicTerm): AcademicSnapshot? = cachedSnapshot
         override suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean): AcademicSnapshot {
+            refreshCount++
+            refreshOverride?.let { return it(term) }
             fun course(id: String, title: String, credit: Double? = null) = CourseBlockSummary(id, title, "主楼", 1, 1, 2, credit = credit)
             fun grade(id: String, title: String, credit: Double) = GradeItem(id, title, term.displayLabel, credit, "良好", null, true)
             return AcademicSnapshot(term,
@@ -200,6 +219,186 @@ class AcademicViewModelTest {
             repo.cacheScope.value = "two"
             vm.state.first { it is AcademicUiState.Content && it.displayPrefs == TimetableDisplayPrefs() }
             assertEquals(5, vm.content().renderedWeek?.days?.size)
+        }
+    }
+
+    @Test fun debugContentAndClockRefreshAreIndependentOfScreenAndBrowsedWeek() {
+        var now = monday
+        val vm = AcademicViewModel(null) { now }
+        assertNull(vm.widgetSnapshot.value)
+        assertEquals(CourseReminderPlan(false, emptyList()), vm.reminderPlan.value)
+        vm.onEvent(AcademicUiEvent.DebugSetState(AcademicPreset.CONTENT))
+        assertEquals(16, vm.widgetSnapshot.value?.currentWeek)
+        assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
+        vm.onEvent(AcademicUiEvent.UpdateReminderSettings(CourseReminderSettings(enabled = true)))
+        assertTrue(vm.reminderPlan.value.alerts.isNotEmpty())
+        vm.onEvent(AcademicUiEvent.SelectWeek(2))
+        assertEquals(16, vm.widgetSnapshot.value?.currentWeek)
+        now += 7 * 86400
+        vm.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+        assertEquals(2, vm.content().renderedWeek?.week)
+        assertEquals(17, vm.widgetSnapshot.value?.currentWeek)
+        assertEquals(now, vm.widgetSnapshot.value?.generatedAtEpochSeconds)
+        assertTrue(vm.reminderPlan.value.alerts.all { it.fireAtMillis > now * 1000 })
+        vm.onEvent(AcademicUiEvent.CalibrateCurrentWeek(3))
+        assertEquals(3, vm.widgetSnapshot.value?.currentWeek)
+        val snapshot = vm.widgetSnapshot.value
+        val plan = vm.reminderPlan.value
+        for (preset in listOf(AcademicPreset.LOADING, AcademicPreset.ERROR, AcademicPreset.VPN_CONFLICT)) {
+            vm.onEvent(AcademicUiEvent.DebugSetState(preset))
+            assertEquals(snapshot, vm.widgetSnapshot.value)
+            assertEquals(plan, vm.reminderPlan.value)
+        }
+        vm.onEvent(AcademicUiEvent.DebugSetState(AcademicPreset.EMPTY))
+        vm.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+        assertNull(vm.widgetSnapshot.value)
+        assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
+    }
+
+    @Test fun archiveBrowsingRetainsActiveTimeOutputsAndUsesSanitizedScopedSettings() = runBlocking {
+        withTimeout(5000) {
+            var now = monday - 4 * 3600
+            val repo = FakeRepository()
+            repo.savedReminders.value = CourseReminderSettings(true, -1, eveningDigestHour = 24)
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { now }
+            vm.state.first { it is AcademicUiState.Content }
+            assertEquals(CourseReminderSettings(true, 5, eveningDigestHour = 23), vm.content().reminderSettings)
+            val initial = assertNotNull(vm.widgetSnapshot.value)
+            val plan = vm.reminderPlan.value
+            assertTrue(plan.alerts.isNotEmpty())
+            assertFalse("良好" in TimetableWidgetSnapshotCodec.encode(initial))
+            assertFalse("良好" in CourseReminderPlanCodec.encode(plan))
+            vm.onEvent(AcademicUiEvent.SelectTerm(2025, "3"))
+            vm.state.first { it is AcademicUiState.Content && it.selectedTerm.academicYear == 2025 }
+            assertEquals(initial, vm.widgetSnapshot.value)
+            assertEquals(plan, vm.reminderPlan.value)
+            val settings = CourseReminderSettings(true, 999, true, true, -1)
+            val expected = settings.copy(leadMinutes = 60, eveningDigestHour = 18)
+            vm.onEvent(AcademicUiEvent.UpdateReminderSettings(settings))
+            repo.savedReminders.first { it == expected }
+            assertEquals(expected, vm.content().reminderSettings)
+            assertEquals(plan.alerts.first().fireAtMillis - 55 * 60_000L, vm.reminderPlan.value.alerts.first().fireAtMillis)
+            now += 86400
+            vm.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+            assertEquals(2, repo.refreshCount)
+            assertEquals(initial.termLabel, vm.widgetSnapshot.value?.termLabel)
+            assertEquals("2026-12-15", vm.widgetSnapshot.value?.todayDateIso)
+            assertTrue(vm.reminderPlan.value.alerts.all { it.fireAtMillis > now * 1000 })
+            repo.refreshOverride = { AcademicSnapshot(it, emptyList(), emptyList(), emptyList(), 0L) }
+            vm.onEvent(AcademicUiEvent.Refresh)
+            vm.state.first { it is AcademicUiState.Empty }
+            assertNotNull(vm.widgetSnapshot.value)
+            vm.onEvent(AcademicUiEvent.SelectTerm(2026, "3"))
+            vm.state.first { it is AcademicUiState.Empty }
+            assertNull(vm.widgetSnapshot.value)
+            assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
+        }
+    }
+
+    @Test fun calibratedTermBecomesActiveAndRealTermBeforeStartStillPublishes() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository()
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Content }
+            vm.onEvent(AcademicUiEvent.SetSemesterStartDate("2026-12-21"))
+            assertEquals("距开学 7 天", vm.widgetSnapshot.value?.weekStatusLabel)
+            vm.onEvent(AcademicUiEvent.SelectTerm(2025, "3"))
+            vm.state.first { it is AcademicUiState.Content && it.selectedTerm.academicYear == 2025 }
+            vm.onEvent(AcademicUiEvent.CalibrateCurrentWeek(1))
+            assertEquals(vm.content().termLabel, vm.widgetSnapshot.value?.termLabel)
+            assertEquals(1, vm.widgetSnapshot.value?.currentWeek)
+        }
+    }
+
+    @Test fun loadingAndFailuresKeepOutputsButAccountSwitchAndLogoutClearThem() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository()
+            repo.savedReminders.value = CourseReminderSettings(enabled = true)
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Content }
+            val snapshot = assertNotNull(vm.widgetSnapshot.value)
+            val plan = vm.reminderPlan.value
+            assertTrue(plan.alerts.isNotEmpty())
+            repo.cachedSnapshot = AcademicSnapshot(vm.content().selectedTerm, emptyList(), emptyList(), emptyList(), 0L)
+            val gate = CompletableDeferred<Unit>()
+            repo.refreshOverride = { gate.await(); throw CampusFailure(DomainError.NetworkUnavailable) }
+            vm.onEvent(AcademicUiEvent.Refresh)
+            vm.state.first { it is AcademicUiState.Loading }
+            assertEquals(snapshot, vm.widgetSnapshot.value)
+            assertEquals(plan, vm.reminderPlan.value)
+            gate.complete(Unit)
+            vm.state.first { it is AcademicUiState.Error }
+            assertEquals(snapshot, vm.widgetSnapshot.value)
+            assertEquals(plan, vm.reminderPlan.value)
+            repo.refreshOverride = { throw CampusFailure(DomainError.VpnConflict("连接冲突", true)) }
+            vm.onEvent(AcademicUiEvent.Refresh)
+            vm.state.first { it is AcademicUiState.VpnConflict }
+            assertEquals(snapshot, vm.widgetSnapshot.value)
+            assertEquals(plan, vm.reminderPlan.value)
+            repo.cacheScope.value = "two"
+            vm.reminderPlan.first { it.ready && it.alerts.isEmpty() }
+            assertNull(vm.widgetSnapshot.value)
+            vm.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+            assertNull(vm.widgetSnapshot.value)
+            repo.refreshOverride = null
+            vm.onEvent(AcademicUiEvent.Refresh)
+            vm.state.first { it is AcademicUiState.Content }
+            assertEquals(CourseReminderSettings(), vm.content().reminderSettings)
+            assertNotNull(vm.widgetSnapshot.value)
+            repo.cacheScope.value = null
+            vm.state.first { it is AcademicUiState.Error && it.error is DomainError.AuthExpired }
+            assertNull(vm.widgetSnapshot.value)
+            assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
+        }
+    }
+
+    @Test fun coldStartWaitsForSignedInDataAndTimeEventReprojectsWithoutNetwork() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository()
+            val requested = CompletableDeferred<AcademicTerm>()
+            val result = CompletableDeferred<AcademicSnapshot>()
+            repo.refreshOverride = { requested.complete(it); result.await() }
+            var now = monday
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { now }
+            val term = requested.await()
+            assertNull(vm.widgetSnapshot.value)
+            assertFalse(vm.reminderPlan.value.ready)
+            result.complete(AcademicSnapshot(term, listOf(CourseBlockSummary("a", "数学", "主楼", 1, 3, 2)),
+                emptyList(), emptyList(), 0L))
+            vm.state.first { it is AcademicUiState.Content }
+            assertEquals(TodaySchedulePhase.ONGOING, vm.content().todaySummary?.phase)
+            assertTrue(vm.reminderPlan.value.ready)
+            now += 8 * 86400
+            vm.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+            assertEquals(TodaySchedulePhase.NO_CLASS_TODAY, vm.content().todaySummary?.phase)
+            assertEquals(17, vm.content().renderedWeek?.week)
+            assertEquals(17, vm.widgetSnapshot.value?.currentWeek)
+            assertEquals(1, repo.refreshCount)
+        }
+    }
+
+    @Test fun signedOutColdStartConfirmsCancellationWithoutFetching() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository().apply { cacheScope.value = null }
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Error }
+            assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
+            assertNull(vm.widgetSnapshot.value)
+            assertEquals(0, repo.refreshCount)
+        }
+    }
+
+    @Test fun reminderSettingsFailureSurfacesNoticeAndFallsBackToOptOut() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository().apply { failSettings = true }
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Content }
+            assertEquals(CourseReminderSettings(), vm.content().reminderSettings)
+            assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
+            assertTrue("读取" in assertNotNull(vm.content().inlineNotice))
+            vm.onEvent(AcademicUiEvent.UpdateReminderSettings(CourseReminderSettings(enabled = true)))
+            vm.state.first { it is AcademicUiState.Content && "保存" in it.inlineNotice.orEmpty() }
+            Unit
         }
     }
 }

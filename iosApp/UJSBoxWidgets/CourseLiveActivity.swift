@@ -5,29 +5,49 @@ import WidgetKit
 struct CourseLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: CourseLiveActivityAttributes.self) { context in
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(context.state.courseTitle)
-                        .font(.headline)
-                        .lineLimit(1)
-                    Text([
-                        context.state.room.isEmpty ? "地点待定" : context.state.room,
-                        context.state.periodLabel,
-                    ].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(context.state.courseTitle)
+                                .font(.headline)
+                                .lineLimit(1)
+                            if let badge = context.state.staggerBadge, !badge.isEmpty {
+                                Text(badge)
+                                    .font(.caption2.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        Text([
+                            context.state.room.isEmpty ? "地点待定" : context.state.room,
+                            context.state.timeRangeText ?? context.state.periodLabel,
+                        ].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(context.state.isOngoing ? "距下课" : "距上课")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(timerInterval: countdownRange(for: context.state), countsDown: true)
+                            .font(.title3.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(context.state.isOngoing ? Color.accentColor : Color.primary)
+                    }
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(context.state.isOngoing ? "距下课" : "距上课")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(timerInterval: countdownRange(for: context.state), countsDown: true)
-                        .font(.title3.weight(.semibold))
+                if let hint = context.state.transitionHint, !hint.isEmpty {
+                    Label(hint, systemImage: "figure.walk")
+                        .font(.caption)
                         .monospacedDigit()
-                        .foregroundStyle(context.state.isOngoing ? Color.accentColor : Color.primary)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
             .padding()
@@ -50,15 +70,31 @@ struct CourseLiveActivityWidget: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    HStack {
-                        Text("教室：\(context.state.room.isEmpty ? "待定" : context.state.room)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(context.state.periodLabel)
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text("教室：\(context.state.room.isEmpty ? "待定" : context.state.room)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(
+                                [context.state.timeRangeText ?? context.state.periodLabel, context.state.staggerBadge]
+                                    .compactMap { $0 }
+                                    .filter { !$0.isEmpty }
+                                    .joined(separator: " ")
+                            )
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if let hint = context.state.transitionHint, !hint.isEmpty {
+                            Label(hint, systemImage: "figure.walk")
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                 }
             } compactLeading: {
