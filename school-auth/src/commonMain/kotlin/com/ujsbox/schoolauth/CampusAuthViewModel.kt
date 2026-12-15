@@ -72,12 +72,17 @@ class CampusAuthViewModel(private val repository: CampusAuthRepository) : ViewMo
         }
     }
     private suspend fun login(event: CampusAuthUiEvent, ignore: Boolean) {
-        when (event) {
-            is CampusAuthUiEvent.SubmitLogin -> repository.login(event.studentId, event.password, event.rememberAccount, event.captchaCode, ignore)
-            is CampusAuthUiEvent.OpenWebLogin -> repository.openWebLogin(event.studentId, event.rememberAccount, ignore)
-            else -> error("Unexpected login intent")
+        // A conflict can be observed and retried before the repository call returns.
+        retry = event
+        try {
+            when (event) {
+                is CampusAuthUiEvent.SubmitLogin -> repository.login(event.studentId, event.password, event.rememberAccount, event.captchaCode, ignore)
+                is CampusAuthUiEvent.OpenWebLogin -> repository.openWebLogin(event.studentId, event.rememberAccount, ignore)
+                else -> error("Unexpected login intent")
+            }
+        } finally {
+            if (retry === event && repository.authUiState.value !is CampusAuthUiState.VpnConflict) retry = null
         }
-        if (repository.authUiState.value is CampusAuthUiState.VpnConflict) retry = event
     }
     suspend fun loadCaptchaImage(): ByteArray? = repository.loadCaptchaImage()
     override fun onCleared() { retry = null }

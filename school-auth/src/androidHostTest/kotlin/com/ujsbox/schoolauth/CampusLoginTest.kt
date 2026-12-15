@@ -621,7 +621,20 @@ class CampusLoginTest {
     }
     @Test fun viewModelPresetsNeverGrantSessionAndIgnoreRetries() = runBlocking {
         Fixture { throw IOException("synthetic disconnect") }.use { f ->
-            val vm = CampusAuthViewModel(f.repo)
+            // Hold the first call open after the repository publishes the conflict. The next
+            // intent must cancel it and retry the original login, not restore a session.
+            val repository = object : CampusAuthRepository by f.repo {
+                override suspend fun login(studentId: String, password: String, rememberAccount: Boolean,
+                    captchaCode: String?, ignoreVpnConflict: Boolean) {
+                    f.repo.login(studentId, password, rememberAccount, captchaCode, ignoreVpnConflict)
+                    if (!ignoreVpnConflict) awaitCancellation()
+                }
+                override suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean) {
+                    f.repo.openWebLogin(studentId, rememberAccount, ignoreVpnConflict)
+                    if (!ignoreVpnConflict) awaitCancellation()
+                }
+            }
+            val vm = CampusAuthViewModel(repository)
             suspend fun await(check: (CampusAuthUiState) -> Boolean) = withTimeout(5000) { vm.state.first(check) }
             for (p in CampusAuthPreset.entries) {
                 vm.onEvent(CampusAuthUiEvent.DebugSetState(p))

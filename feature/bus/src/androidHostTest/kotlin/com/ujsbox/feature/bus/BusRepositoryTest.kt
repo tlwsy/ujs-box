@@ -116,42 +116,44 @@ class BusRepositoryTest {
         try {
             val repo = DefaultBusRepository(transport,cache,BusRealtimeEndpointConfig("https://bus.invalid/feed"))
             val vm = BusViewModel(entry,repo)
-            val live = withTimeout(3000) {
-                assertIs<BusUiState.Content>(vm.state.first { it is BusUiState.Content })
+            suspend fun awaitContent(matches: (BusUiState.Content) -> Boolean) = withTimeout(3000) {
+                assertIs<BusUiState.Content>(vm.state.first { it is BusUiState.Content && matches(it) })
             }
-            assertEquals(2,live.lines.size); assertTrue(live.isLiveTelemetry)
+            val notice = MaintenanceNotice("公交维护", "接口维护中", null)
+            suspend fun assertMaintenance() {
+                config.setModuleAvailabilityOverride(ModuleId.BUS, ModuleAvailability.Maintenance(notice))
+                val maintenance = withTimeout(3000) { vm.state.first { it is BusUiState.Maintenance } }
+                assertEquals(notice, assertIs<BusUiState.Maintenance>(maintenance).notice)
+            }
+
+            val live = awaitContent { it.isLiveTelemetry }
+            assertEquals(2, live.lines.size)
             assertNull(live.lines.first().nearestVehicleLocation)
             assertTrue(live.campusBounds.containsWgs84(assertNotNull(live.lines.last().nearestVehicleLocation)))
 
             vm.onEvent(BusUiEvent.SelectLine("campus-boxue"))
-            assertEquals("campus-boxue",assertIs<BusUiState.Content>(vm.state.value).selectedLineId)
+            awaitContent { it.selectedLineId == "campus-boxue" }
 
             vm.onEvent(BusUiEvent.UpdateQuery("求是线"))
-            val onlyQiushi = assertIs<BusUiState.Content>(vm.state.value)
-            assertEquals(listOf("campus-qiushi"),onlyQiushi.lines.map { it.lineId })
+            val onlyQiushi = awaitContent { it.query == "求是线" }
+            assertEquals(listOf("campus-qiushi"), onlyQiushi.lines.map { it.lineId })
             assertNull(onlyQiushi.selectedLineId)
 
             vm.onEvent(BusUiEvent.UpdateQuery("无匹配"))
-            val zero = assertIs<BusUiState.Content>(vm.state.value)
-            assertTrue(zero.lines.isEmpty()); assertEquals("无匹配",zero.query)
+            val zero = awaitContent { it.query == "无匹配" }
+            assertTrue(zero.lines.isEmpty())
 
             vm.onEvent(BusUiEvent.UpdateQuery(""))
-            assertEquals(2,assertIs<BusUiState.Content>(vm.state.value).lines.size)
+            assertEquals(2, awaitContent { it.query.isEmpty() }.lines.size)
+            assertMaintenance()
 
-            val notice = MaintenanceNotice("公交维护","接口维护中",null)
-            config.setModuleAvailabilityOverride(ModuleId.BUS,ModuleAvailability.Maintenance(notice))
-            assertEquals(notice,assertIs<BusUiState.Maintenance>(vm.state.value).notice)
-
-            config.setModuleAvailabilityOverride(ModuleId.BUS,null)
+            config.setModuleAvailabilityOverride(ModuleId.BUS, null)
+            awaitContent { it.isLiveTelemetry }
             online = false
             vm.onEvent(BusUiEvent.Refresh)
-            val cached = withTimeout(3000) {
-                assertIs<BusUiState.Content>(vm.state.first { it is BusUiState.Content && it.isOfflineCached })
-            }
-            assertTrue(cached.isOfflineCached); assertEquals(2,cached.lines.size)
-
-            config.setModuleAvailabilityOverride(ModuleId.BUS,ModuleAvailability.Maintenance(notice))
-            assertEquals(notice,assertIs<BusUiState.Maintenance>(vm.state.value).notice)
+            val cached = awaitContent { it.isOfflineCached }
+            assertEquals(2, cached.lines.size)
+            assertMaintenance()
         } finally { http.close(); cache.close() }
     }
 }
