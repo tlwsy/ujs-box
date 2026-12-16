@@ -570,6 +570,7 @@ private struct AcademicContentListView: View {
     let onRefresh: () -> Void
     let onEvent: (AcademicUiEvent) -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("ujs_academic_view_mode") private var isGridView = true
     @State private var selectedTab: AcademicTab = .timetable
     @State private var pagerWeek: Int = 1
@@ -607,7 +608,8 @@ private struct AcademicContentListView: View {
     }
 
     var body: some View {
-        let baseContent = VStack(spacing: UjsSpacing.xs) {
+        let baseContent = VStack(spacing: UjsSpacing.sm) {
+            segmentedTabBar
             if content.activeTab == .grades {
                 GradesHeaderBarView(
                     gradesState: content.gradesState,
@@ -625,9 +627,8 @@ private struct AcademicContentListView: View {
             } else {
                 headerBar
             }
-            segmentedTabBar
 
-            if content.activeTab == .timetable, let summary = content.todaySummary, summary.phase != .noClassToday {
+            if content.activeTab == .timetable, isViewingHomeWeek, let summary = content.todaySummary, summary.phase != .noClassToday {
                 TodayContextBannerView(summary: summary, onSelectItem: onSelectItem)
                     .padding(.horizontal, UjsSpacing.lg)
             }
@@ -669,13 +670,13 @@ private struct AcademicContentListView: View {
         }
 
         baseContent.ujsBottomBar {
-            if content.activeTab == .timetable && !isViewingHomeWeek {
+            if content.activeTab == .timetable {
                 UjsGlassContainer(spacing: UjsSpacing.sm) {
                     HStack(spacing: UjsSpacing.sm) {
                         Button {
                             onSelectWeek(max(1, content.selectedWeek - 1))
                         } label: {
-                            Image(systemName: "chevron.left")
+                            Image(systemName: "chevron.backward")
                                 .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
                         }
                         .accessibilityLabel("上一周")
@@ -683,8 +684,19 @@ private struct AcademicContentListView: View {
                         .ujsGlassEffectID("prev", in: weekBarNamespace)
                         .disabled(content.selectedWeek <= 1)
 
+                        if !typeSize.isAccessibilitySize {
+                            Button(action: onOpenWeekPicker) {
+                                Text("第 \(content.selectedWeek) 周")
+                                    .font(.subheadline.bold()).monospacedDigit()
+                                    .frame(minHeight: UjsTouchTarget.minimum)
+                            }
+                            .ujsGlassButton()
+                            .ujsGlassEffectID("week", in: weekBarNamespace)
+                            .accessibilityHint("选择周次与校历")
+                        }
+
                         Button(action: onJumpToday) {
-                            Text(content.currentRealWeek != nil ? "回本周 · 第 \(homeWeek) 周" : "回第 \(homeWeek) 周")
+                            Text(content.currentRealWeek != nil ? "今天" : "回第 \(homeWeek) 周")
                                 .font(.subheadline.weight(.semibold))
                                 .monospacedDigit()
                                 .frame(minHeight: UjsTouchTarget.minimum)
@@ -695,7 +707,7 @@ private struct AcademicContentListView: View {
                         Button {
                             onSelectWeek(min(30, content.selectedWeek + 1))
                         } label: {
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.forward")
                                 .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
                         }
                         .accessibilityLabel("下一周")
@@ -715,100 +727,51 @@ private struct AcademicContentListView: View {
             Button(action: onOpenWeekPicker) {
                 HStack(spacing: UjsSpacing.xs) {
                     VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                        HStack(spacing: UjsSpacing.xs) {
-                            Text(content.activeTab == .timetable ? "第 \(content.selectedWeek) 周" : (content.termLabel.isEmpty ? content.selectedTerm.displayLabel : content.termLabel))
-                                .font(.headline)
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-
-                            if content.activeTab == .timetable, content.currentRealWeek != nil {
-                                Text(isViewingHomeWeek ? "本周" : "非本周")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(isViewingHomeWeek ? Color.accentColor : UjsSemanticColors.warningTint)
-                                    .padding(.horizontal, UjsSpacing.xs)
-                                    .background(
-                                        (isViewingHomeWeek ? Color.accentColor : UjsSemanticColors.warningTint).opacity(0.14),
-                                        in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
-                                    )
-                            }
-
-                            if content.isRefreshing || content.isOfflineCached {
-                                Text(content.isRefreshing ? "同步中" : "本地")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(content.isRefreshing ? Color.accentColor : .secondary)
-                                    .padding(.horizontal, UjsSpacing.xs)
-                                    .background(
-                                        content.isRefreshing ? Color.accentColor.opacity(0.14) : UjsSemanticColors.surfaceSecondary,
-                                        in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
-                                    )
-                            }
-                        }
-
+                        Text(content.termLabel.isEmpty ? content.selectedTerm.displayLabel : content.termLabel)
+                            .font(.headline).foregroundStyle(.primary).monospacedDigit()
                         if content.activeTab == .timetable {
-                            let sub = [
-                                content.renderedWeek?.monthLabel ?? "",
-                                content.termLabel.isEmpty ? content.selectedTerm.displayLabel : content.termLabel,
-                            ].filter { !$0.isEmpty }.joined(separator: " · ")
-                            Text(sub)
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            let week = isViewingHomeWeek && content.currentRealWeek != nil ? "本周" : "第 \(content.selectedWeek) 周"
+                            Text([content.renderedWeek?.monthLabel ?? "", week].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         }
                     }
-
-                    Image(systemName: "chevron.down")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, UjsSpacing.md)
-                .padding(.vertical, UjsSpacing.xs)
                 .frame(minHeight: UjsTouchTarget.minimum)
-                .background(UjsSemanticColors.surfaceSecondary, in: Capsule())
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("切换周次与校准校历")
-
-            Spacer(minLength: UjsSpacing.xs)
-
-            if content.activeTab == .timetable {
-                Button(action: onOpenAddCustomCourse) {
-                    Image(systemName: "plus")
-                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
-                }
-                .accessibilityLabel("添加自定义课程或日程")
-
-                Button {
-                    isGridView.toggle()
-                } label: {
-                    Image(systemName: isGridView ? "list.bullet" : "square.grid.2x2")
-                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
-                }
-                .accessibilityLabel(isGridView ? "切换为列表课表" : "切换为网格课表")
-
-                Button(action: onOpenSettings) {
-                    Image(systemName: "slider.horizontal.3")
-                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
-                }
-                .accessibilityLabel("课表显示设置")
+            .accessibilityHint("切换学期、周次与校准校历")
+            Spacer(minLength: 0)
+            if content.isOfflineCached && !content.isRefreshing {
+                Image(systemName: "internaldrive").foregroundStyle(.secondary).accessibilityLabel("离线缓存")
             }
-
-            Button(action: onRefresh) {
-                if content.isRefreshing {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
-                } else {
-                    Image(systemName: "arrow.clockwise")
+            if content.activeTab == .timetable {
+                Menu {
+                    Button("添加课程或日程", systemImage: "plus", action: onOpenAddCustomCourse)
+                    if !typeSize.isAccessibilitySize {
+                        Button(isGridView ? "列表课表" : "网格课表", systemImage: isGridView ? "list.bullet" : "square.grid.2x2") {
+                            isGridView.toggle()
+                        }
+                    }
+                    Button("课表设置与工具", systemImage: "slider.horizontal.3", action: onOpenSettings)
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.title3)
                         .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
                 }
+                .accessibilityLabel("课表工具")
+            }
+            Button(action: onRefresh) {
+                Group {
+                    if content.isRefreshing { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "arrow.clockwise") }
+                }
+                .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
             }
             .disabled(content.isRefreshing)
             .accessibilityLabel(content.isRefreshing ? "正在同步教务数据" : "刷新教务数据")
         }
         .padding(.horizontal, UjsSpacing.lg)
-        .padding(.top, UjsSpacing.xs)
     }
 
     private var segmentedTabBar: some View {
@@ -870,7 +833,7 @@ private struct AcademicContentListView: View {
         } else if content.activeTab == .timetable, content.calendarState?.source == .estimatedFallback {
             Button(action: onOpenWeekPicker) {
                 HStack(spacing: UjsSpacing.sm) {
-                    Text("当前学期开学日期为自动估算，点此 1 秒校准本周")
+                    Text("当前开学日期为估算值，请校准本周")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -904,7 +867,7 @@ private struct AcademicContentListView: View {
         let currentMinute = UjsClassSchedule.shared.currentShanghaiMinuteOfDay(nowEpochSeconds: nowEpochSeconds)
         let ongoingItem = content.todaySummary?.phase == .ongoing ? content.todaySummary?.renderedItem : nil
 
-        if isGridView {
+        if isGridView && !typeSize.isAccessibilitySize {
             TabView(selection: $pagerWeek) {
                 ForEach(1...30, id: \.self) { pageWeek in
                     let rendered = renderedTimetable(for: Int32(pageWeek))
@@ -973,20 +936,20 @@ private struct AcademicContentListView: View {
             }
         } else {
             List(content.exams, id: \.examId) { exam in
-                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                VStack(alignment: .leading, spacing: UjsSpacing.sm) {
                     Text(exam.courseName)
                         .font(.headline)
-                    Text(exam.examTimeText.isEmpty ? "时间待定" : exam.examTimeText)
+                    Label(exam.examTimeText.isEmpty ? "时间待定" : exam.examTimeText, systemImage: "clock")
                         .font(.subheadline)
                         .monospacedDigit()
                         .foregroundStyle(.tint)
                     HStack {
-                        Text(exam.location.isEmpty ? "地点待定" : exam.location)
+                        Label(exam.location.isEmpty ? "地点待定" : exam.location, systemImage: "mappin.and.ellipse")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         Spacer()
                         if !exam.seatNumber.isEmpty {
-                            Text("座位 \(exam.seatNumber)")
+                            Label("座位 \(exam.seatNumber)", systemImage: "chair")
                                 .font(.footnote.weight(.medium))
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
@@ -994,7 +957,11 @@ private struct AcademicContentListView: View {
                     }
                 }
                 .frame(minHeight: UjsTouchTarget.minimum)
+                .padding(.vertical, UjsSpacing.sm)
+                .accessibilityElement(children: .combine)
             }
+            .listStyle(.insetGrouped)
+            .refreshable { await MainActor.run { onRefresh() } }
         }
     }
 }
@@ -1163,7 +1130,7 @@ private struct TimetableWeekPageView: View {
                         }
                     }
                     .padding(.horizontal, UjsSpacing.sm)
-                    .padding(.bottom, UjsSpacing.xxxl * 2)
+                    .padding(.bottom, UjsSpacing.lg)
                 }
             }
         }
@@ -1193,11 +1160,11 @@ private struct TimetableDayHeaderRow: View {
                     Text("\(header.dayOfMonth)")
                         .font(.caption.weight(header.isToday ? .semibold : .medium))
                         .monospacedDigit()
-                        .foregroundStyle(header.isToday ? Color.white : .primary)
+                        .foregroundStyle(.primary)
                         .padding(.horizontal, UjsSpacing.sm)
                         .padding(.vertical, UjsSpacing.xs)
                         .background(
-                            header.isToday ? Color.accentColor : Color.clear,
+                            header.isToday ? Color.accentColor.opacity(0.16) : Color.clear,
                             in: Capsule()
                         )
 
@@ -1343,7 +1310,7 @@ private struct TimetableSlotCardButton: View {
             if isExam { return UjsSemanticColors.examTint.opacity(0.16) }
             if isCancelled { return UjsSemanticColors.surfaceSecondary.opacity(0.58) }
             if isGhost { return UjsSemanticColors.surfaceSecondary.opacity(0.65) }
-            return tones[toneIndex]
+            return primary.isPassedToday ? tones[toneIndex].opacity(0.55) : tones[toneIndex]
         }()
         let titleText: String = {
             if isExam { return "[考] \(primary.displayTitle)" }
@@ -1352,12 +1319,7 @@ private struct TimetableSlotCardButton: View {
             if primary.isRescheduled { return "[调] \(primary.displayTitle)" }
             return primary.displayTitle
         }()
-        let secondaryLine: String = {
-            if isExam {
-                return [primary.course.room, primary.note ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
-            }
-            return primary.course.room
-        }()
+        let secondaryLine = primary.course.room
 
         Button {
             if slot.items.count == 1 {
@@ -1371,14 +1333,14 @@ private struct TimetableSlotCardButton: View {
                     Text(titleText)
                         .font(.caption2.weight(isGhost || isCancelled ? .regular : .semibold))
                         .strikethrough(isCancelled)
-                        .foregroundStyle(isExam ? UjsSemanticColors.examTint : (isGhost || isCancelled ? .secondary : .primary))
+                        .foregroundStyle(.primary)
                         .lineLimit(span >= 2 ? 3 : 1)
                         .multilineTextAlignment(.leading)
 
                     if !secondaryLine.isEmpty {
                         Text(secondaryLine)
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.primary)
                             .lineLimit(span >= 2 ? 2 : 1)
                     }
 
@@ -1391,11 +1353,7 @@ private struct TimetableSlotCardButton: View {
                         Text(timeText)
                             .font(.caption2.weight(primary.staggerBadge != nil || isExam ? .semibold : .regular))
                             .monospacedDigit()
-                            .foregroundStyle(
-                                isExam
-                                    ? UjsSemanticColors.examTint
-                                    : (primary.staggerBadge != nil && !isGhost && !isCancelled ? Color.accentColor : .secondary)
-                            )
+                            .foregroundStyle(.primary)
                             .lineLimit(1)
                     }
                 }
@@ -1430,7 +1388,8 @@ private struct TimetableSlotCardButton: View {
                         .strokeBorder(Color.secondary.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
                 }
             }
-            .opacity(isCancelled ? 0.58 : (isGhost ? 0.75 : (primary.isPassedToday ? 0.62 : 1.0)))
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(extraCount > 0 ? "查看重叠日程" : "查看日程详情")
         }
         .buttonStyle(.plain)
         .padding(.top, topOffset)
@@ -1538,7 +1497,7 @@ private struct TimetableListCardRow: View {
                     let clock = item.clockSlot.map { " · \($0.startText)–\($0.endText)" } ?? ""
                     let stagger = item.staggerBadge.map { " (\($0))" } ?? ""
                     let timeLine = isExam && item.clockSlot != nil
-                        ? "\(item.clockSlot!.startText)–\(item.clockSlot!.endText)"
+                        ? (item.clockSlot.map { "\($0.startText)–\($0.endText)" } ?? "时间待定")
                         : "\(formatAcademicPeriodRange(course.weekday, firstPeriod: course.firstPeriod, periodCount: course.periodCount))\(clock)\(stagger)"
                     Text(timeLine)
                         .font(.footnote)
@@ -1562,7 +1521,7 @@ private struct TimetableListCardRow: View {
                     : (isGhost || isCancelled ? UjsSemanticColors.surfaceSecondary : tones[toneIndex]),
                 in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
             )
-            .opacity(isCancelled ? 0.62 : (item.isPassedToday && !isGhost ? 0.68 : 1.0))
+            .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)
     }

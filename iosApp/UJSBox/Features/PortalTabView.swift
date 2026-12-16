@@ -12,23 +12,23 @@ private struct PortalLaunchItem: Identifiable {
     }
 }
 
-struct PortalTabView: View {
+/// Portal failures belong to the web entries, never the native service directory.
+struct PortalStatusView: View {
     @Environment(UjsSession.self) private var session
     @State private var uiState: PortalUiState?
-    @State private var activeLaunch: PortalLaunchItem?
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if let current = uiState {
                 switch onEnum(of: current) {
                 case .loading:
-                    UjsLoadingSkeletonView()
+                    UjsLoadingSkeletonView(count: 1)
                 case .empty:
                     VStack(spacing: UjsSpacing.md) {
                         UjsEmptyStateView(
                             systemImage: "square.grid.2x2",
                             title: "校内门户入口未加载",
-                            description: "网上办事大厅、校园卡等服务入口将在接入统一身份认证后展示。",
+                            description: "请刷新后再打开校内网页。",
                             actionTitle: "刷新门户入口"
                         ) {
                             session.portalViewModel.onEvent(event: PortalUiEventRefresh.shared)
@@ -57,86 +57,43 @@ struct PortalTabView: View {
                             session.portalViewModel.onEvent(event: PortalUiEventIgnoreVpnConflictAndRetry.shared)
                         }
                     )
-                case .content(let content):
-                    List {
-                        Section {
-                            ForEach(content.services, id: \.serviceId) { service in
-                                Button {
-                                    session.portalViewModel.onEvent(event: PortalUiEventOpenService(serviceId: service.serviceId))
-                                } label: {
-                                    HStack(spacing: UjsSpacing.md) {
-                                        Image(systemName: portalServiceSymbol(service.serviceId))
-                                            .font(.title3)
-                                            .foregroundStyle(.tint)
-                                            .frame(width: UjsTouchTarget.minimum, height: UjsTouchTarget.minimum)
-                                            .background(
-                                                UjsSemanticColors.surfaceSecondary,
-                                                in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
-                                            )
-                                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                                            Text(service.title)
-                                                .font(.headline)
-                                                .foregroundStyle(.primary)
-                                            Text(service.subtitle)
-                                                .font(.subheadline)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        Image(systemName: "arrow.up.right.square")
-                                            .foregroundStyle(.tint)
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        } footer: {
-                            Text("点击服务将在校内非持久隔离 WebView 会话中同步 Cookie 后打开，退出或登出时自动清理。")
-                        }
-
-                        Section("校园卡充值说明") {
-                            Text("校内一卡通充值与付款码主要通过微信小程序办理，请在微信内打开学校校园卡小程序使用。")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .refreshable {
-                        session.portalViewModel.onEvent(event: PortalUiEventRefresh.shared)
-                    }
+                case .content:
+                    EmptyView()
                 }
-            } else {
-                UjsLoadingSkeletonView()
             }
         }
         .task {
             for await next in session.portalViewModel.state {
+                guard !Task.isCancelled else { return }
                 uiState = next
             }
         }
-        .task {
-            for await pending in session.portalViewModel.activeLaunchPlan {
-                activeLaunch = pending.map(PortalLaunchItem.init)
-            }
-        }
-        .fullScreenCover(item: $activeLaunch, onDismiss: {
-            session.portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
-        }) { item in
-            CampusPortalWebViewSheet(
-                plan: item.plan,
-                campusSessionClient: session.container.campusSessionClient
-            ) {
-                session.portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
-            }
-        }
     }
-    private func portalServiceSymbol(_ serviceId: String) -> String {
-        switch serviceId {
-        case "jwxt": return "graduationcap"
-        case "ehall": return "building.columns"
-        case "jwc": return "calendar"
-        case "lib": return "books.vertical"
-        case "cas": return "lock.shield"
-        default: return "square.grid.2x2"
-        }
+}
+
+/// Both the Today shortcuts and the directory use one isolated browser presentation.
+struct PortalPresenter: ViewModifier {
+    @Environment(UjsSession.self) private var session
+    @State private var activeLaunch: PortalLaunchItem?
+
+    func body(content: Content) -> some View {
+        content
+            .task {
+                for await pending in session.portalViewModel.activeLaunchPlan {
+                    guard !Task.isCancelled else { return }
+                    activeLaunch = pending.map(PortalLaunchItem.init)
+                }
+            }
+            .fullScreenCover(item: $activeLaunch, onDismiss: {
+                session.portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
+            }) { item in
+                CampusPortalWebViewSheet(
+                    plan: item.plan,
+                    campusSessionClient: session.container.campusSessionClient
+                ) {
+                    session.portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
+                }
+            }
     }
 }
 

@@ -10,11 +10,13 @@ struct GradesHeaderBarView: View {
     let onOpenControls: () -> Void
     let onRefreshGrades: () -> Void
 
+    private var isCustom: Bool { gradesState.isCustomGpaMode }
+
     var body: some View {
         HStack(spacing: UjsSpacing.sm) {
             Button(action: onOpenScopePicker) {
                 HStack(spacing: UjsSpacing.xs) {
-                    VStack(alignment: .leading, spacing: UjsSpacing.xs / 2) {
+                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                         HStack(spacing: UjsSpacing.xs) {
                             Text(gradesState.selectedScopeLabel)
                                 .font(.headline)
@@ -59,13 +61,6 @@ struct GradesHeaderBarView: View {
 
             Spacer(minLength: UjsSpacing.xs)
 
-            Button(action: onToggleCustomGpaMode) {
-                Image(systemName: gradesState.isCustomGpaMode ? "checkmark.circle.fill" : "plus.forwardslash.minus")
-                    .foregroundStyle(gradesState.isCustomGpaMode ? Color.accentColor : .primary)
-                    .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
-            }
-            .accessibilityLabel(gradesState.isCustomGpaMode ? "退出自定义计算 GPA" : "自定义计算 GPA")
-
             Button(action: onToggleSearch) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle((isSearchOpen || !gradesState.searchQuery.isEmpty) ? Color.accentColor : .primary)
@@ -73,12 +68,15 @@ struct GradesHeaderBarView: View {
             }
             .accessibilityLabel("搜索成绩")
 
-            Button(action: onOpenControls) {
-                Image(systemName: gradesState.hasActiveControlsOverride ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    .foregroundStyle(gradesState.hasActiveControlsOverride ? Color.accentColor : .primary)
+            Menu {
+                Button("统计口径、筛选与排序", systemImage: "slider.horizontal.3", action: onOpenControls)
+                Button(isCustom ? "退出自定义算分" : "自定义计算 GPA",
+                       systemImage: "plus.forwardslash.minus", action: onToggleCustomGpaMode)
+            } label: {
+                Image(systemName: gradesState.hasActiveControlsOverride || isCustom ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                     .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
             }
-            .accessibilityLabel("成绩口径、筛选与排序")
+            .accessibilityLabel("算分、筛选与排序")
 
             Button(action: onRefreshGrades) {
                 if gradesState.isRefreshing || gradesState.isLoading {
@@ -159,7 +157,7 @@ struct GradesPaneView: View {
                 if gradesState.isCustomGpaMode {
                     UjsGlassContainer(spacing: UjsSpacing.sm) {
                         HStack(spacing: UjsSpacing.sm) {
-                            VStack(alignment: .leading, spacing: UjsSpacing.xs / 2) {
+                            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                                 HStack(alignment: .firstTextBaseline, spacing: UjsSpacing.sm) {
                                     Text("自定义 GPA")
                                         .font(.caption.weight(.medium))
@@ -359,6 +357,8 @@ struct GradesPaneView: View {
 }
 
 private struct GradesGpaOverviewCardView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var comparing = false
     let scopeLabel: String
     let summary: AutoGpaSummary
     let attemptPolicy: GpaAttemptPolicy
@@ -370,8 +370,8 @@ private struct GradesGpaOverviewCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UjsSpacing.md) {
             HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: UjsSpacing.xs / 2) {
-                    Text("GPA 自动统计")
+                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                    Text("成绩概览")
                         .font(.headline)
                         .foregroundStyle(.primary)
                     Text("统计范围：\(scopeLabel)")
@@ -395,10 +395,30 @@ private struct GradesGpaOverviewCardView: View {
                 .buttonStyle(.plain)
             }
 
-            HStack(spacing: UjsSpacing.sm) {
-                gpaMetricTile(title: "全部已修", metrics: summary.allCourses, highlighted: true)
-                gpaMetricTile(title: "去除其他", metrics: summary.excludingOther, highlighted: false)
-                gpaMetricTile(title: "去除其他及校选", metrics: summary.excludingOtherAndSchoolElective, highlighted: false)
+            let metrics = summary.allCourses
+            let columns = typeSize >= .xxLarge ? 1 : 3
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: columns), spacing: UjsSpacing.md) {
+                metric("平均绩点", value: formatGradesGpa(metrics.gpa?.doubleValue), highlighted: true)
+                metric("加权均分", value: formatWeightedAverage(metrics.weightedAverage?.doubleValue))
+                metric("已修学分", value: formatGradesCredit(summary.earnedCredits))
+            }
+            .privacySensitive()
+            Text("""
+                GPA 计入 \(metrics.countedCourseCount) 门 · \(formatGradesCredit(metrics.totalCredits)) 学分
+                均分仅取其中 \(metrics.numericCourseCount) 条有效百分制成绩，按学分加权。
+                已修学分按通过的课程去重，含「通过」「合格」。
+                """)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .privacySensitive()
+            DisclosureGroup(isExpanded: $comparing) {
+                comparison("全部已修", metrics)
+                comparison("去除其他", summary.excludingOther)
+                comparison("去除其他及校选", summary.excludingOtherAndSchoolElective)
+            } label: {
+                Text("对比 GPA 统计口径").font(.subheadline.weight(.medium))
+                    .frame(minHeight: UjsTouchTarget.minimum)
             }
 
             if summary.allCourses.excludedNoGpaCount > 0 {
@@ -438,33 +458,36 @@ private struct GradesGpaOverviewCardView: View {
         )
     }
 
-    private func gpaMetricTile(title: String, metrics: GpaMetrics, highlighted: Bool) -> some View {
+    private func metric(_ name: String, value: String, highlighted: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-            Text(title)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(highlighted ? Color.accentColor : .secondary)
-                .lineLimit(1)
-            Text(formatGradesGpa(metrics.gpa?.doubleValue))
-                .font(.title3.weight(.semibold))
-                .monospacedDigit()
+            Text(name).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.title2.bold()).monospacedDigit()
                 .foregroundStyle(highlighted ? Color.accentColor : .primary)
-                .lineLimit(1)
-            Text("\(metrics.countedCourseCount)门 · \(formatGradesCredit(metrics.totalCredits))分")
-                .font(.caption2)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(UjsSpacing.md)
-        .background(
-            highlighted ? Color.accentColor.opacity(0.12) : UjsSemanticColors.surfaceTertiary,
-            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-        )
+        .accessibilityElement(children: .combine)
+    }
+
+    private func comparison(_ title: String, _ value: GpaMetrics) -> some View {
+        LabeledContent(title) {
+            VStack(alignment: .trailing, spacing: UjsSpacing.xs) {
+                Text(formatGradesGpa(value.gpa?.doubleValue)).font(.headline)
+                Text("\(value.countedCourseCount) 门 · \(formatGradesCredit(value.totalCredits)) 学分").font(.caption)
+            }
+            .monospacedDigit()
+        }
+        .font(.subheadline)
+        .padding(.vertical, UjsSpacing.sm)
     }
 }
 
 private struct GradeRowCardView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var rowLayout: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: UjsSpacing.sm))
+            : AnyLayout(HStackLayout(spacing: UjsSpacing.md))
+    }
+
     let row: DisplayedGradeItem
     let isCustomGpaMode: Bool
     let showTermInRow: Bool
@@ -472,7 +495,7 @@ private struct GradeRowCardView: View {
 
     var body: some View {
         let grade = row.item
-        let rowBody = HStack(spacing: UjsSpacing.md) {
+        let rowBody = rowLayout {
             if isCustomGpaMode {
                 Image(systemName: row.isSelectedForCustomGpa ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
@@ -498,7 +521,7 @@ private struct GradeRowCardView: View {
                                     .font(.caption2.weight(.medium))
                                     .foregroundStyle(tag.foreground)
                                     .padding(.horizontal, UjsSpacing.sm)
-                                    .padding(.vertical, UjsSpacing.xs / 2)
+                                    .padding(.vertical, UjsSpacing.xs)
                                     .background(
                                         tag.background,
                                         in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
@@ -519,11 +542,11 @@ private struct GradeRowCardView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Spacer(minLength: UjsSpacing.xs)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: UjsSpacing.xs) }
 
-            VStack(alignment: .trailing, spacing: UjsSpacing.xs) {
-                Text(grade.scoreText.isEmpty ? "-" : grade.scoreText)
-                    .font(.headline)
+            VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: UjsSpacing.xs) {
+                Text(grade.scoreText.isEmpty ? "—" : grade.scoreText)
+                    .font(.title3.bold())
                     .monospacedDigit()
                     .foregroundStyle(grade.isPassed ? Color.accentColor : UjsSemanticColors.dangerTint)
                 if let gp = grade.gradePoint?.doubleValue {
@@ -776,6 +799,11 @@ func gradesFilterPresetLabel(_ preset: GradeFilterPreset) -> String {
 func formatGradesGpa(_ gpa: Double?) -> String {
     guard let gpa, gpa.isFinite else { return "--" }
     return String(format: "%.3f", gpa)
+}
+
+private func formatWeightedAverage(_ average: Double?) -> String {
+    guard let average, average.isFinite else { return "—" }
+    return String(format: "%.2f", average)
 }
 
 func formatGradesCredit(_ credits: Double) -> String {

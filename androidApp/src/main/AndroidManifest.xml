@@ -80,12 +80,18 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="ujsbox" android:host="today" />
                 <data android:scheme="ujsbox" android:host="academic" />
                 <data android:scheme="ujsbox" android:host="schedule" />
+                <data android:scheme="ujsbox" android:host="services" />
                 <data android:scheme="ujsbox" android:host="portal" />
+                <data android:scheme="ujsbox" android:host="volunteer" />
+                <data android:scheme="ujsbox" android:host="mail" />
                 <data android:scheme="ujsbox" android:host="life" />
                 <data android:scheme="ujsbox" android:host="water" />
+                <data android:scheme="ujsbox" android:host="laundry" />
                 <data android:scheme="ujsbox" android:host="bus" />
+                <data android:scheme="ujsbox" android:host="me" />
             </intent-filter>
         </activity>
     </application>

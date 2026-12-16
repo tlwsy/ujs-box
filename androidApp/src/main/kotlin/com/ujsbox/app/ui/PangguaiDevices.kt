@@ -18,6 +18,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -67,48 +68,60 @@ internal fun PangguaiDeviceList(
     var selection by rememberSaveable { mutableStateOf<String?>(null) }
     var action by rememberSaveable { mutableStateOf<DeviceAction?>(null) }
 
+    // Keep device identity stable across countdown ticks; reminders remain first.
+    val devices = content.devices.sortedBy { device ->
+        when {
+            device.reminder != null -> 0
+            device.canFollow -> 1
+            else -> 2
+        }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
         verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
     ) {
         item(key = "pangguai-controls") {
-            Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (signedIn) "我的设备" else "设备预览", style = MaterialTheme.typography.titleMedium)
-                        content.balanceText?.let {
-                            Text("余额 ¥$it", style = MaterialTheme.typography.bodySmall.tabularNumbers())
+            Surface(shape = UjsRadius.cardShape, color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.fillMaxWidth().padding(UjsSpacing.lg), verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                            Text(if (signedIn) "我的设备" else "设备预览", style = MaterialTheme.typography.titleLarge)
+                            val count = devices.count { it.reminder != null }
+                            Text("${devices.size} 台设备 · $count 个提醒", style = MaterialTheme.typography.labelLarge.tabularNumbers(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(
+                            enabled = !content.isRefreshing,
+                            onClick = { onEvent(PangguaiUiEvent.Refresh) },
+                            modifier = Modifier.size(UjsTouchTarget.minimum),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_refresh), stringResource(R.string.cd_refresh))
+                        }
+                        TextButton(
+                            onClick = { if (signedIn) onEvent(PangguaiUiEvent.SignOut) else onLogin() },
+                            modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
+                        ) {
+                            Text(if (signedIn) "退出登录" else "登录")
                         }
                     }
-                    IconButton(
-                        enabled = !content.isRefreshing,
-                        onClick = { onEvent(PangguaiUiEvent.Refresh) },
-                        modifier = Modifier.defaultMinSize(minWidth = UjsTouchTarget.minimum, minHeight = UjsTouchTarget.minimum),
-                    ) {
-                        Icon(painterResource(R.drawable.ic_refresh), stringResource(R.string.cd_refresh))
+                    if (signedIn) content.balanceText?.let {
+                        Text("账户余额 ¥$it", style = MaterialTheme.typography.titleMedium.tabularNumbers())
                     }
-                    TextButton(
-                        onClick = { if (signedIn) onEvent(PangguaiUiEvent.SignOut) else onLogin() },
-                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    if (content.isRefreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Button(
+                        onClick = if (signedIn) onScan else onLogin,
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = UjsTouchTarget.minimum),
                     ) {
-                        Text(if (signedIn) "退出登录" else "登录")
+                        Icon(painterResource(R.drawable.ic_qr_code_scanner), null, Modifier.size(UjsSpacing.xl))
+                        Text(if (signedIn) "扫码识别设备" else "登录后扫码", Modifier.padding(start = UjsSpacing.sm))
+                    }
+                    if (devices.isEmpty() || devices.any { it.isLocalOnly }) {
+                        Text("扫描洗衣机或吹风机机身码。没有在线状态时，可先命名，再关联同一台在线设备。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (content.isRefreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Button(
-                    onClick = if (signedIn) onScan else onLogin,
-                    shape = UjsRadius.capsuleShape,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = UjsTouchTarget.minimum),
-                ) {
-                    Icon(painterResource(R.drawable.ic_qr_code_scanner), null, Modifier.size(UjsSpacing.xl))
-                    Text(if (signedIn) "扫码识别设备" else "登录后扫码", Modifier.padding(start = UjsSpacing.sm))
-                }
-                Text(
-                    "扫描洗衣机、吹风机等设备的机身码。没有在线状态时，可先给设备命名，再关联同一台在线设备。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
         if (content.isOfflineCached || !content.inlineNotice.isNullOrBlank()) {
@@ -131,7 +144,7 @@ internal fun PangguaiDeviceList(
                 )
             }
         }
-        items(content.devices, key = { it.deviceId }) { device ->
+        items(devices, key = { it.deviceId }) { device ->
             DeviceCard(device, onCancel = { onEvent(PangguaiUiEvent.CancelReminder(device.deviceId)) }) {
                 selection = device.deviceId
                 action = it
@@ -174,8 +187,11 @@ private fun DeviceCard(device: LaundryDeviceSummary, onCancel: () -> Unit, onAct
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     Surface(shape = UjsRadius.cardShape, color = colors.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(UjsSpacing.md), verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.padding(UjsSpacing.lg), verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md)) {
+                if (device.reminder != null) {
+                    Icon(painterResource(R.drawable.ic_calendar_today), "已设置提醒", tint = colors.primary)
+                }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
                     Text(device.name, style = type.titleMedium)
                     val source = when {
@@ -197,10 +213,16 @@ private fun DeviceCard(device: LaundryDeviceSummary, onCancel: () -> Unit, onAct
                     }
                 }
             }
-            Text(
-                device.statusText, style = type.titleSmall.tabularNumbers(),
-                color = if (device.isStale || !device.statusKnown) colors.onSurfaceVariant else colors.primary,
-            )
+            if (device.reminder == null && device.canFollow) {
+                Text("预计剩余 ${device.remainingMinutes} 分钟", style = type.headlineSmall.tabularNumbers(), color = colors.primary)
+                Text("设备使用中", style = type.labelLarge, color = colors.onSurfaceVariant)
+            } else {
+                Text(device.statusText, style = type.titleSmall.tabularNumbers(), color = when {
+                    device.hasFault -> colors.error
+                    device.isStale || !device.statusKnown -> colors.onSurfaceVariant
+                    else -> colors.primary
+                })
+            }
             device.reminder?.let { timer ->
                 Surface(shape = UjsRadius.smallShape, color = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
                     Row(
@@ -211,7 +233,7 @@ private fun DeviceCard(device: LaundryDeviceSummary, onCancel: () -> Unit, onAct
                             val kind = if (timer.isPickup) "取衣" else "排队"
                             val mode = if (timer.manual) "手动计时" else "跟随设备"
                             Text("$kind · $mode", style = type.labelMedium)
-                            Text(timer.countdownText, style = type.titleLarge.tabularNumbers())
+                            Text(timer.countdownText, style = type.headlineSmall.tabularNumbers())
                         }
                         TextButton(
                             onClick = onCancel,
@@ -220,9 +242,10 @@ private fun DeviceCard(device: LaundryDeviceSummary, onCancel: () -> Unit, onAct
                     }
                 }
             }
+            HorizontalDivider(color = colors.outlineVariant)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm, Alignment.End),
             ) {
                 if (!device.isLocalOnly && device.lastUpdatedMillis > 0) {
                     val updated = remember(device.lastUpdatedMillis) {

@@ -76,6 +76,51 @@ class GradeGpaCalculatorTest {
     }
 
     @Test
+    fun weightedAverageFollowsAttemptPolicyButEarnedCreditsCountPassedCoursesOnce() {
+        val grades = sampleGrades()
+        fun summary(policy: GpaAttemptPolicy) = GradeGpaCalculator.computeAutoSummary(
+            grades, AuditClassificationSource.ACADEMIC_AUDIT_SYNCED, policy,
+        )
+        val first = summary(GpaAttemptPolicy.FIRST_ATTEMPT)
+        val best = summary(GpaAttemptPolicy.HIGHEST_GRADE)
+        val all = summary(GpaAttemptPolicy.ALL_ATTEMPTS)
+        assertApprox(920.0 / 12, first.allCourses.weightedAverage)
+        assertApprox(1040.0 / 12, best.allCourses.weightedAverage)
+        assertApprox(1190.0 / 15, all.allCourses.weightedAverage)
+        assertApprox(590.0 / 8, first.excludingOtherAndSchoolElective.weightedAverage)
+        assertEquals(5, first.allCourses.numericCourseCount)
+        assertEquals(6, all.allCourses.numericCourseCount)
+        for (result in listOf(first, best, all)) assertEquals(14.0, result.earnedCredits)
+    }
+
+    @Test
+    fun onlyValidNumericScoresContributeToBothSidesOfTheAverage() {
+        val template = sampleGrades().first()
+        val items = listOf("优", "--", "NaN", "Infinity", "-1", "101", "0", " 87.5 ").mapIndexed { index, score ->
+            template.copy(recordKey = "r$index", scoreText = score, credit = if (score == "0") 1.0 else 2.0)
+        }
+        val keys = items.map { it.recordKey }.toSet()
+        val all = GradeGpaCalculator.computeMetrics(items, keys)
+        assertApprox(175.0 / 3, all.weightedAverage)
+        assertEquals(2, all.numericCourseCount)
+        assertEquals(8, all.countedCourseCount)
+        assertNull(GradeGpaCalculator.computeMetrics(items, keys - "r6" - "r7").weightedAverage)
+        assertNull(GradeGpaCalculator.computeMetrics(items, emptySet()).weightedAverage)
+    }
+
+    @Test
+    fun earnedCreditsAreScopedAndDoNotDoubleCountSuccessesOrZeroCreditRows() {
+        val valid = sampleGrades().first()
+        val rows = listOf(valid, valid.copy(academicYear = 2025, examNature = "重修"),
+            valid.copy(courseId = "b", credit = 0.0), valid.copy(courseId = "c", credit = Double.NaN),
+            valid.copy(courseId = "d", isPassed = false), valid.copy(courseId = "e", isInvalidated = true))
+        val summary = GradeGpaCalculator.computeAutoSummary(GradeGpaCalculator.ensureRecordKeys(rows),
+            AuditClassificationSource.ACADEMIC_AUDIT_SYNCED, GpaAttemptPolicy.ALL_ATTEMPTS)
+        assertEquals(4.0, summary.earnedCredits)
+        assertEquals(12.0, summary.allCourses.totalCredits) // failed attempt still has a GPA
+    }
+
+    @Test
     fun computesThreeAutoGpasAcrossAttemptPoliciesAndPreservesPlanGeneralElectives() {
         val grades = sampleGrades()
 

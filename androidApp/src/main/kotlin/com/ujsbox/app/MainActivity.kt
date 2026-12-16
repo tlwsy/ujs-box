@@ -20,9 +20,12 @@ import com.ujsbox.app.widget.TimetableWidgetStore
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.bus.BusViewModel
+import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.PortalViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
+import com.ujsbox.feature.volunteer.VolunteerViewModel
 import com.ujsbox.schoolauth.CampusAuthViewModel
 import com.ujsbox.shared.AppContainer
 import kotlinx.coroutines.flow.combine
@@ -35,7 +38,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        consumeDeepLink(intent)
+        // Restored navigation may have moved on from the original launch intent.
+        if (savedInstanceState == null) consumeDeepLink(intent)
 
         val app = application as UjsBoxApplication
         val container = app.container
@@ -43,6 +47,9 @@ class MainActivity : ComponentActivity() {
         val provider = ViewModelProvider(this, factory)
 
         val academicViewModel = provider[AcademicViewModel::class.java]
+        val hubViewModel = provider[CampusHubViewModel::class.java]
+        val mailViewModel = provider[MailViewModel::class.java]
+        val volunteerViewModel = provider[VolunteerViewModel::class.java]
         val portalViewModel = provider[PortalViewModel::class.java]
         val pangguaiViewModel = provider[PangguaiViewModel::class.java]
         val quzhiViewModel = provider[QuzhiViewModel::class.java]
@@ -84,6 +91,9 @@ class MainActivity : ComponentActivity() {
                     campusSessionClient = container.campusSessionClient,
                     campusAuthViewModel = campusAuthViewModel,
                     academicViewModel = academicViewModel,
+                    hubViewModel = hubViewModel,
+                    mailViewModel = mailViewModel,
+                    volunteerViewModel = volunteerViewModel,
                     portalViewModel = portalViewModel,
                     pangguaiViewModel = pangguaiViewModel,
                     quzhiViewModel = quzhiViewModel,
@@ -116,6 +126,9 @@ private class SharedViewModelFactory(
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
         AcademicViewModel::class.java -> container.makeAcademicViewModel() as T
+        CampusHubViewModel::class.java -> container.makeCampusHubViewModel() as T
+        MailViewModel::class.java -> container.makeMailViewModel() as T
+        VolunteerViewModel::class.java -> container.makeVolunteerViewModel() as T
         PortalViewModel::class.java -> container.makePortalViewModel() as T
         PangguaiViewModel::class.java -> container.makePangguaiViewModel() as T
         QuzhiViewModel::class.java -> container.makeQuzhiViewModel() as T

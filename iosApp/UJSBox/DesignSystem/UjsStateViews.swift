@@ -7,8 +7,8 @@ func domainErrorMessage(_ error: DomainError) -> String {
         return "当前网络连接不可用，请检查校园网或移动数据。"
     case .timeout:
         return "请求响应超时，请稍后再试。"
-    case .httpFailure(let failure):
-        return "服务暂时返回异常（状态 \(failure.statusCode)），请稍后重试。"
+    case .httpFailure:
+        return "服务暂时不可用，请稍后重试。"
     case .parseFailure(let failure):
         return failure.userMessage.isEmpty ? "数据解析失败，请稍后重试。" : failure.userMessage
     case .authExpired(let auth):
@@ -34,9 +34,12 @@ struct UjsLoadingSkeletonView: View {
         VStack(spacing: UjsSpacing.md) {
             ForEach(0..<count, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: UjsSpacing.sm) {
-                    RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
-                        .fill(UjsSemanticColors.surfaceTertiary)
-                        .frame(maxWidth: 180, minHeight: UjsSpacing.lg, maxHeight: UjsSpacing.lg)
+                    HStack(spacing: UjsSpacing.md) {
+                        RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                            .fill(UjsSemanticColors.surfaceTertiary)
+                        Color.clear
+                    }
+                    .frame(height: UjsSpacing.lg)
                     RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
                         .fill(UjsSemanticColors.surfaceTertiary)
                         .frame(maxWidth: .infinity, minHeight: UjsSpacing.md, maxHeight: UjsSpacing.md)
@@ -48,13 +51,18 @@ struct UjsLoadingSkeletonView: View {
                     in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
                 )
             }
-            Spacer()
         }
         .padding(UjsSpacing.lg)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                isPulsing = true
+        .frame(maxHeight: count > 1 ? .infinity : nil, alignment: .top)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在加载")
+        .onChange(of: reduceMotion, initial: true) { _, reduced in
+            if reduced {
+                isPulsing = false
+            } else {
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                    isPulsing = true
+                }
             }
         }
     }
@@ -78,8 +86,7 @@ struct UjsEmptyStateView: View {
                     Text(actionTitle)
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
+                .ujsGlassButton(prominent: true)
             }
         }
         .padding(UjsSpacing.lg)
@@ -93,7 +100,7 @@ struct UjsErrorStateView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label("暂时无法加载", systemImage: "exclamationmark.triangle")
+            Label(failure.title, systemImage: failure.symbol)
         } description: {
             Text(domainErrorMessage(error))
         } actions: {
@@ -101,10 +108,19 @@ struct UjsErrorStateView: View {
                 Text(retryLabel)
                     .frame(minHeight: UjsTouchTarget.minimum)
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
+            .ujsGlassButton(prominent: true)
         }
         .padding(UjsSpacing.lg)
+    }
+
+    private var failure: (title: String, symbol: String) {
+        switch onEnum(of: error) {
+        case .networkUnavailable: ("网络未连接", "wifi.slash")
+        case .timeout: ("连接超时", "clock.badge.exclamationmark")
+        case .authExpired: ("请重新登录", "person.crop.circle.badge.exclamationmark")
+        case .bluetoothOff, .bluetoothPermissionDenied: ("蓝牙暂不可用", "antenna.radiowaves.left.and.right.slash")
+        default: ("暂时无法加载", "exclamationmark.triangle")
+        }
     }
 }
 
@@ -114,80 +130,60 @@ struct UjsVpnConflictStateView: View {
     let onIgnoreAndContinue: () -> Void
 
     var body: some View {
-        VStack(spacing: UjsSpacing.lg) {
-            Image(systemName: "wifi.exclamationmark")
-                .font(.largeTitle)
-                .foregroundStyle(.tint)
-
-            Text("疑似 VPN 或网络环境冲突")
-                .font(.headline)
-
-            Text("\(error.userMessage.isEmpty ? "校园服务暂不可达。" : error.userMessage) 请尝试关闭代理/VPN 或将校内域名加入分流白名单后重试。")
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            VStack(spacing: UjsSpacing.sm) {
-                Button(action: onRetry) {
-                    Text("重试")
-                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-
-                if error.canIgnore {
-                    Button(action: onIgnoreAndContinue) {
-                        Text("忽略并继续尝试")
-                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+        ContentUnavailableView {
+            Label("校园网或 VPN 可能冲突", systemImage: "wifi.exclamationmark")
+        } description: {
+            Text("请检查校园网连接，尝试暂停代理，或将校内域名设为直连。也可以仅在本次重试时忽略提示。")
+        } actions: {
+            UjsGlassContainer(spacing: UjsSpacing.sm) {
+                VStack(spacing: UjsSpacing.sm) {
+                    Button(action: onRetry) {
+                        Text("重试").frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                     }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
+                    .ujsGlassButton(prominent: true)
+                    .ujsGlassEffectID("retry", in: actions)
+                    Button(action: onIgnoreAndContinue) {
+                        Text("忽略并继续尝试").frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .ujsGlassButton()
+                    .ujsGlassEffectID("ignore", in: actions)
+                    .disabled(!error.canIgnore)
                 }
             }
         }
-        .padding(UjsSpacing.xxl)
-        .background(
-            UjsSemanticColors.surfaceSecondary,
-            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-        )
-        .padding(UjsSpacing.lg)
     }
+
+    @Namespace private var actions
 }
 
 struct UjsMaintenanceStateView: View {
     @Environment(\.openURL) private var openURL
     let notice: MaintenanceNotice
+    @State private var unableToOpen = false
 
     var body: some View {
-        VStack(spacing: UjsSpacing.lg) {
-            Image(systemName: "wrench.and.screwdriver")
-                .font(.largeTitle)
-                .foregroundStyle(.secondary)
-
-            Text(notice.title.isEmpty ? "服务维护中" : notice.title)
-                .font(.headline)
-
-            Text(notice.message.isEmpty ? "当前第三方接入暂时关闭，请使用原版服务。" : notice.message)
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
-            if let rawUrl = notice.originalServiceUrl, let url = URL(string: rawUrl) {
+        ContentUnavailableView {
+            Label(notice.title.isEmpty ? "服务维护中" : notice.title, systemImage: "wrench.and.screwdriver")
+        } description: {
+            Text(notice.message.isEmpty ? "当前服务维护中，请暂时使用官方应用或小程序。" : notice.message)
+        } actions: {
+            if let rawURL = notice.originalServiceUrl, let url = URL(string: rawURL), url.scheme != nil {
                 Button {
-                    openURL(url)
+                    openURL(url) { accepted in unableToOpen = !accepted }
                 } label: {
-                    Text("前往原版服务")
+                    Label("前往原版服务", systemImage: "arrow.up.right.square")
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
+                .ujsGlassButton(prominent: true)
+                if unableToOpen { fallback }
+            } else {
+                fallback
             }
         }
-        .padding(UjsSpacing.xxl)
-        .background(
-            UjsSemanticColors.surfaceSecondary,
-            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-        )
-        .padding(UjsSpacing.lg)
+    }
+
+    private var fallback: some View {
+        Text("请直接打开官方应用或小程序办理。")
+            .font(.footnote).foregroundStyle(.secondary)
     }
 }

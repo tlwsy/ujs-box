@@ -205,6 +205,7 @@ class CampusLoginTest {
             }
             val scope = signIn("fixture-a")
             for (next in listOf("fixture-a", "", "校内已认证账号")) {
+                val generation = assertNotNull(f.repo.privateCacheScope.value)
                 expired = true
                 assertIs<DomainError.AuthExpired>(assertFailsWith<CampusFailure> {
                     f.repo.revalidateSession(scope, CampusNetworkMode.AUTO, false)
@@ -218,6 +219,7 @@ class CampusLoginTest {
                 }.error)
                 expired = false
                 assertEquals(scope, signIn(next))
+                assertNotEquals(generation, assertNotNull(f.repo.privateCacheScope.value))
                 assertEquals("fixture-a", f.storage.read(ns, "lastScopeStudentId"))
             }
             assertNotEquals(scope, signIn("fixture-b"))
@@ -225,6 +227,8 @@ class CampusLoginTest {
             f.repo.signOut()
             assertNull(f.repo.cacheScope.value)
             assertNull(f.storage.read(ns, "academicCacheScope"))
+            assertNull(f.repo.privateCacheScope.value)
+            assertNull(f.storage.read(ns, "privateCacheScope"))
             assertNull(f.storage.read(ns, "lastScopeStudentId"))
             assertNotEquals(scope, signIn("fixture-a"))
         }

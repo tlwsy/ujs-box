@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.StateFlow
 enum class ModuleCategory { SCHOOL, THIRD_PARTY }
 enum class ModuleId(val key: String, val displayName: String, val category: ModuleCategory) {
     ACADEMIC("academic", "教务", ModuleCategory.SCHOOL),
+    VOLUNTEER("volunteer", "志愿服务", ModuleCategory.SCHOOL),
+    MAIL("mail", "校园邮箱", ModuleCategory.SCHOOL),
     PORTAL("portal", "校园门户", ModuleCategory.SCHOOL),
     PANGGUAI("pangguai", "胖乖洗衣", ModuleCategory.THIRD_PARTY),
     QUZHI("quzhi", "趣智饮水", ModuleCategory.THIRD_PARTY),

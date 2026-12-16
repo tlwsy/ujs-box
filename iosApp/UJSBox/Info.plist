@@ -65,6 +65,13 @@
 				<key>NSIncludesSubdomains</key>
 				<false/>
 			</dict>
+			<key>mailqzj.ujs.edu.cn</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+				<key>NSIncludesSubdomains</key>
+				<false/>
+			</dict>
 		</dict>
 	</dict>
 	<key>ALTAppGroups</key>

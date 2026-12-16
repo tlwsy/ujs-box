@@ -7,6 +7,17 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 class CampusAuthEdgeCaseTest {
+    @Test fun onlyExactBrokerCanUseCleartext() {
+        val wrd = WrdWebVpnUrlRewriter()
+        val broker = "http://mailqzj.ujs.edu.cn"
+        assertEquals(80, validateCampusTarget("$broker:80/", wrd).port)
+        for (url in listOf("$broker:81/", "$broker.invalid/", "$broker@other.invalid", "$broker/%2e%2E/path",
+            "http://mail.ujs.edu.cn/cgi-bin/readmail", "http://sub.mailqzj.ujs.edu.cn/")) {
+            kotlin.test.assertFailsWith<IllegalArgumentException> { validateCampusTarget(url, wrd) }
+        }
+        assertEquals("https://mail.ujs.edu.cn/cgi-bin/frame_html", secureMailLanding("http://mail.ujs.edu.cn/cgi-bin/frame_html"))
+    }
+
     @Test
     fun wrdRestoreReturnsNullOnMalformedInputs() {
         val wrd = WrdWebVpnUrlRewriter()

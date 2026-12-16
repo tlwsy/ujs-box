@@ -12,6 +12,82 @@ private enum DeveloperTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 }
+
+private enum DeveloperSample: Identifiable {
+    case volunteer(VolunteerPreview)
+    case mail(MailPreview)
+
+    var id: String {
+        switch self {
+        case .volunteer: "志愿时长"
+        case .mail: "校园邮箱"
+        }
+    }
+}
+
+private struct DeveloperSampleView: View {
+    @Environment(\.dismiss) private var dismiss
+    let sample: DeveloperSample
+    @State private var preset = "内容"
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: UjsSpacing.sm) {
+                Text("\(sample.id)示例").font(.subheadline.weight(.semibold))
+                Spacer()
+                Menu {
+                    presetButton("内容", .content, .content)
+                    presetButton("加载中", .loading, .loading)
+                    presetButton("空数据", .empty, .empty)
+                    presetButton("错误", .error, .error)
+                    presetButton("VPN 冲突", .vpnConflict, .vpnConflict)
+                    presetButton("离线", .offline, .offline)
+                } label: {
+                    Label("预设：\(preset)", systemImage: "chevron.down")
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                }
+                Button { dismiss() } label: {
+                    Text("关闭").frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                }
+            }
+            .padding(.horizontal, UjsSpacing.lg)
+            Divider()
+            NavigationStack {
+                switch sample {
+                case .volunteer(let preview):
+                    VolunteerView(model: preview.viewModel, onLogin: reset)
+                case .mail(let preview):
+                    MailView(model: preview.viewModel, onLogin: reset, allowsWebmail: false)
+                }
+            }
+            // A new preset also discards the local reading path and pending confirmation.
+            .id(preset)
+        }
+        .onAppear(perform: reset)
+        .onDisappear {
+            switch sample {
+            case .volunteer(let preview): preview.close()
+            case .mail(let preview): preview.close()
+            }
+        }
+    }
+
+    private func reset() {
+        select("内容", .content, .content)
+    }
+
+    private func presetButton(_ label: String, _ volunteer: VolunteerPreset, _ mail: MailPreset) -> some View {
+        Button(label) { select(label, volunteer, mail) }
+    }
+
+    private func select(_ label: String, _ volunteer: VolunteerPreset, _ mail: MailPreset) {
+        switch sample {
+        case .volunteer(let preview): preview.select(preset: volunteer)
+        case .mail(let preview): preview.select(preset: mail)
+        }
+        preset = label
+    }
+}
 #endif
 
 struct RootTabView: View {
@@ -23,6 +99,11 @@ struct RootTabView: View {
     @AppStorage("ujs_diagnostics_entry_enabled") private var diagnosticsEntryEnabled = false
     #endif
     @AppStorage("ujs_academic_auto_live_activity") private var autoSyncCourseLiveActivity = false
+    @State private var dashboard = DashboardSnapshot()
+    @State private var authenticated = false
+    @State private var offlineAccess = false
+    @State private var privateScope: String?
+    @State private var hubState: CampusHubState?
     @State private var showDiagnosticsSheet = false
     @State private var showAuthSheet = false
     @State private var hasObservedCacheScope = false
@@ -36,59 +117,71 @@ struct RootTabView: View {
         @Bindable var bindableSession = session
 
         TabView(selection: $bindableSession.selectedTab) {
-            NavigationStack {
-                AcademicTabView(
-                    hasLocalCampusScope: previousCacheScope != nil,
-                    onOpenAuthSheet: { showAuthSheet = true }
-                )
-                    .navigationTitle("课表")
-                    .toolbar {
-                        authToolbarItem
-                        diagnosticsToolbarItem
-                    }
+            ForEach(UjsSession.AppTab.allCases, id: \.self) { tab in
+                NavigationStack(path: Binding(
+                    get: { session.paths[tab] ?? [] },
+                    set: { session.paths[tab] = $0 }
+                )) {
+                    tabRoot(tab)
+                        .navigationTitle(tab.rawValue)
+                        .toolbar {
+                            authToolbarItem
+                            if tab != .me { diagnosticsToolbarItem }
+                        }
+                        .navigationDestination(for: UjsSession.ServiceRoute.self) { route in
+                            destination(route, in: tab)
+                        }
+                }
+                .tabItem { Label(tab.rawValue, systemImage: tab.symbol) }
+                .tag(tab)
             }
-            .tabItem {
-                Label("课表", systemImage: "calendar")
+        }
+        .modifier(PortalPresenter())
+        .modifier(DashboardSubscriptions(dashboard: dashboard, covered: showAuthSheet || showDiagnosticsSheet))
+        .task {
+            for await state in session.container.campusSessionClient.sessionState {
+                guard !Task.isCancelled else { return }
+                if case .authenticated = onEnum(of: state) {
+                    authenticated = true
+                } else {
+                    authenticated = false
+                }
+                updateDashboardAccess()
             }
-            .tag(UjsSession.AppTab.academic)
-
-            NavigationStack {
-                PortalTabView()
-                    .navigationTitle("门户")
-                    .toolbar {
-                        authToolbarItem
-                        diagnosticsToolbarItem
-                    }
+        }
+        .task {
+            // A web login may replace the private inbox while retaining the timetable profile.
+            for await owner in session.container.campusAuthRepository.privateCacheScope {
+                guard !Task.isCancelled else { return }
+                privateScope = owner
+                updateDashboardAccess()
             }
-            .tabItem {
-                Label("门户", systemImage: "square.grid.2x2")
+        }
+        .task {
+            for await value in session.container.campusSessionClient.offlineAccess {
+                guard !Task.isCancelled else { return }
+                // SKIE can bridge a Boolean flow element as KotlinBoolean (NSNumber) or Swift Bool.
+                offlineAccess = ((value as Any) as? NSNumber)?.boolValue == true
+                updateDashboardAccess()
             }
-            .tag(UjsSession.AppTab.portal)
-
-            NavigationStack {
-                LifeTabView()
-                    .navigationTitle("生活")
-                    .toolbar { diagnosticsToolbarItem }
+        }
+        .task {
+            for await next in session.campusHubViewModel.state {
+                guard !Task.isCancelled else { return }
+                hubState = next
             }
-            .tabItem {
-                Label("生活", systemImage: "drop.fill")
-            }
-            .tag(UjsSession.AppTab.life)
-
-            NavigationStack {
-                BusTabView()
-                    .navigationTitle("公交")
-                    .toolbar { diagnosticsToolbarItem }
-            }
-            .tabItem {
-                Label("公交", systemImage: "bus")
-            }
-            .tag(UjsSession.AppTab.bus)
+        }
+        .onChange(of: busVisible, initial: true) { _, visible in
+            session.busViewModel.onEvent(event: BusUiEventSetTrackingVisible(visible: visible))
+        }
+        .onDisappear {
+            session.busViewModel.onEvent(event: BusUiEventSetTrackingVisible(visible: false))
         }
         .task {
             session.liveActivities.refreshTrackedIdsFromSystem()
             for await waterState in session.quzhiViewModel.state {
                 guard !Task.isCancelled else { return }
+                dashboard.water = waterState
                 session.liveActivities.syncWaterState(waterState)
             }
         }
@@ -113,10 +206,12 @@ struct RootTabView: View {
                 syncAcademicWidgetSnapshot(snapshot: snapshot, ready: academicReminderReady)
             }
         }
-        .task {
+        .task(id: dashboard.activeScope) {
+            let owner = dashboard.activeScope
             for await academicState in session.academicViewModel.state {
-                guard !Task.isCancelled else { return }
-                if case .content(let content) = onEnum(of: academicState) {
+                guard !Task.isCancelled, dashboard.activeScope == owner else { return }
+                if owner != nil { dashboard.academic = academicState }
+                if previousCacheScope != nil, case .content(let content) = onEnum(of: academicState) {
                     let termLabel = content.termLabel.isEmpty ? "当前学期" : content.termLabel
                     latestTodaySummary = content.todaySummary
                     latestAcademicTermLabel = termLabel
@@ -157,17 +252,24 @@ struct RootTabView: View {
         }
         .task {
             for await nextScope in session.container.campusSessionClient.cacheScope {
+                guard !Task.isCancelled else { return }
                 let scopeChanged = hasObservedCacheScope && previousCacheScope != nextScope
                 let signedOutAtLaunch = !hasObservedCacheScope && nextScope == nil
+                hasObservedCacheScope = true
+                previousCacheScope = nextScope
+                updateDashboardAccess()
                 if scopeChanged || signedOutAtLaunch {
+                    latestTodaySummary = nil
+                    latestAcademicTermLabel = "当前学期"
+                    if scopeChanged {
+                        session.liveActivities.autoSyncTodayCourse(summary: nil, semesterLabel: "", autoSyncEnabled: true)
+                    }
                     session.portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
                     await WKWebsiteDataStore.default().removeData(
                         ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
                         modifiedSince: .distantPast
                     )
                 }
-                hasObservedCacheScope = true
-                previousCacheScope = nextScope
             }
         }
         .sheet(isPresented: $showAuthSheet) {
@@ -193,6 +295,60 @@ struct RootTabView: View {
                 .environment(session)
         }
         #endif
+    }
+
+    private func updateDashboardAccess() {
+        let scope = (authenticated || offlineAccess) && previousCacheScope != nil ? privateScope : nil
+        dashboard.setCampusScope(scope, offline: offlineAccess)
+    }
+
+    // A bus screen may be retained in more than one stack, but tracking has a single owner.
+    private var busVisible: Bool {
+        scenePhase == .active && session.visibleService == .bus && !showDiagnosticsSheet && !showAuthSheet
+    }
+
+    @ViewBuilder
+    private func tabRoot(_ tab: UjsSession.AppTab) -> some View {
+        switch tab {
+        case .today:
+            TodayDashboardView(hub: hubState, onLogin: { showAuthSheet = true })
+        case .academic:
+            AcademicTabView(
+                hasLocalCampusScope: previousCacheScope != nil,
+                onOpenAuthSheet: { showAuthSheet = true }
+            )
+        case .services:
+            ServicesHubView(hub: hubState)
+        case .me:
+            MeView(
+                hub: hubState,
+                autoSyncCourse: $autoSyncCourseLiveActivity,
+                onLogin: { showAuthSheet = true },
+                onDiagnostics: diagnosticsEntryEnabled ? { showDiagnosticsSheet = true } : nil
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ route: UjsSession.ServiceRoute, in tab: UjsSession.AppTab) -> some View {
+        switch route {
+        case .mail:
+            MailView(model: session.mailViewModel, onLogin: { showAuthSheet = true })
+                .id(dashboard.activeScope)
+        case .volunteer:
+            VolunteerView(model: session.volunteerViewModel, onLogin: { showAuthSheet = true })
+                .id(dashboard.activeScope)
+        case .water, .laundry:
+            LifeTabView(tab: tab, route: route)
+                .navigationTitle(route == .water ? "趣智饮水" : "胖乖洗衣")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { diagnosticsToolbarItem }
+        case .bus:
+            BusTabView(isActive: busVisible && session.selectedTab == tab)
+                .navigationTitle("实时公交")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { diagnosticsToolbarItem }
+        }
     }
 
     @ToolbarContentBuilder
@@ -252,6 +408,7 @@ private struct DiagnosticsSheetView: View {
     static let symbol = "slider.horizontal.3"
     let onOpenAuthSheet: () -> Void
     @State private var activeTab: DeveloperTab = .logs
+    @State private var sample: DeveloperSample?
     @State private var isCustomBus = false
     @State private var busDiagnostics: BusDiagnostics?
     @State private var catalogFeedback: String?
@@ -306,6 +463,9 @@ private struct DiagnosticsSheetView: View {
             }
         }
         #if DEBUG
+        .fullScreenCover(item: $sample) { selection in
+            DeveloperSampleView(sample: selection)
+        }
         .task {
             for await busState in session.busViewModel.state {
                 if case .content(let content) = onEnum(of: busState) {
@@ -349,7 +509,7 @@ private struct DiagnosticsSheetView: View {
             Section {
                 Toggle("显示诊断入口", isOn: $entryEnabled)
             } footer: {
-                Text("关闭后，长按「课表」或「门户」页左上角的账号图标 2 秒，可重新打开诊断入口。")
+                Text("关闭后，长按「课表」或「服务」页左上角的账号图标 2 秒，可重新打开诊断入口。")
             }
             #endif
 
@@ -539,9 +699,28 @@ private struct DiagnosticsSheetView: View {
     private var presetsForm: some View {
         Form {
             Section {
+                Button {
+                    sample = .volunteer(VolunteerPreview())
+                } label: {
+                    Label("志愿服务时长", systemImage: "heart.text.square")
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                }
+                Button {
+                    sample = .mail(MailPreview())
+                } label: {
+                    Label("校园邮箱", systemImage: "envelope")
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                }
+            } header: {
+                Text("独立示例")
+            } footer: {
+                Text("可切换状态并试用操作，不影响真实账号。关闭后丢弃示例更改。")
+            }
+
+            Section {
                 Toggle("显示开发者模式入口", isOn: $entryEnabled)
             } footer: {
-                Text("关闭后，长按「课表」或「门户」页左上角的账号图标 2 秒，可重新打开开发者模式。")
+                Text("关闭后，长按「课表」或「服务」页左上角的账号图标 2 秒，可重新打开开发者模式。")
             }
 
             Section("校内认证 (CampusAuth)") {

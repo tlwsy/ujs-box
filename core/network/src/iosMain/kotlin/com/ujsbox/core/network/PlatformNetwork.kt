@@ -20,7 +20,14 @@ internal actual fun platformClient(cookies: CookiesStorage, disableRedirects: Bo
     }
     install(HttpCookies) { storage = cookies }
     install(ContentNegotiation) { json() }
-    engine { configureSession { setHTTPShouldSetCookies(false); setHTTPCookieStorage(null) } }
+    engine {
+        configureSession {
+            setHTTPShouldSetCookies(false)
+            setHTTPCookieStorage(null)
+            // Authenticated campus responses must not outlive the in-memory session in NSURLCache.
+            if (disableRedirects) setURLCache(null)
+        }
+    }
 }
 
 actual class NetworkPlatformContext

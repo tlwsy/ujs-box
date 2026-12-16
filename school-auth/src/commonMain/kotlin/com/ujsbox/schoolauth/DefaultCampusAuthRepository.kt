@@ -16,6 +16,8 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     init { require(cookies.storageNamespace == ns && http.usesCookieJar(cookies)) }
     private val mutex = Mutex()
     private val session = MutableStateFlow<CampusAuthSessionState>(CampusAuthSessionState.SignedOut)
+    private val offline = MutableStateFlow(false)
+    internal val offlineAccess = offline.asStateFlow()
     private val mode = MutableStateFlow(CampusNetworkMode.AUTO)
     private class Verification(val route: CampusNetworkMode)
     private val verifiedSession = MutableStateFlow<Verification?>(null)
@@ -26,6 +28,8 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     // A random local profile key keeps account identifiers out of the offline database.
     private val scopeId by lazy { MutableStateFlow(storage.read(ns, "academicCacheScope")) }
     override val cacheScope get() = scopeId.asStateFlow()
+    private val privateScope by lazy { MutableStateFlow(storage.read(ns, "privateCacheScope")) }
+    override val privateCacheScope get() = privateScope.asStateFlow()
     private fun forgetScope() {
         scopeId.value = null
         storage.delete(ns, "academicCacheScope")
@@ -102,6 +106,11 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         challenge = null
         session.value = CampusAuthSessionState.SignedOut
         verifiedSession.value = null
+        // A browser login need not disclose the account. Never infer mailbox ownership from
+        // the timetable profile (which intentionally survives anonymous reauthentication).
+        offline.value = false
+        privateScope.value = null
+        storage.delete(ns, "privateCacheScope")
         if (forgetCacheScope) forgetScope() else retainLegacyOwner()
         storage.delete(ns, "sessionStudentId")
         cookies.clear()
@@ -228,6 +237,11 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         if (id != ANONYMOUS_WEB_LABEL || previousOwner == null || scope != existingScope) {
             storage.write(ns, "lastScopeStudentId", id)
         }
+        if (privateScope.value == null || isDifferentConcreteAccount) {
+            val generation = secureRandomBytes(16).toHexString()
+            storage.write(ns, "privateCacheScope", generation)
+            privateScope.value = generation
+        }
         scopeId.value = scope
         verifiedSession.value = Verification(route)
         session.value = CampusAuthSessionState.Authenticated
@@ -271,7 +285,13 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
                 .filter { cookies.get(http.loginAddress(loginUrl, it)).isNotEmpty() }
             val routes = available.filter { mode.value == CampusNetworkMode.AUTO || mode.value == it }
                 .sortedByDescending { it == verifiedSession.value?.route }
-            val confirmed = confirmRoute(routes, ignoreVpnConflict)
+            val confirmed = try { confirmRoute(routes, ignoreVpnConflict) }
+            catch (failure: CampusFailure) {
+                offline.value = routes.isNotEmpty() && privateScope.value != null &&
+                    (failure.error == DomainError.NetworkUnavailable || failure.error == DomainError.Timeout)
+                throw failure
+            }
+            offline.value = false
             if (confirmed != null) {
                 authenticated(id, confirmed)
                 diagnostics?.record("CampusAuth", "校园认证已恢复")

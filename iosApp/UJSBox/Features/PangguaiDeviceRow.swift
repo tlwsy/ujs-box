@@ -23,10 +23,10 @@ struct PangguaiDeviceRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
             HStack(spacing: UjsSpacing.sm) {
                 VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                    Text(device.name).font(.headline)
+                    Label(device.name, systemImage: "washer").font(.headline)
                     if !device.displayDetails.isEmpty {
                         Text(device.displayDetails).font(.caption).foregroundStyle(.secondary)
                     }
@@ -34,7 +34,10 @@ struct PangguaiDeviceRow: View {
                 Spacer(minLength: 0)
                 if device.isSaved { savedMenu }
             }
-            Label(device.statusText, systemImage: statusSymbol)
+            if device.canFollow, let minutes = device.remainingMinutes {
+                Text("预计剩余 \(minutes.intValue) 分钟").font(.title3.bold()).monospacedDigit()
+            }
+            Label(device.canFollow ? "使用中" : device.statusText, systemImage: statusSymbol)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(statusColor)
                 .monospacedDigit()
@@ -60,6 +63,7 @@ struct PangguaiDeviceRow: View {
             }
             .font(.subheadline)
         }
+        .padding(.vertical, UjsSpacing.sm)
         .buttonStyle(.borderless)
         .confirmationDialog("移除「\(device.name)」？", isPresented: $confirmRemoval, titleVisibility: .visible) {
             Button("移除设备", role: .destructive) {
@@ -87,7 +91,7 @@ struct PangguaiDeviceRow: View {
             actionLayout {
                 Label(timer.isPickup ? "取衣" : "排队", systemImage: "bell.fill")
                 Text(timer.manual ? "手动" : "跟随设备").font(.caption).foregroundStyle(.secondary)
-                Text(timer.countdownText).font(.headline).monospacedDigit().fixedSize()
+                Text(timer.countdownText).font(.title3.bold()).monospacedDigit()
             }
         } else {
             Label("设置提醒", systemImage: "bell.badge")

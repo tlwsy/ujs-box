@@ -26,6 +26,8 @@ sealed interface CampusAuthSessionState {
 interface CampusAuthRepository {
     val state: StateFlow<CampusAuthSessionState>
     val cacheScope: StateFlow<String?>
+    // Unlike a timetable profile, private inbox data cannot survive a new unidentified web login.
+    val privateCacheScope: StateFlow<String?> get() = cacheScope
     val authUiState: StateFlow<CampusAuthUiState>
     // Native consumers subscribe to the lifecycle-bound StateFlow on CampusAuthViewModel only.
     @OptIn(kotlin.experimental.ExperimentalObjCRefinement::class)

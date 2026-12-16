@@ -34,6 +34,8 @@ include(
     ":school-auth",
     ":feature:academic",
     ":feature:portal",
+    ":feature:volunteer",
+    ":feature:mail",
     ":feature:pangguai",
     ":feature:quzhi",
     ":feature:bus",

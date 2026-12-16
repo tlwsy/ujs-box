@@ -759,7 +759,7 @@ private fun SecurityPrivacyNote() {
     }
 }
 
-private fun CampusAuthUiState.activeNetworkMode(): CampusNetworkMode = when (this) {
+internal fun CampusAuthUiState.activeNetworkMode(): CampusNetworkMode = when (this) {
     is CampusAuthUiState.SignedOut -> networkMode
     is CampusAuthUiState.SigningIn -> networkMode
     is CampusAuthUiState.CaptchaRequired -> networkMode
@@ -769,7 +769,7 @@ private fun CampusAuthUiState.activeNetworkMode(): CampusNetworkMode = when (thi
     is CampusAuthUiState.Error -> networkMode
 }
 
-private fun CampusNetworkMode.displayLabel(): String = when (this) {
+internal fun CampusNetworkMode.displayLabel(): String = when (this) {
     CampusNetworkMode.AUTO -> "自动切换"
     CampusNetworkMode.CAMPUS_DIRECT -> "校内直连"
     CampusNetworkMode.WEBVPN -> "WebVPN"

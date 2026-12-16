@@ -3,6 +3,7 @@ package com.ujsbox.schoolauth
 import com.ujsbox.core.common.*
 import com.ujsbox.core.network.*
 import io.ktor.client.plugins.*
+import io.ktor.client.plugins.cookies.CookiesStorage
 import io.ktor.client.request.*
 import io.ktor.client.request.forms.*
 import io.ktor.client.statement.*
@@ -34,8 +35,11 @@ internal fun resolveUrl(base: String, relative: String): String {
 class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val signalProvider: PlatformNetworkSignalProvider,
     private val vpnProbe: VpnConflictProbe, internal val urlRewriter: WrdWebVpnUrlRewriter,
     private val diagnostics: DiagnosticLogStore? = null) {
-    init { require(httpClient.namespace == NetworkNamespace.SCHOOL_AUTH) }
-    internal fun usesCookieJar(jar: SecureCookiesStorage) = httpClient.cookies === jar
+    init { require(httpClient.namespace in setOf(NetworkNamespace.SCHOOL_AUTH, NetworkNamespace.VOLUNTEER, NetworkNamespace.MAIL)) }
+    internal fun usesCookieJar(jar: CookiesStorage) = httpClient.cookies === jar && when (jar) {
+        is CampusFeatureCookies -> httpClient.namespace.name == jar.namespace.name
+        else -> httpClient.namespace == NetworkNamespace.SCHOOL_AUTH
+    }
     private fun trusted(value: String): Url {
         if (!allowedCampusAddress(value)) protocolFailure()
         return Url(value)
@@ -111,7 +115,7 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
         for (vpn in routes) {
             try { return request(if (vpn) urlRewriter.rewrite(campusUrl) else campusUrl, form, vpn, strictTargets) }
             catch (failure: TransportFailure) {
-                if (vpn != routes.last()) continue
+                if (vpn != routes.last() && !(httpClient.namespace == NetworkNamespace.MAIL && form != null)) continue
                 if (vpnProbe.assess(CampusReachabilityResult.UNREACHABLE, signalProvider.currentSignal(), ignore) == VpnConflictVerdict.POSSIBLE_CONFLICT) {
                     diagnostics?.record("CampusHttp", "${if (form == null) "GET" else "POST"} ${if (vpn) "WEBVPN" else "DIRECT"} ${sanitizeUrlForLog(campusUrl)} VpnConflict", DiagnosticLogLevel.WARN)
                     throw VpnConflictException(true)
@@ -132,6 +136,18 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
             repeat(12) {
                 val dest = if (strictTargets) validateCampusTarget(address, urlRewriter) else trusted(address)
                 if (vpn && dest.host != "webvpn.ujs.edu.cn") protocolFailure()
+                val upstream = if (dest.host == "webvpn.ujs.edu.cn" && strictTargets)
+                    trusted(urlRewriter.restore(address) ?: protocolFailure()) else dest
+                if (httpClient.namespace != NetworkNamespace.MAIL && upstream.host == "mailqzj.ujs.edu.cn" && upstream.protocol == URLProtocol.HTTP) protocolFailure()
+                if (httpClient.namespace == NetworkNamespace.VOLUNTEER && upstream.host !in setOf("ehall.ujs.edu.cn", "pass.ujs.edu.cn")) protocolFailure()
+                if (httpClient.namespace == NetworkNamespace.MAIL) {
+                    // Only the school's SSO broker is HTTP-only. Never send mail data over HTTP.
+                    when (upstream.host) {
+                        "pass.ujs.edu.cn", "mail.ujs.edu.cn" -> if (upstream.protocol != URLProtocol.HTTPS) protocolFailure()
+                        "mailqzj.ujs.edu.cn" -> if (submit || upstream.parameters.names().any { it.equals("sid", true) }) protocolFailure()
+                        else -> protocolFailure()
+                    }
+                }
                 // A gateway URL can itself encode a foreign upstream host.
                 if (dest.host == "webvpn.ujs.edu.cn" && Regex("^/https?(?:-|/)").containsMatchIn(dest.encodedPath))
                     trusted(urlRewriter.restore(address) ?: protocolFailure())
@@ -140,7 +156,7 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
                         form!!.forEach { (name, value) -> append(name, value) }
                     }) {
                         header(HttpHeaders.Origin, "${dest.protocol.name}://${dest.authority}")
-                        header(HttpHeaders.Referrer, address)
+                        header(HttpHeaders.Referrer, address.substringBefore('?'))
                         if (strictTargets) {
                             header("X-Requested-With", "XMLHttpRequest")
                             header(HttpHeaders.Accept, "application/json, text/javascript, */*; q=0.01")
@@ -162,6 +178,11 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
                     response.bodyAsChannel().cancel(null)
                     hops++
                     address = resolveUrl(address, location)
+                    if (httpClient.namespace == NetworkNamespace.MAIL) {
+                        val original = if (vpn) urlRewriter.restore(address) ?: protocolFailure() else address
+                        val upgraded = secureMailLanding(original)
+                        if (original != upgraded) address = if (vpn) urlRewriter.rewrite(upgraded) else upgraded
+                    }
                     submit = false
                 } catch (cancel: CancellationException) { throw cancel }
                 catch (e: HttpRequestTimeoutException) { throw TransportFailure(true) }

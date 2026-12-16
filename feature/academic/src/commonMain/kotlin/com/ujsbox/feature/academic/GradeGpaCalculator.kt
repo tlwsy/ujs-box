@@ -47,12 +47,15 @@ data class GpaMetrics(
     val totalCredits: Double = 0.0,
     val countedCourseCount: Int = 0,
     val excludedNoGpaCount: Int = 0,
+    val weightedAverage: Double? = null,
+    val numericCourseCount: Int = 0,
 )
 
 data class AutoGpaSummary(
     val allCourses: GpaMetrics = GpaMetrics(),
     val excludingOther: GpaMetrics = GpaMetrics(),
     val excludingOtherAndSchoolElective: GpaMetrics = GpaMetrics(),
+    val earnedCredits: Double = 0.0,
 )
 
 data class DisplayedGradeItem(
@@ -308,6 +311,9 @@ object GradeGpaCalculator {
         countedKeys: Set<String>,
     ): GpaMetrics {
         var weightedSum = 0.0
+        var scoreSum = 0.0
+        var numericCredits = 0.0
+        var numericCount = 0
         var totalCredits = 0.0
         var countedCount = 0
         var excludedNoGpaCount = 0
@@ -318,6 +324,14 @@ object GradeGpaCalculator {
             }
             if (item.recordKey in countedKeys) {
                 val gp = item.gradePoint ?: continue
+                // Use exactly the selected attempts, but never convert letter grades or pass/fail
+                // marks to percentages. They must not contribute to either side of this ratio.
+                val score = item.scoreText.trim().toDoubleOrNull()
+                if (score != null && score in 0.0..100.0) {
+                    scoreSum += score * item.credit
+                    numericCredits += item.credit
+                    numericCount++
+                }
                 weightedSum += gp * item.credit
                 totalCredits += item.credit
                 countedCount++
@@ -329,6 +343,8 @@ object GradeGpaCalculator {
             totalCredits = totalCredits,
             countedCourseCount = countedCount,
             excludedNoGpaCount = excludedNoGpaCount,
+            weightedAverage = if (numericCredits > 0.0) (scoreSum / numericCredits).takeIf(Double::isFinite) else null,
+            numericCourseCount = numericCount,
         )
     }
 
@@ -342,7 +358,14 @@ object GradeGpaCalculator {
         val nonOtherCounted = selectCountedRecordKeys(nonOther, policy)
         val coreOnly = nonOther.filterNot { isEffectiveSchoolElective(it) }
         val coreCounted = selectCountedRecordKeys(coreOnly, policy)
+        // Earned credits are independent of the GPA policy: include pass/fail courses, count a
+        // successful retake once and never give credit for an invalidated or failed attempt.
+        val earnedCredits = scopedGrades.asSequence()
+            .filter { it.isPassed && !it.isInvalidated && it.credit.isFinite() && it.credit > 0.0 }
+            .groupBy(::courseMergeKey)
+            .values.sumOf { passes -> passes.minBy(::termAscSortKey).credit }
         return AutoGpaSummary(
+            earnedCredits = earnedCredits,
             allCourses = computeMetrics(scopedGrades, allCounted),
             excludingOther = computeMetrics(nonOther, nonOtherCounted),
             excludingOtherAndSchoolElective = computeMetrics(coreOnly, coreCounted),

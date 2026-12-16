@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -52,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -100,7 +102,7 @@ internal fun GradesHeaderBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.xs),
+            .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -117,13 +119,14 @@ internal fun GradesHeaderBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs / 2)) {
+                Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
                     ) {
                         Text(
                             text = gradesState.selectedScopeLabel,
+                            modifier = Modifier.weight(1f, fill = false),
                             style = MaterialTheme.typography.titleSmall.tabularNumbers(),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -545,7 +548,7 @@ private fun GradesGpaOverviewCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "GPA 自动统计",
+                        text = "成绩概览",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -581,29 +584,29 @@ private fun GradesGpaOverviewCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-            ) {
-                GpaMetricTile(
-                    title = "全部已修",
-                    metrics = summary.allCourses,
-                    highlighted = true,
-                    modifier = Modifier.weight(1f),
-                )
-                GpaMetricTile(
-                    title = "去除其他",
-                    metrics = summary.excludingOther,
-                    highlighted = false,
-                    modifier = Modifier.weight(1f),
-                )
-                GpaMetricTile(
-                    title = "去除其他及校选",
-                    metrics = summary.excludingOtherAndSchoolElective,
-                    highlighted = false,
-                    modifier = Modifier.weight(1f),
-                )
+            val all = summary.allCourses
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val wide = maxWidth >= UjsTouchTarget.minimum * 6 * LocalDensity.current.fontScale
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    maxItemsInEachRow = if (wide) 3 else 1,
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                ) {
+                    GradeMetric("平均绩点", formatGpaValue(all.gpa), Modifier.weight(1f), wide, highlighted = true)
+                    GradeMetric("加权均分", formatWeightedAverage(all.weightedAverage), Modifier.weight(1f), wide)
+                    GradeMetric("已修学分", formatGradeCredits(summary.earnedCredits), Modifier.weight(1f), wide)
+                }
             }
+            Text(
+                text = "GPA 计入 ${all.countedCourseCount} 门 · ${formatGradeCredits(all.totalCredits)} 学分\n" +
+                    "均分仅取其中 ${all.numericCourseCount} 条有效百分制成绩，按学分加权。\n" +
+                    "已修学分按通过的课程去重，含「通过」「合格」。",
+                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            GradeComparison("去除其他课程", summary.excludingOther)
+            GradeComparison("去除其他及校选", summary.excludingOtherAndSchoolElective)
 
             if (summary.allCourses.excludedNoGpaCount > 0) {
                 Text(
@@ -654,53 +657,33 @@ private fun GradesGpaOverviewCard(
 }
 
 @Composable
-private fun GpaMetricTile(
-    title: String,
-    metrics: GpaMetrics,
-    highlighted: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        color = if (highlighted) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer
-        },
-        contentColor = if (highlighted) {
-            MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-            MaterialTheme.colorScheme.onSurface
-        },
-        shape = UjsRadius.cardShape,
-        modifier = modifier,
-    ) {
-        Column(
-            modifier = Modifier.padding(UjsSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = formatGpaValue(metrics.gpa),
-                style = MaterialTheme.typography.titleLarge.tabularNumbers().copy(fontWeight = FontWeight.SemiBold),
-                maxLines = 1,
-            )
-            Text(
-                text = "${metrics.countedCourseCount}门 · ${formatGradeCredits(metrics.totalCredits)}分",
-                style = MaterialTheme.typography.labelSmall.tabularNumbers(),
-                color = if (highlighted) {
-                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+private fun GradeMetric(title: String, value: String, modifier: Modifier, wide: Boolean, highlighted: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    val type = MaterialTheme.typography
+    val valueColor = if (highlighted) colors.primary else colors.onSurface
+    if (wide) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+            Text(title, style = type.labelMedium, color = colors.onSurfaceVariant)
+            Text(value, style = type.titleLarge.tabularNumbers(), color = valueColor, fontWeight = FontWeight.SemiBold)
         }
+    } else {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = type.labelLarge, color = colors.onSurfaceVariant)
+            Text(value, style = type.titleLarge.tabularNumbers(), color = valueColor)
+        }
+    }
+}
+
+@Composable
+private fun GradeComparison(title: String, metrics: GpaMetrics) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md)) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text("${metrics.countedCourseCount} 门 · ${formatGradeCredits(metrics.totalCredits)} 学分",
+                style = MaterialTheme.typography.labelMedium.tabularNumbers(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text("GPA ${formatGpaValue(metrics.gpa)}", style = MaterialTheme.typography.titleMedium.tabularNumbers())
     }
 }
 
@@ -1223,6 +1206,9 @@ internal fun filterPresetLabel(preset: GradeFilterPreset): String = when (preset
 
 internal fun formatGpaValue(gpa: Double?): String =
     if (gpa == null || !gpa.isFinite()) "--" else String.format(Locale.US, "%.3f", gpa)
+
+private fun formatWeightedAverage(average: Double?): String =
+    if (average == null || !average.isFinite()) "—" else String.format(Locale.US, "%.2f", average)
 
 internal fun formatGradePoint(gp: Double): String =
     String.format(Locale.US, "%.2f", gp)

@@ -1,6 +1,14 @@
 <resources>
     <string name="app_name">UJS Box</string>
+    <string name="tab_today">今日</string>
     <string name="tab_academic">课表</string>
+    <string name="tab_services">服务</string>
+    <string name="tab_me">我的</string>
+    <string name="service_mail">校园邮箱</string>
+    <string name="service_volunteer">志愿服务时长</string>
+    <string name="service_water">趣智饮水</string>
+    <string name="service_laundry">胖乖洗衣</string>
+    <string name="cd_back">返回</string>
     <string name="tab_portal">门户</string>
     <string name="tab_life">生活</string>
     <string name="tab_bus">公交</string>

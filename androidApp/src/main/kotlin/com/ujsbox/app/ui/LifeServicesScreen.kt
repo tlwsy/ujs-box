@@ -5,7 +5,8 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,12 +25,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -54,6 +57,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -78,12 +84,14 @@ import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.quzhi.QuzhiAccountState
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.quzhi.WaterChannel
+import com.ujsbox.feature.quzhi.WaterPhase
 import com.ujsbox.feature.quzhi.WaterSessionSnapshot
 import com.ujsbox.feature.quzhi.WaterSessionUiEvent
 import com.ujsbox.feature.quzhi.WaterSessionUiState
 import com.ujsbox.feature.quzhi.WaterStopTrigger
 import kotlinx.coroutines.delay
 
+private const val WATER_TAP_GUARD_MS = 1_000L
 private val MacIdentifierRegex = Regex("(?i)([0-9a-f]{2}[:-]){5}[0-9a-f]{2}|[0-9a-f]{12}")
 
 private enum class PendingBleRequest {
@@ -92,51 +100,50 @@ private enum class PendingBleRequest {
 }
 
 @Composable
-fun LifeServicesScreen(
-    quzhiViewModel: QuzhiViewModel,
-    pangguaiViewModel: PangguaiViewModel,
-    modifier: Modifier = Modifier,
-) {
-    var selectedSegment by rememberSaveable { mutableIntStateOf(0) }
-    val segments = listOf("趣智饮水", "胖乖生活")
-
-    Column(modifier = modifier.fillMaxSize()) {
-        SingleChoiceSegmentedButtonRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
-        ) {
-            segments.forEachIndexed { index, label ->
-                SegmentedButton(
-                    selected = selectedSegment == index,
-                    onClick = { selectedSegment = index },
-                    shape = SegmentedButtonDefaults.itemShape(index = index, count = segments.size),
-                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                ) {
-                    Text(label)
-                }
-            }
-        }
-
-        Box(modifier = Modifier.weight(1f)) {
-            if (selectedSegment == 0) {
-                QuzhiWaterPane(quzhiViewModel)
-            } else {
-                PangguaiLaundryPane(pangguaiViewModel)
-            }
+internal fun WaterOrderNotice(viewModel: QuzhiViewModel, onOpen: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val label = when (state) {
+        is WaterSessionUiState.Starting -> "饮水机正在启动"
+        is WaterSessionUiState.Dispensing -> "饮水机正在出水，可按机身停止键结束"
+        is WaterSessionUiState.StoppingConfirming -> "停水结算确认中"
+        is WaterSessionUiState.ReconcilingUnsettled -> "饮水订单尚未结算，请核对"
+        is WaterSessionUiState.BlePermissionNeeded -> "弱网兜底需要处理蓝牙权限"
+        else -> return
+    }
+    Surface(
+        onClick = onOpen,
+        shape = UjsRadius.cardShape,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.padding(horizontal = UjsSpacing.lg).fillMaxWidth().heightIn(min = UjsTouchTarget.waterPrimary),
+    ) {
+        Row(Modifier.padding(UjsSpacing.md), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
+            Icon(painterResource(R.drawable.ic_warning), null)
+            Text(label, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelLarge)
+            Icon(painterResource(R.drawable.ic_chevron_right), "返回控水页")
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
+internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onScanConsumed: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val accountState by viewModel.accountState.collectAsStateWithLifecycle()
     val bleScanResults by viewModel.bleScanResults.collectAsStateWithLifecycle()
 
     var showLoginSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
+    val canScan = state is WaterSessionUiState.Idle
+    LaunchedEffect(scanOnEntry, canScan) {
+        if (!canScan) showQrScanner = false
+        if (scanOnEntry) {
+            onScanConsumed()
+            showQrScanner = canScan
+        }
+    }
+
     var showManualTools by rememberSaveable { mutableStateOf(false) }
     var macInput by rememberSaveable { mutableStateOf("") }
     var pendingBleRequest by remember { mutableStateOf<PendingBleRequest?>(null) }
@@ -196,6 +203,14 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
         }
 
         is WaterSessionUiState.Idle -> {
+            // Suppress duplicate taps before the shared controller publishes Starting.
+            var startingDevice by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(startingDevice) {
+                if (startingDevice != null) {
+                    delay(WATER_TAP_GUARD_MS)
+                    startingDevice = null
+                }
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(UjsSpacing.lg),
@@ -203,11 +218,7 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
             ) {
                 item(key = "quzhi-channel-banner") {
                     ChannelStatusBanner(
-                        channel = WaterChannel.CLOUD_4G,
-                        statusText = "4G 云端主通道就绪（蓝牙关闭不阻断出水）",
-                        deviceId = current.devices.firstOrNull()?.deviceId ?: "待选设备",
-                        elapsedSeconds = 0L,
-                        chargeFen = 0L,
+                        statusText = "正常联网时无需开启蓝牙",
                     )
                 }
 
@@ -443,13 +454,19 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
                                     }
                                 }
                                 Button(
-                                    onClick = { viewModel.onEvent(WaterSessionUiEvent.Start(device.deviceId)) },
+                                    enabled = startingDevice == null,
+                                    onClick = {
+                                        if (startingDevice == null) {
+                                            startingDevice = device.deviceId
+                                            viewModel.onEvent(WaterSessionUiEvent.Start(device.deviceId))
+                                        }
+                                    },
                                     shape = UjsRadius.capsuleShape,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = UjsTouchTarget.waterPrimary),
                                 ) {
-                                    Text("开启出水（4G 主通道）")
+                                    Text(if (startingDevice == device.deviceId) "正在启动…" else "开启出水（4G 主通道）")
                                 }
                             }
                         }
@@ -460,9 +477,9 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
 
         is WaterSessionUiState.Starting -> ActiveWaterSessionCard(
             session = current.session,
-            bannerTitle = "正在开启水阀...",
-            statusNote = "已持久化当前订单上下文，正在等待设备云端/通道回执。",
-            primaryLabel = "正在开水...",
+            bannerTitle = "正在启动饮水机",
+            statusNote = "正在等待设备确认。若已出水，可直接按机身停止键结束。",
+            primaryLabel = "正在启动…",
             primaryEnabled = false,
             isStopPrimary = true,
             onPrimaryClick = {},
@@ -472,7 +489,7 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
 
         is WaterSessionUiState.Dispensing -> ActiveWaterSessionCard(
             session = current.session,
-            bannerTitle = "正在出水中",
+            bannerTitle = "正在出水",
             statusNote = "可在此点击停水，或直接按机身停止键结束。若在机身按停止键，可点击同步或等待状态回执。",
             primaryLabel = "点击停水结算",
             primaryEnabled = true,
@@ -485,8 +502,8 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
         is WaterSessionUiState.StoppingConfirming -> ActiveWaterSessionCard(
             session = current.session,
             bannerTitle = "停水结算确认中",
-            statusNote = "正在向云端/设备核对最终停水回执，请勿强制清理订单上下文。",
-            primaryLabel = "结算确认中...",
+            statusNote = "正在等待云端或设备确认。若仍有水流，请按机身停止键。结算前请勿重复开启。",
+            primaryLabel = "结算确认中…",
             primaryEnabled = false,
             isStopPrimary = true,
             onPrimaryClick = {},
@@ -505,11 +522,9 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
                     verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
                 ) {
                     ChannelStatusBanner(
-                        channel = current.session.channel,
-                        statusText = "结算核对中 · 订单 ${current.session.orderId}",
-                        deviceId = current.session.deviceId,
-                        elapsedSeconds = current.session.elapsedSeconds,
-                        chargeFen = current.session.chargeFen,
+                        statusText = "未结算 · 请核对订单",
+                        session = current.session,
+                        warning = true,
                     )
 
                     Surface(
@@ -538,7 +553,7 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
                             }
                             Text(
                                 text = current.error?.toReadableMessage()
-                                    ?: "请完成幂等订单核对；若已按机身停止键，联网或重连后将自动完成补结算。",
+                                    ?: "请核对订单。若已按机身停止键，联网或重连后将继续确认结算。",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
@@ -579,11 +594,9 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
                     verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
                 ) {
                     ChannelStatusBanner(
-                        channel = current.session.channel,
                         statusText = "弱网切换 BLE 兜底通道受阻",
-                        deviceId = current.session.deviceId,
-                        elapsedSeconds = current.session.elapsedSeconds,
-                        chargeFen = current.session.chargeFen,
+                        session = current.session,
+                        warning = true,
                     )
 
                     Surface(
@@ -645,6 +658,31 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
         }
 
         is WaterSessionUiState.Settled -> {
+            var confirmRestart by remember(current.session.orderId) { mutableStateOf(false) }
+            if (confirmRestart) {
+                AlertDialog(
+                    onDismissRequest = { confirmRestart = false },
+                    shape = UjsRadius.cardShape,
+                    title = { Text("再次开启出水？") },
+                    text = { Text("设备 ${current.session.deviceId} 将开始新的计费订单。确认已接好水杯后再开启。") },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                if (confirmRestart) {
+                                    confirmRestart = false
+                                    viewModel.onEvent(WaterSessionUiEvent.Start(current.session.deviceId))
+                                }
+                            },
+                            modifier = Modifier.heightIn(min = UjsTouchTarget.waterPrimary),
+                        ) { Text("确认出水") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { confirmRestart = false }, modifier = Modifier.heightIn(min = UjsTouchTarget.minimum)) {
+                            Text("取消")
+                        }
+                    },
+                )
+            }
             val semantic = LocalUjsSemanticColors.current
             Column(
                 modifier = Modifier
@@ -654,11 +692,8 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
                 verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
             ) {
                 ChannelStatusBanner(
-                    channel = current.session.channel,
                     statusText = "本次控水已结算（${stopTriggerLabel(current.session.stopTrigger)}）",
-                    deviceId = current.session.deviceId,
-                    elapsedSeconds = current.session.elapsedSeconds,
-                    chargeFen = current.session.chargeFen,
+                    session = current.session,
                 )
 
                 Surface(
@@ -681,7 +716,7 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
                                 modifier = Modifier.size(UjsSpacing.xxl),
                             )
                             Text(
-                                text = "已确认权威回执并完成结算",
+                                text = "已收到停水回执，结算完成",
                                 style = MaterialTheme.typography.titleMedium,
                             )
                         }
@@ -693,7 +728,7 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
                 }
 
                 Button(
-                    onClick = { viewModel.onEvent(WaterSessionUiEvent.Start(current.session.deviceId)) },
+                    onClick = { confirmRestart = true },
                     shape = UjsRadius.capsuleShape,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -737,7 +772,7 @@ private fun QuzhiWaterPane(viewModel: QuzhiViewModel) {
         }
     }
 
-    if (showQrScanner) {
+    if (showQrScanner && canScan) {
         QrScannerDialog(
             title = "扫描饮水机二维码",
             hint = "请对准趣智饮水机机身二维码（支持 KLCXKJ-Water 水控贴纸或设备链接）。",
@@ -845,8 +880,8 @@ private fun QuzhiAccountCard(
                                 color = MaterialTheme.colorScheme.primary,
                             )
                             Text(
-                                text = accountState.balanceText?.let { "账户余额：¥$it" } ?: "点击刷新获取最新余额",
-                                style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                                text = accountState.balanceText?.let { "余额 ¥$it" } ?: "刷新查看余额",
+                                style = MaterialTheme.typography.titleLarge.tabularNumbers(),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
@@ -1093,76 +1128,76 @@ private fun QuzhiLoginSheetContent(
 
 @Composable
 private fun ChannelStatusBanner(
-    channel: WaterChannel,
     statusText: String,
-    deviceId: String,
-    elapsedSeconds: Long,
-    chargeFen: Long,
+    session: WaterSessionSnapshot? = null,
+    warning: Boolean = false,
 ) {
+    val cloud = session == null || session.channel == WaterChannel.CLOUD_4G
+    val pending = session?.phase == WaterPhase.STARTING || session?.phase == WaterPhase.STOPPING
+    val colors = MaterialTheme.colorScheme
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = if (warning) colors.errorContainer else colors.surfaceContainer,
+        contentColor = if (warning) colors.onErrorContainer else colors.onSurface,
         shape = UjsRadius.cardShape,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(UjsSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-            ) {
-                Icon(
-                    painter = painterResource(
-                        if (channel == WaterChannel.CLOUD_4G) R.drawable.ic_cloud else R.drawable.ic_bluetooth
-                    ),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(UjsSpacing.xl),
-                )
-                Text(
-                    text = if (channel == WaterChannel.CLOUD_4G) "4G 云端主通道" else "BLE 弱网兜底",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.titleSmall.tabularNumbers(),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Row(
+        Column(Modifier.padding(UjsSpacing.lg), verticalArrangement = Arrangement.spacedBy(UjsSpacing.md)) {
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
             ) {
-                Text(
-                    text = "设备：$deviceId",
-                    style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "${formatDuration(elapsedSeconds)} · ${formatCharge(chargeFen)}",
-                    style = MaterialTheme.typography.titleMedium.tabularNumbers(),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                Surface(shape = UjsRadius.capsuleShape, color = colors.surfaceContainerHigh) {
+                    Row(Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.sm),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                        Icon(painterResource(if (cloud) R.drawable.ic_cloud else R.drawable.ic_bluetooth), null,
+                            Modifier.size(UjsSpacing.xl), tint = colors.primary)
+                        Text(if (cloud) "4G 云端主通道" else "BLE 弱网兜底", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                Text(statusText, Modifier.align(Alignment.CenterVertically).semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.titleSmall.tabularNumbers())
+            }
+            if (session != null) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xxl),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
+                    WaterMetric("使用时长", formatDuration(session.elapsedSeconds))
+                    WaterMetric(if (session.phase == WaterPhase.SETTLED) "结算金额" else "当前计费", formatCharge(session.chargeFen))
+                }
+                if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("设备 ${session.deviceId}", style = MaterialTheme.typography.bodyMedium.tabularNumbers())
+                if (session.phase != WaterPhase.SETTLED) {
+                    Text("订单 ${session.orderId}", style = MaterialTheme.typography.bodySmall.tabularNumbers())
+                }
             }
         }
     }
 }
 
 @Composable
+private fun WaterMetric(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+        Text(label, style = MaterialTheme.typography.labelMedium)
+        Text(value, style = MaterialTheme.typography.headlineMedium.tabularNumbers())
+    }
+}
+
+@Composable
 private fun WaterWetHandDock(content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Keep status and the primary action reachable together in landscape and with large text.
+        val limit = (maxHeight * 0.6f).coerceAtLeast(UjsTouchTarget.waterPrimary + UjsSpacing.xxl)
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = UjsRadius.sheetShape,
+            modifier = Modifier.fillMaxWidth().heightIn(max = limit),
         ) {
-            content()
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                content = content,
+            )
         }
     }
 }
@@ -1188,11 +1223,8 @@ private fun ActiveWaterSessionCard(
             verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
         ) {
             ChannelStatusBanner(
-                channel = session.channel,
-                statusText = "$bannerTitle · 订单 ${session.orderId}",
-                deviceId = session.deviceId,
-                elapsedSeconds = session.elapsedSeconds,
-                chargeFen = session.chargeFen,
+                statusText = bannerTitle,
+                session = session,
             )
 
             Surface(
@@ -1210,9 +1242,21 @@ private fun ActiveWaterSessionCard(
         }
 
         WaterWetHandDock {
+            var tapped by remember(session.orderId, primaryEnabled) { mutableStateOf(false) }
+            LaunchedEffect(tapped) {
+                if (tapped) {
+                    delay(WATER_TAP_GUARD_MS)
+                    tapped = false
+                }
+            }
             Button(
-                onClick = onPrimaryClick,
-                enabled = primaryEnabled,
+                onClick = {
+                    if (!tapped) {
+                        tapped = true
+                        onPrimaryClick()
+                    }
+                },
+                enabled = primaryEnabled && !tapped,
                 colors = if (isStopPrimary) {
                     ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -1226,7 +1270,7 @@ private fun ActiveWaterSessionCard(
                     .fillMaxWidth()
                     .heightIn(min = UjsTouchTarget.waterPrimary),
             ) {
-                Text(primaryLabel)
+                Text(if (tapped) "正在提交…" else primaryLabel, style = MaterialTheme.typography.titleMedium)
             }
 
             OutlinedButton(
@@ -1255,11 +1299,21 @@ private fun ActiveWaterSessionCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PangguaiLaundryPane(viewModel: PangguaiViewModel) {
+internal fun PangguaiLaundryPane(viewModel: PangguaiViewModel, scanOnEntry: Boolean, onScanConsumed: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     var showSmsLoginSheet by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
+    val canScan = state is PangguaiUiState.Content && authState is PangguaiAuthState.SignedIn
+    LaunchedEffect(scanOnEntry, canScan) {
+        if (!canScan) showQrScanner = false
+        if (scanOnEntry) {
+            onScanConsumed()
+            showQrScanner = canScan
+            if (state is PangguaiUiState.Content && !canScan) showSmsLoginSheet = true
+        }
+    }
+
 
     if (!showQrScanner && !showSmsLoginSheet && state !is PangguaiUiState.Maintenance) {
         LifecycleResumeEffect(viewModel) {
@@ -1360,7 +1414,7 @@ private fun PangguaiLaundryPane(viewModel: PangguaiViewModel) {
         }
     }
 
-    if (showQrScanner) {
+    if (showQrScanner && canScan) {
         QrScannerDialog(
             title = "识别胖乖生活设备",
             hint = "对准洗衣机、吹风机等设备的机身二维码，每次扫一台。",
@@ -1479,14 +1533,14 @@ private fun requiredBlePermissions(): Array<String> =
         arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
-private fun formatDuration(seconds: Long): String {
+internal fun formatDuration(seconds: Long): String {
     val safe = seconds.coerceAtLeast(0L)
     val mins = safe / 60L
     val secs = safe % 60L
     return "${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
 }
 
-private fun formatCharge(chargeFen: Long): String {
+internal fun formatCharge(chargeFen: Long): String {
     val safe = chargeFen.coerceAtLeast(0L)
     val yuan = safe / 100L
     val fen = safe % 100L

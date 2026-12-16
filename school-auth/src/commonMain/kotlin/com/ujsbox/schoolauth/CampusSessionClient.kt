@@ -3,6 +3,7 @@ package com.ujsbox.schoolauth
 import com.ujsbox.core.common.DomainError
 import com.ujsbox.core.network.SecureCookiesStorage
 import com.ujsbox.core.storage.StorageNamespace
+import io.ktor.client.plugins.cookies.CookiesStorage
 import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 import io.ktor.http.encodeCookieValue
@@ -13,10 +14,14 @@ data class SyncedWebCookie(val name: String, val value: String, val domain: Stri
     override fun toString() = "SyncedWebCookie([REDACTED])"
 }
 
+private val NO_OFFLINE_ACCESS: StateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateFlow(false)
+
 interface CampusSessionClient {
     val sessionState: StateFlow<CampusAuthSessionState>
     val networkMode: StateFlow<CampusNetworkMode>
     val cacheScope: StateFlow<String?>
+    /** Only a previously verified local session whose restore failed for transport reasons. */
+    val offlineAccess: StateFlow<Boolean> get() = NO_OFFLINE_ACCESS
     /** Recheck the current login with CAS. The caller decides which read-only operation can be retried. */
     @Throws(Exception::class)
     suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean)
@@ -34,29 +39,43 @@ interface CampusSessionClient {
 private val campusAddress = Regex("""https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ujs\.edu\.cn(?::443)?(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
 private val ehallHttpAddress = Regex("""http://ehall\.ujs\.edu\.cn(?::80)?(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
 private val jwxtHttpAddress = Regex("""http://jwxt\.ujs\.edu\.cn(?::80)?(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
-internal fun allowedCampusAddress(value: String) = (campusAddress.matches(value) || ehallHttpAddress.matches(value) || jwxtHttpAddress.matches(value)) &&
+private val brokerHttpAddress = Regex("""http://mailqzj\.ujs\.edu\.cn(?::80)?(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
+private val mailLanding = Regex("""http://mail\.ujs\.edu\.cn(?::80)?(/cgi-bin/[^\\\s]*)""", RegexOption.IGNORE_CASE)
+internal fun secureMailLanding(value: String): String = mailLanding.matchEntire(value)?.let {
+    "https://mail.ujs.edu.cn${it.groupValues[1]}"
+} ?: value
+internal fun allowedCampusAddress(value: String) = (campusAddress.matches(value) || ehallHttpAddress.matches(value) || jwxtHttpAddress.matches(value) || brokerHttpAddress.matches(value)) &&
     value.none { it == '\\' || it.isWhitespace() || it.isISOControl() }
 internal fun validateCampusTarget(value: String, rewriter: WrdWebVpnUrlRewriter): Url {
     require(allowedCampusAddress(value)) { "Invalid campus address" }
     val target = Url(value)
+    require(target.encodedPath.split('/').none { it.replace("%2e", ".", true) in setOf(".", "..") }) { "Invalid campus path" }
     if (target.host.equals("webvpn.ujs.edu.cn", true)) {
         val upstream = rewriter.restore(value)
         require(upstream != null && allowedCampusAddress(upstream) && !Url(upstream).host.equals(target.host, true)) { "Invalid campus gateway target" }
-        // A gateway path must keep its encoded upstream after browser path normalization.
-        require(target.encodedPath.split('/').none { it.replace("%2e", ".", true) in setOf(".", "..") }) { "Invalid gateway path" }
     }
     return target
 }
 
-class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private val cookies: SecureCookiesStorage,
+class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private val cookies: CookiesStorage,
     private val repository: CampusAuthRepository, private val urlRewriter: WrdWebVpnUrlRewriter) : CampusSessionClient {
-    init { require(cookies.storageNamespace == StorageNamespace.SCHOOL_AUTH && http.usesCookieJar(cookies)) }
+    init {
+        require(http.usesCookieJar(cookies))
+        require(cookies is CampusFeatureCookies || (cookies is SecureCookiesStorage && cookies.storageNamespace == StorageNamespace.SCHOOL_AUTH))
+    }
     override val sessionState = repository.state
     override val networkMode = repository.networkMode
-    override val cacheScope get() = repository.cacheScope
+    override val cacheScope get() = if (cookies is CampusFeatureCookies) repository.privateCacheScope else repository.cacheScope
+    override val offlineAccess get() = (repository as? DefaultCampusAuthRepository)?.offlineAccess ?: NO_OFFLINE_ACCESS
 
     override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) =
-        withVpnErrors { repository.revalidateSession(expectedScope, expectedMode, ignoreVpnConflict) }
+        withVpnErrors {
+            val profile = repository.cacheScope.value
+            if (profile == null || cacheScope.value != expectedScope) throw CampusFailure(DomainError.AuthExpired("校园账号已变更"))
+            if (cookies is CampusFeatureCookies) cookies.invalidate()
+            repository.revalidateSession(profile, expectedMode, ignoreVpnConflict)
+            if (cacheScope.value != expectedScope) throw CampusFailure(DomainError.AuthExpired("校园账号已变更"))
+        }
 
     override suspend fun get(campusUrl: String, ignoreVpnConflict: Boolean) = request(campusUrl, null, ignoreVpnConflict)
     override suspend fun postForm(campusUrl: String, formParams: Map<String, String>, ignoreVpnConflict: Boolean) =
@@ -64,7 +83,10 @@ class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private v
 
     private suspend fun request(url: String, form: Map<String, String>?, ignore: Boolean): CampusResponse {
         validateCampusTarget(url, urlRewriter)
-        return withVpnErrors { http.sessionRequest(url, form, repository.sessionRoute, ignore) }
+        return withVpnErrors {
+            if (cookies is CampusFeatureCookies) cookies.lease { http.sessionRequest(url, form, repository.sessionRoute, ignore) }
+            else http.sessionRequest(url, form, repository.sessionRoute, ignore)
+        }
     }
 
     private suspend fun <T> withVpnErrors(block: suspend () -> T): T = try {
@@ -84,7 +106,8 @@ class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private v
         // Root is an export-only origin. It is never a routable upstream target.
         val target = if (targetUrl == "https://webvpn.ujs.edu.cn/") Url(targetUrl) else validateCampusTarget(targetUrl, urlRewriter)
         // Match the actual browser request including its path. Never transplant upstream cookies to the gateway.
-        return cookies.get(target).filter { target.protocol == URLProtocol.HTTPS || !it.secure }.map { cookie ->
+        val matched = if (cookies is CampusFeatureCookies) cookies.lease { cookies.get(target) } else cookies.get(target)
+        return matched.filter { target.protocol == URLProtocol.HTTPS || !it.secure }.map { cookie ->
             val value = encodeCookieValue(cookie.value, cookie.encoding)
             val path = cookie.path ?: "/"
             require(cookie.name.matches(Regex("""[!#$%&'*+.^_`|~0-9a-zA-Z-]+""")) &&

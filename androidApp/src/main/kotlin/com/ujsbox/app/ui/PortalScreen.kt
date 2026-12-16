@@ -73,6 +73,7 @@ fun PortalScreen(
     viewModel: PortalViewModel,
     campusSessionClient: CampusSessionClient,
     modifier: Modifier = Modifier,
+    onDismissService: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val activeLaunchPlan by viewModel.activeLaunchPlan.collectAsStateWithLifecycle()
@@ -237,8 +238,9 @@ fun PortalScreen(
     }
 
     activeLaunchPlan?.let { launchPlan ->
+        val dismiss = onDismissService ?: { viewModel.onEvent(PortalUiEvent.DismissLaunchPlan) }
         Dialog(
-            onDismissRequest = { viewModel.onEvent(PortalUiEvent.DismissLaunchPlan) },
+            onDismissRequest = dismiss,
             properties = DialogProperties(
                 usePlatformDefaultWidth = false,
                 dismissOnClickOutside = false,
@@ -247,7 +249,7 @@ fun PortalScreen(
             CampusPortalWebViewDialog(
                 plan = launchPlan,
                 campusSessionClient = campusSessionClient,
-                onDismiss = { viewModel.onEvent(PortalUiEvent.DismissLaunchPlan) },
+                onDismiss = dismiss,
             )
         }
     }
@@ -418,7 +420,7 @@ private fun CampusPortalWebViewDialog(
 }
 
 @DrawableRes
-private fun portalServiceIconRes(serviceId: String): Int = when (serviceId) {
+internal fun portalServiceIconRes(serviceId: String): Int = when (serviceId) {
     "jwxt" -> R.drawable.ic_school
     "ehall" -> R.drawable.ic_account_balance
     "jwc" -> R.drawable.ic_calendar_today

@@ -2,42 +2,34 @@ import SwiftUI
 @preconcurrency import UJSBoxShared
 
 struct LifeTabView: View {
-    enum ServiceCategory: Int, CaseIterable {
-        case quzhi
-        case pangguai
-
-        var title: String {
-            switch self {
-            case .quzhi: return "趣智饮水"
-            case .pangguai: return "胖乖生活"
-            }
-        }
-    }
-
-    @State private var selectedCategory: ServiceCategory = .quzhi
+    @Environment(UjsSession.self) private var session
+    let tab: UjsSession.AppTab
+    let route: UjsSession.ServiceRoute
 
     var body: some View {
         VStack(spacing: UjsSpacing.md) {
-            Picker("生活服务", selection: $selectedCategory) {
-                ForEach(ServiceCategory.allCases, id: \.self) { category in
-                    Text(category.title).tag(category)
-                }
+            Picker("生活服务", selection: Binding(
+                get: { route },
+                set: { session.paths[tab] = [$0] }
+            )) {
+                Text("趣智饮水").tag(UjsSession.ServiceRoute.water)
+                Text("胖乖洗衣").tag(UjsSession.ServiceRoute.laundry)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, UjsSpacing.lg)
             .padding(.top, UjsSpacing.sm)
 
-            switch selectedCategory {
-            case .quzhi:
-                QuzhiWaterSection()
-            case .pangguai:
-                PangguaiSection()
+            if route == .laundry {
+                PangguaiSection(tab: tab)
+            } else {
+                QuzhiWaterSection(tab: tab)
             }
         }
     }
 }
 
 private struct QuzhiWaterSection: View {
+    let tab: UjsSession.AppTab
     @Environment(UjsSession.self) private var session
     @State private var uiState: WaterSessionUiState?
     @State private var accountState: QuzhiAccountState?
@@ -47,6 +39,8 @@ private struct QuzhiWaterSection: View {
     @State private var showManualTools = false
     @State private var macInput = ""
     @State private var hapticCount = 0
+    @State private var startDevice: String?
+    @Namespace private var controls
 
     var body: some View {
         Group {
@@ -76,13 +70,13 @@ private struct QuzhiWaterSection: View {
                 case .idle(let idle):
                     ScrollView {
                         LazyVStack(spacing: UjsSpacing.lg) {
-                            WaterChannelHeaderCard(
-                                channel: nil,
-                                statusText: "4G 云端主通道就绪（蓝牙关闭不阻断出水）",
-                                deviceId: idle.devices.first?.deviceId ?? "待选设备",
-                                elapsedSeconds: 0,
-                                chargeFen: 0
-                            )
+                            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                                Label("4G 云端控水", systemImage: "cloud.fill")
+                                    .font(.title2.bold())
+                                Text("正常联网无需蓝牙。弱网时可切换至蓝牙核对订单。")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
 
                             QuzhiAccountSummaryCard(
                                 accountState: accountState,
@@ -96,9 +90,6 @@ private struct QuzhiWaterSection: View {
                             )
 
                             VStack(alignment: .leading, spacing: UjsSpacing.md) {
-                                Text("扫码绑定饮水机")
-                                    .font(.headline)
-
                                 Button {
                                     hapticCount += 1
                                     showQrScanner = true
@@ -109,7 +100,7 @@ private struct QuzhiWaterSection: View {
                                 .buttonStyle(.borderedProminent)
                                 .buttonBorderShape(.capsule)
 
-                                DisclosureGroup("手动输入 MAC 或蓝牙检索", isExpanded: $showManualTools) {
+                                DisclosureGroup("其他绑定方式", isExpanded: $showManualTools) {
                                     VStack(alignment: .leading, spacing: UjsSpacing.md) {
                                         HStack(spacing: UjsSpacing.sm) {
                                             TextField("设备 MAC（如 C0:12:34:56:78:9A）", text: $macInput)
@@ -188,9 +179,9 @@ private struct QuzhiWaterSection: View {
 
                             if idle.devices.isEmpty {
                                 VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                                    Text("暂无已保存饮水设备")
+                                    Label("暂无已保存饮水设备", systemImage: "drop")
                                         .font(.headline)
-                                    Text("使用步骤：① 短信或密码登录趣智账号 → ② 点击「扫码绑定饮水机」扫描机身二维码 → ③ 点击设备卡片「开启出水」（4G 主通道直控，弱网可切 BLE）。")
+                                    Text("登录趣智账号后，扫描机身二维码绑定设备，再核对设备编号并开启出水。")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                 }
@@ -224,8 +215,7 @@ private struct QuzhiWaterSection: View {
                                     }
 
                                     Button {
-                                        hapticCount += 1
-                                        session.quzhiViewModel.onEvent(event: WaterSessionUiEventStart(deviceId: device.deviceId))
+                                        startDevice = device.deviceId
                                     } label: {
                                         Text("开启出水（4G 主通道）")
                                             .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
@@ -309,7 +299,7 @@ private struct QuzhiWaterSection: View {
                                     .font(.headline)
                                     .foregroundStyle(UjsSemanticColors.dangerTint)
 
-                                Text(reconciling.error.map(domainErrorMessage) ?? "请完成幂等订单核对；若已按机身停止键，联网或重连后将自动补结算。")
+                                Text(reconciling.error.map(domainErrorMessage) ?? "暂未收到停水回执。即使已按机身停止键，也请联网后核对结算结果。")
                                     .font(.body)
                                     .foregroundStyle(.secondary)
                             }
@@ -333,6 +323,7 @@ private struct QuzhiWaterSection: View {
                                         .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
                                 }
                                 .ujsGlassButton(prominent: true, tint: UjsSemanticColors.warningTint)
+                                .ujsGlassEffectID("reconcile", in: controls)
 
                                 Button {
                                     session.quzhiViewModel.onEvent(event: WaterSessionUiEventSwitchToBleFallback.shared)
@@ -341,6 +332,7 @@ private struct QuzhiWaterSection: View {
                                         .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                                 }
                                 .ujsGlassButton(prominent: false)
+                                .ujsGlassEffectID("ble", in: controls)
                             }
                             .padding(.horizontal, UjsSpacing.lg)
                             .padding(.vertical, UjsSpacing.sm)
@@ -387,6 +379,7 @@ private struct QuzhiWaterSection: View {
                                         .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
                                 }
                                 .ujsGlassButton(prominent: true)
+                                .ujsGlassEffectID("permissions", in: controls)
 
                                 Button {
                                     session.quzhiViewModel.onEvent(event: WaterSessionUiEventReconcile.shared)
@@ -395,6 +388,7 @@ private struct QuzhiWaterSection: View {
                                         .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                                 }
                                 .ujsGlassButton(prominent: false)
+                                .ujsGlassEffectID("cloud", in: controls)
                             }
                             .padding(.horizontal, UjsSpacing.lg)
                             .padding(.vertical, UjsSpacing.sm)
@@ -434,13 +428,13 @@ private struct QuzhiWaterSection: View {
                         UjsGlassContainer(spacing: UjsSpacing.sm) {
                             VStack(spacing: UjsSpacing.sm) {
                                 Button {
-                                    hapticCount += 1
-                                    session.quzhiViewModel.onEvent(event: WaterSessionUiEventStart(deviceId: settled.session.deviceId))
+                                    startDevice = settled.session.deviceId
                                 } label: {
                                     Text("再次使用当前设备")
                                         .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
                                 }
                                 .ujsGlassButton(prominent: true)
+                                .ujsGlassEffectID("reuse", in: controls)
 
                                 Button {
                                     session.quzhiViewModel.onEvent(event: WaterSessionUiEventDismissSettled.shared)
@@ -449,6 +443,7 @@ private struct QuzhiWaterSection: View {
                                         .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                                 }
                                 .ujsGlassButton(prominent: false)
+                                .ujsGlassEffectID("list", in: controls)
                             }
                             .padding(.horizontal, UjsSpacing.lg)
                             .padding(.vertical, UjsSpacing.sm)
@@ -459,9 +454,35 @@ private struct QuzhiWaterSection: View {
                 UjsLoadingSkeletonView()
             }
         }
+        .sheet(isPresented: Binding(get: { startDevice != nil }, set: { if !$0 { startDevice = nil } })) {
+            if let device = startDevice {
+                WaterStartConfirmation(device: device) {
+                    guard startDevice == device, let state = uiState else { return }
+                    startDevice = nil
+                    switch onEnum(of: state) {
+                    case .idle(let value) where value.devices.contains(where: { $0.deviceId == device }): break
+                    case .settled(let value) where value.session.deviceId == device: break
+                    default: return
+                    }
+                    hapticCount += 1
+                    session.quzhiViewModel.onEvent(event: WaterSessionUiEventStart(deviceId: device))
+                }
+            }
+        }
         .task {
             for await next in session.quzhiViewModel.state {
+                guard !Task.isCancelled else { return }
                 uiState = next
+                if tab == .today, session.selectedTab == tab, session.requestedScanner == .water {
+                    session.requestedScanner = nil
+                    if case .idle = onEnum(of: next) { showQrScanner = true }
+                }
+                switch onEnum(of: next) {
+                case .idle, .settled: break
+                default:
+                    startDevice = nil
+                    showQrScanner = false
+                }
             }
         }
         .task {
@@ -548,8 +569,9 @@ private struct QuzhiAccountSummaryCard: View {
                             Text("已登录趣智账号")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.tint)
-                            Text(signedIn.balanceText.map { "账户余额：¥\($0)" } ?? "点击刷新获取最新余额")
-                                .font(.subheadline)
+                            Text(signedIn.balanceText.map { "¥\($0)" } ?? "刷新查看余额")
+                                .font(.title3.bold())
+                                .privacySensitive()
                                 .monospacedDigit()
                         }
                         Spacer()
@@ -770,6 +792,39 @@ private struct QuzhiLoginSheetView: View {
     }
 }
 
+private struct WaterStartConfirmation: View {
+    @Environment(\.dismiss) private var dismiss
+    let device: String
+    let confirm: () -> Void
+    @State private var submitted = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: UjsSpacing.lg) {
+                Label("确认开启出水", systemImage: "drop.fill").font(.title2.bold())
+                Text("设备编号：\(device)").font(.headline).monospacedDigit()
+                Text("请核对机身编号，并将容器放在出水口下。出水后可在 App 内停水，也可按机身停止键。")
+                    .foregroundStyle(.secondary)
+                Button {
+                    guard !submitted else { return }
+                    submitted = true
+                    confirm()
+                } label: {
+                    Text("确认出水 · 4G 云端").frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
+                }
+                .disabled(submitted)
+                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                Button(role: .cancel) { dismiss() } label: {
+                    Text("取消").frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                }
+            }
+            .padding(UjsSpacing.xl)
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
 private struct WaterChannelHeaderCard: View {
     let channel: WaterChannel?
     let statusText: String
@@ -778,31 +833,34 @@ private struct WaterChannelHeaderCard: View {
     let chargeFen: Int64
 
     var body: some View {
-        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+        VStack(alignment: .leading, spacing: UjsSpacing.md) {
             Label(channelTitle, systemImage: channelIcon)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.tint)
-
-            Text(statusText)
-                .font(.headline)
-                .monospacedDigit()
-
-            HStack {
-                Text("设备：\(deviceId)")
-                    .font(.subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(formatWaterDuration(elapsedSeconds)) · \(formatWaterCharge(chargeFen))")
-                    .font(.headline)
-                    .monospacedDigit()
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.tint)
+            Text(statusText).font(.headline).monospacedDigit().privacySensitive()
+            Divider()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: UjsSpacing.xxl) { duration; charge }.fixedSize()
+                VStack(alignment: .leading, spacing: UjsSpacing.md) { duration; charge }
             }
+            Text("设备编号：\(deviceId)").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(UjsSpacing.lg)
-        .background(
-            UjsSemanticColors.surfaceSecondary,
-            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-        )
+        .background(UjsSemanticColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
+    }
+
+    private var duration: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+            Text("出水时长").font(.caption).foregroundStyle(.secondary)
+            Text(formatWaterDuration(elapsedSeconds)).font(.largeTitle.bold()).monospacedDigit()
+        }
+    }
+
+    private var charge: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+            Text("用水费用").font(.caption).foregroundStyle(.secondary)
+            Text(formatWaterCharge(chargeFen)).font(.title.bold()).monospacedDigit()
+        }
     }
 
     private var isBleFallback: Bool {
@@ -823,6 +881,8 @@ private struct WaterChannelHeaderCard: View {
 }
 
 private struct ActiveWaterView: View {
+    @Namespace private var controls
+    @State private var stopSubmitted = false
     let session: WaterSessionSnapshot
     let title: String
     let note: String
@@ -869,18 +929,25 @@ private struct ActiveWaterView: View {
         .ujsBottomBar {
             UjsGlassContainer(spacing: UjsSpacing.sm) {
                 VStack(spacing: UjsSpacing.sm) {
-                    Button(action: onPrimary) {
-                        Text(primaryTitle)
+                    Button {
+                        guard primaryEnabled, !stopSubmitted else { return }
+                        stopSubmitted = true
+                        onPrimary()
+                    } label: {
+                        Text(stopSubmitted ? "停水结算确认中…" : primaryTitle)
                             .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
                     }
                     .ujsGlassButton(prominent: true, tint: UjsSemanticColors.dangerTint)
-                    .disabled(!primaryEnabled)
+                    .disabled(!primaryEnabled || stopSubmitted)
+                    .onChange(of: primaryEnabled) { _, _ in stopSubmitted = false }
+                    .ujsGlassEffectID("stop", in: controls)
 
                     Button(action: onSyncDeviceStop) {
                         Text("已按机身停止键 · 同步状态")
-                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
                     }
                     .ujsGlassButton(prominent: false)
+                    .ujsGlassEffectID("sync", in: controls)
                 }
                 .padding(.horizontal, UjsSpacing.lg)
                 .padding(.vertical, UjsSpacing.sm)
@@ -897,22 +964,21 @@ private struct ActiveWaterView: View {
 }
 
 private struct PangguaiSection: View {
+    let tab: UjsSession.AppTab
+
     private enum Sheet: Hashable, Identifiable {
         case login, device(String), reminder(String)
         var id: Self { self }
     }
 
     @Environment(UjsSession.self) private var session
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(DashboardSnapshot.self) private var dashboard
     @State private var uiState: PangguaiUiState?
     @State private var authState: PangguaiAuthState?
     @State private var sheet: Sheet?
     @State private var showQrScanner = false
 
     private var viewModel: PangguaiViewModel { session.pangguaiViewModel }
-    private var monitoring: Bool {
-        scenePhase == .active && session.selectedTab == .life && sheet == nil && !showQrScanner
-    }
 
     var body: some View {
         Group {
@@ -951,6 +1017,10 @@ private struct PangguaiSection: View {
             for await next in viewModel.state {
                 guard !Task.isCancelled else { return }
                 uiState = next
+                if tab == .today, session.selectedTab == tab, session.requestedScanner == .laundry {
+                    session.requestedScanner = nil
+                    if case .content = onEnum(of: next) { showQrScanner = true }
+                }
                 if case .maintenance = onEnum(of: next) {
                     sheet = nil
                     showQrScanner = false
@@ -964,10 +1034,13 @@ private struct PangguaiSection: View {
                 if sheet == .login, case .signedIn = onEnum(of: next) { sheet = nil }
             }
         }
-        .onChange(of: monitoring, initial: true) { _, active in
-            viewModel.setMonitoring(active: active)
+        .onChange(of: sheet != nil || showQrScanner, initial: true) { _, presented in
+            if presented { dashboard.laundrySheets.insert(tab) }
+            else { dashboard.laundrySheets.remove(tab) }
         }
-        .onDisappear { viewModel.setMonitoring(active: false) }
+        .onDisappear {
+            if !showQrScanner { dashboard.laundrySheets.remove(tab) }
+        }
         .sheet(item: $sheet) { destination in
             switch destination {
             case .login:
@@ -1060,24 +1133,36 @@ private struct PangguaiSection: View {
                 }
             }
 
-            Section("我的设备") {
-                if content.devices.isEmpty {
-                    ContentUnavailableView(
-                        "还没有设备", systemImage: "qrcode",
-                        description: Text("扫码添加设备，或下拉刷新最近使用的设备。")
-                    )
-                } else {
-                    ForEach(content.devices, id: \.deviceId) { device in
-                        PangguaiDeviceRow(
-                            device: device,
-                            edit: { sheet = .device(device.deviceId) },
-                            setReminder: { sheet = .reminder(device.deviceId) }
+            let timed = content.devices.filter { $0.reminder != nil }
+            let remaining = content.devices.filter { $0.reminder == nil }
+            if !timed.isEmpty {
+                Section("正在提醒") { rows(timed) }
+            }
+            if !remaining.isEmpty || content.devices.isEmpty {
+                Section("我的设备") {
+                    if content.devices.isEmpty {
+                        ContentUnavailableView(
+                            "还没有设备", systemImage: "qrcode",
+                            description: Text("扫码添加设备，或下拉刷新最近使用的设备。")
                         )
+                    } else {
+                        rows(remaining)
                     }
                 }
             }
         }
+        .listStyle(.insetGrouped)
         .refreshable { await MainActor.run { refresh() } }
+    }
+
+    private func rows(_ devices: [LaundryDeviceSummary]) -> some View {
+        ForEach(devices, id: \.deviceId) { device in
+            PangguaiDeviceRow(
+                device: device,
+                edit: { sheet = .device(device.deviceId) },
+                setReminder: { sheet = .reminder(device.deviceId) }
+            )
+        }
     }
 
     @ViewBuilder
@@ -1189,14 +1274,14 @@ private struct PangguaiSmsLoginSheetView: View {
     }
 }
 
-private func formatWaterDuration(_ seconds: Int64) -> String {
+func formatWaterDuration(_ seconds: Int64) -> String {
     let safe = max(0, seconds)
     let mins = safe / 60
     let secs = safe % 60
     return String(format: "%02lld:%02lld", mins, secs)
 }
 
-private func formatWaterCharge(_ chargeFen: Int64) -> String {
+func formatWaterCharge(_ chargeFen: Int64) -> String {
     let safe = max(0, chargeFen)
     return String(format: "¥%lld.%02lld", safe / 100, safe % 100)
 }

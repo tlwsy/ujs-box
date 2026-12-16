@@ -4,7 +4,7 @@ import io.ktor.http.*
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.cookies.*
 
-enum class NetworkNamespace { SCHOOL_AUTH, ACADEMIC, PORTAL, PANGGUAI, QUZHI, BUS, REMOTE_CONFIG }
+enum class NetworkNamespace { SCHOOL_AUTH, ACADEMIC, PORTAL, VOLUNTEER, MAIL, PANGGUAI, QUZHI, BUS, REMOTE_CONFIG }
 class IsolatedHttpClient constructor(val namespace: NetworkNamespace, val client: HttpClient, val cookies: CookiesStorage) {
     fun close() { client.close() }
 }
@@ -12,7 +12,9 @@ class HttpClientFactory {
     fun createClient(namespace: NetworkNamespace, cookiesStorage: CookiesStorage? = null): IsolatedHttpClient {
         val isPublicConfig = namespace == NetworkNamespace.REMOTE_CONFIG
         val cookies = if (isPublicConfig) NoConfigCookies() else cookiesStorage ?: AcceptAllCookiesStorage()
-        return IsolatedHttpClient(namespace, platformClient(cookies, isPublicConfig || namespace == NetworkNamespace.SCHOOL_AUTH), cookies)
+        return IsolatedHttpClient(namespace, platformClient(cookies, isPublicConfig || namespace in setOf(
+            NetworkNamespace.SCHOOL_AUTH, NetworkNamespace.VOLUNTEER, NetworkNamespace.MAIL
+        )), cookies)
     }
 }
 private class NoConfigCookies : CookiesStorage {

@@ -7,7 +7,7 @@ import android.graphics.Typeface
 import android.provider.Settings
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -24,6 +24,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -55,14 +60,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.max
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -114,7 +121,7 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
-private val BusDrawerMinPeekHeight = UjsSpacing.xxxl * 6
+private val BusDrawerPeekHeight = UjsTouchTarget.minimum * 3 + UjsSpacing.xxl
 private const val ROUTE_SOURCE_ID = "ujs-campus-route-source"
 private const val STOPS_SOURCE_ID = "ujs-campus-stops-source"
 private const val VEHICLES_SOURCE_ID = "ujs-campus-vehicles-source"
@@ -202,6 +209,7 @@ private fun vehicleMarkers(lines: List<BusLineSummary>) = lines.flatMap { line -
 @Composable
 fun BusScreen(
     viewModel: BusViewModel,
+    onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -222,21 +230,13 @@ fun BusScreen(
     }
 
     var drawerDetent by rememberSaveable { mutableStateOf(BusDrawerDetent.HALF) }
-    var searchText by rememberSaveable { mutableStateOf("") }
-    var previousContentQuery by rememberSaveable { mutableStateOf("") }
     var recenterTrigger by remember { mutableIntStateOf(0) }
     val lineListState = rememberLazyListState()
-
+    val focus = LocalFocusManager.current
     val contentState = state as? BusUiState.Content
     BusLocationEffect(contentState?.nearby?.request, viewModel)
-    val contentQuery = contentState?.query
-    LaunchedEffect(contentQuery) {
-        if (contentQuery != null) {
-            if (previousContentQuery.isNotEmpty() && contentQuery.isEmpty() && searchText.isNotEmpty()) {
-                searchText = ""
-            }
-            previousContentQuery = contentQuery
-        }
+    LaunchedEffect(contentState?.query) {
+        if (contentState != null) lineListState.scrollToItem(0)
     }
 
     val activeBounds = contentState?.campusBounds ?: UjsCampusMap.bounds
@@ -248,21 +248,7 @@ fun BusScreen(
         emptyList()
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val collapsedHeight = max(BusDrawerMinPeekHeight, maxHeight * 0.24f)
-        val halfHeight = max(collapsedHeight + UjsSpacing.xxxl * 2, maxHeight * 0.48f)
-        val expandedHeight = max(halfHeight, maxHeight * 0.86f)
-        val targetHeight = when (drawerDetent) {
-            BusDrawerDetent.COLLAPSED -> collapsedHeight
-            BusDrawerDetent.HALF -> halfHeight
-            BusDrawerDetent.EXPANDED -> expandedHeight
-        }
-        val animatedDrawerHeight by animateDpAsState(
-            targetValue = targetHeight,
-            animationSpec = if (animationsEnabled) tween(durationMillis = 220) else snap(),
-            label = "busDrawerHeight",
-        )
-
+    Box(modifier.fillMaxSize()) {
         UjsCampusOsmMap(
             campusBounds = activeBounds,
             geometry = contentState?.mapGeometry,
@@ -271,321 +257,262 @@ fun BusScreen(
             recenterTrigger = recenterTrigger,
             modifier = Modifier.fillMaxSize(),
         )
+        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+            val toolbarHeight = UjsTouchTarget.minimum + UjsSpacing.xxl
+            val expandedHeight = (maxHeight - toolbarHeight).coerceAtLeast(maxHeight * 0.65f)
+            val collapsedHeight = BusDrawerPeekHeight.coerceAtMost(expandedHeight * 0.48f)
+            val halfHeight = (maxHeight / 2).coerceIn(collapsedHeight + (expandedHeight - collapsedHeight) / 4, expandedHeight)
+            val targetHeight = when (drawerDetent) {
+                BusDrawerDetent.COLLAPSED -> collapsedHeight
+                BusDrawerDetent.HALF -> halfHeight
+                BusDrawerDetent.EXPANDED -> expandedHeight
+            }
+            val density = LocalDensity.current
+            var dragPx by remember(maxHeight) { mutableFloatStateOf(0f) }
+            val desiredHeight = (targetHeight - with(density) { dragPx.toDp() }).coerceIn(collapsedHeight, expandedHeight)
+            val drawerHeight by animateDpAsState(
+                targetValue = desiredHeight,
+                animationSpec = if (animationsEnabled && dragPx == 0f) spring() else snap(),
+                label = "busDrawerHeight",
+            )
 
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(UjsSpacing.lg),
-            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = if (peekNotices.isEmpty()) UjsRadius.capsuleShape else UjsRadius.cardShape,
-                modifier = Modifier.weight(1f),
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                verticalAlignment = Alignment.Top,
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.sm),
-                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                FilledTonalIconButton(onClick = onBack, modifier = Modifier.size(UjsTouchTarget.minimum)) {
+                    Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.cd_back))
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = if (peekNotices.isEmpty()) UjsRadius.capsuleShape else UjsRadius.cardShape,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    BusMapBadge(contentState, markers)
-                    peekNotices.forEach { notice ->
-                        Text(
-                            text = notice,
-                            style = MaterialTheme.typography.bodySmall.tabularNumbers(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Column(
+                        modifier = Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                    ) {
+                        BusMapBadge(contentState, markers)
+                        if (peekNotices.isNotEmpty()) {
+                            Text(
+                                text = peekNotices.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
+                }
+
+                FilledTonalIconButton(
+                    onClick = { recenterTrigger += 1 },
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = UjsTouchTarget.minimum,
+                        minHeight = UjsTouchTarget.minimum,
+                    ),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_my_location),
+                        contentDescription = stringResource(R.string.cd_recenter_campus),
+                    )
+                }
+                FilledTonalIconButton(
+                    onClick = { viewModel.onEvent(BusUiEvent.Refresh) },
+                    enabled = state !is BusUiState.Loading && state !is BusUiState.Maintenance,
+                    modifier = Modifier.defaultMinSize(
+                        minWidth = UjsTouchTarget.minimum,
+                        minHeight = UjsTouchTarget.minimum,
+                    ),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_refresh),
+                        contentDescription = stringResource(R.string.cd_refresh),
+                    )
                 }
             }
 
-            FilledTonalIconButton(
-                onClick = { recenterTrigger += 1 },
-                modifier = Modifier.defaultMinSize(
-                    minWidth = UjsTouchTarget.minimum,
-                    minHeight = UjsTouchTarget.minimum,
-                ),
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = UjsRadius.sheetShape,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(drawerHeight.coerceIn(collapsedHeight, expandedHeight)),
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_my_location),
-                    contentDescription = stringResource(R.string.cd_recenter_campus),
-                )
-            }
-            FilledTonalIconButton(
-                onClick = { viewModel.onEvent(BusUiEvent.Refresh) },
-                modifier = Modifier.defaultMinSize(
-                    minWidth = UjsTouchTarget.minimum,
-                    minHeight = UjsTouchTarget.minimum,
-                ),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_refresh),
-                    contentDescription = stringResource(R.string.cd_refresh),
-                )
-            }
-        }
-
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = UjsRadius.sheetShape,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(animatedDrawerHeight),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                var dragAccumulated by remember { mutableFloatStateOf(0f) }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pointerInput(drawerDetent) {
-                            detectVerticalDragGestures(
-                                onDragStart = { dragAccumulated = 0f },
-                                onDragCancel = { dragAccumulated = 0f },
-                                onVerticalDrag = { _, dragAmount -> dragAccumulated += dragAmount },
-                                onDragEnd = {
-                                    when {
-                                        dragAccumulated < -48f -> drawerDetent = drawerDetent.stepUp()
-                                        dragAccumulated > 48f -> drawerDetent = drawerDetent.stepDown()
-                                    }
-                                    dragAccumulated = 0f
-                                },
-                            )
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = UjsSpacing.sm, bottom = UjsSpacing.xs)
-                            .width(UjsSpacing.xxxl)
-                            .height(UjsSpacing.xs)
-                            .clip(UjsRadius.capsuleShape)
-                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
-                    )
-
-                    Row(
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = UjsSpacing.lg),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "校内公交",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (contentState != null && contentState.boardingStops.isNotEmpty()) {
-                            TextButton(
-                                enabled = contentState.nearby.request == null,
-                                onClick = { viewModel.onEvent(BusUiEvent.LocateNearestStop) },
-                                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                            ) {
-                                Text(if (contentState.nearby.automatic) "重新定位" else "自动选站")
-                            }
-                            BoardingStopMenu(contentState) { viewModel.onEvent(BusUiEvent.SelectBoardingStop(it)) }
-                        }
-                        IconButton(
-                            onClick = {
-                                drawerDetent = when (drawerDetent) {
-                                    BusDrawerDetent.COLLAPSED -> BusDrawerDetent.HALF
-                                    BusDrawerDetent.HALF -> BusDrawerDetent.EXPANDED
-                                    BusDrawerDetent.EXPANDED -> BusDrawerDetent.COLLAPSED
-                                }
+                            .pointerInput(drawerDetent, expandedHeight, density) {
+                                val threshold = UjsSpacing.xxl.toPx()
+                                detectVerticalDragGestures(
+                                    onDragStart = { dragPx = 0f },
+                                    onDragCancel = { dragPx = 0f },
+                                    onVerticalDrag = { _, amount -> dragPx += amount },
+                                    onDragEnd = {
+                                        val next = when {
+                                            dragPx < -threshold -> drawerDetent.stepUp()
+                                            dragPx > threshold -> drawerDetent.stepDown()
+                                            else -> drawerDetent
+                                        }
+                                        if (next == BusDrawerDetent.COLLAPSED) focus.clearFocus()
+                                        drawerDetent = next
+                                        dragPx = 0f
+                                    },
+                                )
                             },
-                            modifier = Modifier.defaultMinSize(
-                                minWidth = UjsTouchTarget.minimum,
-                                minHeight = UjsTouchTarget.minimum,
-                            ),
-                        ) {
-                            Icon(
-                                painter = painterResource(
-                                    if (drawerDetent == BusDrawerDetent.EXPANDED) {
-                                        R.drawable.ic_expand_more
-                                    } else {
-                                        R.drawable.ic_expand_less
-                                    },
-                                ),
-                                contentDescription = stringResource(
-                                    if (drawerDetent == BusDrawerDetent.EXPANDED) {
-                                        R.string.cd_collapse_drawer
-                                    } else {
-                                        R.string.cd_expand_drawer
-                                    },
-                                ),
-                            )
-                        }
-                    }
-                }
-
-                when (val current = state) {
-                    BusUiState.Loading -> UjsLoadingSkeleton(itemCount = 2)
-
-                    BusUiState.Empty -> Column(
-                        modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        UjsEmptyStateView(
-                            iconRes = R.drawable.ic_directions_bus,
-                            title = "暂无校内公交数据",
-                            description = "仅显示江苏大学校内专线（博学线、求是线、明德线），请点击刷新加载校内线路。",
-                            actionLabel = "刷新校内公交",
-                            onAction = { viewModel.onEvent(BusUiEvent.Refresh) },
+                        Box(
+                            modifier = Modifier
+                                .padding(top = UjsSpacing.sm, bottom = UjsSpacing.xs)
+                                .width(UjsSpacing.xxxl)
+                                .height(UjsSpacing.xs)
+                                .clip(UjsRadius.capsuleShape)
+                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
                         )
-                        if (BuildConfig.DEBUG) {
-                            OutlinedButton(
-                                onClick = { viewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.CONTENT)) },
-                                shape = UjsRadius.capsuleShape,
-                                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = UjsSpacing.lg),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (contentState != null && contentState.boardingStops.isNotEmpty()) {
+                                Box(Modifier.weight(1f)) {
+                                    BoardingStopMenu(contentState) { viewModel.onEvent(BusUiEvent.SelectBoardingStop(it)) }
+                                }
+                                TextButton(
+                                    enabled = contentState.nearby.request == null,
+                                    onClick = { viewModel.onEvent(BusUiEvent.LocateNearestStop) },
+                                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                ) {
+                                    Text(if (contentState.nearby.automatic) "重新定位" else "自动选站")
+                                }
+                            } else {
+                                Text("校内公交", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            }
+                            IconButton(
+                                onClick = {
+                                    drawerDetent = when (drawerDetent) {
+                                        BusDrawerDetent.COLLAPSED -> BusDrawerDetent.HALF
+                                        BusDrawerDetent.HALF -> BusDrawerDetent.EXPANDED
+                                        BusDrawerDetent.EXPANDED -> {
+                                            focus.clearFocus()
+                                            BusDrawerDetent.COLLAPSED
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.defaultMinSize(
+                                    minWidth = UjsTouchTarget.minimum,
+                                    minHeight = UjsTouchTarget.minimum,
+                                ),
                             ) {
-                                Text("加载校内示例线路")
+                                Icon(
+                                    painter = painterResource(
+                                        if (drawerDetent == BusDrawerDetent.EXPANDED) {
+                                            R.drawable.ic_expand_more
+                                        } else {
+                                            R.drawable.ic_expand_less
+                                        },
+                                    ),
+                                    contentDescription = stringResource(
+                                        if (drawerDetent == BusDrawerDetent.EXPANDED) {
+                                            R.string.cd_collapse_drawer
+                                        } else {
+                                            R.string.cd_expand_drawer
+                                        },
+                                    ),
+                                )
                             }
                         }
                     }
 
-                    is BusUiState.Error -> UjsErrorStateView(
-                        error = current.error,
-                        onRetry = { viewModel.onEvent(BusUiEvent.Refresh) },
-                    )
-
-                    is BusUiState.Maintenance -> UjsMaintenanceStateView(notice = current.notice)
-
-                    is BusUiState.Content -> {
-                        if (drawerDetent != BusDrawerDetent.COLLAPSED) {
-                            current.nearby.notice?.let { notice ->
-                                Text(
-                                    text = notice,
-                                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xs),
+                    when (val current = state) {
+                        is BusUiState.Content -> {
+                            val collapsed = drawerDetent == BusDrawerDetent.COLLAPSED
+                            if (!collapsed) {
+                                OutlinedTextField(
+                                    value = current.query,
+                                    onValueChange = { viewModel.onEvent(BusUiEvent.UpdateQuery(it)) },
+                                    placeholder = { Text("搜索线路或校内站点") },
+                                    shape = UjsRadius.capsuleShape,
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                                    leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
+                                    trailingIcon = {
+                                        if (current.query.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = { viewModel.onEvent(BusUiEvent.UpdateQuery("")) },
+                                                modifier = Modifier.size(UjsTouchTarget.minimum),
+                                            ) { Icon(painterResource(R.drawable.ic_close), stringResource(R.string.cd_clear_search)) }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
                                 )
                             }
-                            OutlinedTextField(
-                                value = searchText,
-                                onValueChange = { next ->
-                                    searchText = next
-                                    viewModel.onEvent(BusUiEvent.UpdateQuery(next))
-                                },
-                                placeholder = { Text("搜索博学线、求是线、明德线或校内站点") },
-                                singleLine = true,
-                                leadingIcon = {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_search),
-                                        contentDescription = stringResource(R.string.cd_search),
-                                    )
-                                },
-                                trailingIcon = if (searchText.isNotEmpty()) {
-                                    {
-                                        IconButton(
-                                            onClick = {
-                                                searchText = ""
-                                                viewModel.onEvent(BusUiEvent.UpdateQuery(""))
-                                            },
-                                            modifier = Modifier.defaultMinSize(
-                                                minWidth = UjsTouchTarget.minimum,
-                                                minHeight = UjsTouchTarget.minimum,
-                                            ),
-                                        ) {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_close),
-                                                contentDescription = stringResource(R.string.cd_clear_search),
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    null
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
-                            )
-
-                            if (current.isCustomCatalog || current.isOfflineCached || !current.inlineNotice.isNullOrBlank()) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    shape = UjsRadius.cardShape,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xs),
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-                                    ) {
-                                        if (current.isCustomCatalog) {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.primaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                shape = UjsRadius.smallShape,
-                                            ) {
-                                                Text(
-                                                    text = "自定义标注",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
-                                                )
-                                            }
-                                        }
-                                        if (current.isOfflineCached) {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                shape = UjsRadius.smallShape,
-                                            ) {
-                                                Text(
-                                                    text = "历史缓存",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = current.inlineNotice?.takeIf { it.isNotBlank() } ?: "正在显示江苏大学校内公交线路。",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (current.lines.isEmpty()) {
-                            UjsEmptyStateView(
-                                iconRes = R.drawable.ic_directions_bus,
-                                title = if (current.query.isNotBlank()) "未找到匹配「${current.query}」的校内线路" else "暂无可用校内线路",
-                                description = "可尝试搜索博学线、求是线、明德线或“六食堂”“图书馆”“三山楼”。",
-                                actionLabel = if (current.query.isNotBlank()) "清空搜索" else "刷新",
-                                onAction = {
-                                    if (current.query.isNotBlank()) {
-                                        searchText = ""
-                                        viewModel.onEvent(BusUiEvent.UpdateQuery(""))
-                                    } else {
-                                        viewModel.onEvent(BusUiEvent.Refresh)
-                                    }
-                                },
-                            )
-                        } else {
                             LazyColumn(
                                 state = lineListState,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
                                 contentPadding = PaddingValues(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
                                 verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
                             ) {
-                                items(current.lines, key = { it.lineId }) { line ->
-                                    val expanded = current.selectedLineId == line.lineId
-                                    BusLineCard(
-                                        line = line,
-                                        expanded = expanded,
-                                        boardingStop = current.boardingStop,
-                                        onToggleExpand = {
-                                            val nextId = if (expanded) null else line.lineId
-                                            viewModel.onEvent(BusUiEvent.SelectLine(nextId))
+                                if (!collapsed) {
+                                    val notices = listOfNotNull(
+                                        current.nearby.notice,
+                                        "自定义线路".takeIf { current.isCustomCatalog },
+                                        "历史缓存".takeIf { current.isOfflineCached },
+                                        current.inlineNotice,
+                                    ).filter(String::isNotBlank)
+                                    if (notices.isNotEmpty()) item {
+                                        Text(notices.joinToString(" · "), style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                if (current.lines.isEmpty()) item {
+                                    UjsEmptyStateView(
+                                        iconRes = R.drawable.ic_directions_bus,
+                                        title = if (current.query.isNotBlank()) "没有匹配的校内线路" else "暂无可用校内线路",
+                                        description = "试试线路名称或站点，如图书馆、三山楼。",
+                                        actionLabel = if (current.query.isNotBlank()) "清空搜索" else "刷新",
+                                        onAction = {
+                                            if (current.query.isNotBlank()) viewModel.onEvent(BusUiEvent.UpdateQuery(""))
+                                            else viewModel.onEvent(BusUiEvent.Refresh)
                                         },
                                     )
                                 }
+                                items(current.lines, key = { it.lineId }) { line ->
+                                    val expanded = current.selectedLineId == line.lineId
+                                    BusLineCard(line, expanded, current.boardingStop) {
+                                        if (collapsed) drawerDetent = BusDrawerDetent.HALF
+                                        viewModel.onEvent(BusUiEvent.SelectLine(if (expanded) null else line.lineId))
+                                    }
+                                }
+                            }
+                        }
+                        else -> Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            when (current) {
+                                BusUiState.Loading -> UjsLoadingSkeleton(itemCount = 2)
+                                BusUiState.Empty -> {
+                                    UjsEmptyStateView(R.drawable.ic_directions_bus, "暂无校内公交数据", "刷新后查看校内线路。",
+                                        actionLabel = "刷新校内公交", onAction = { viewModel.onEvent(BusUiEvent.Refresh) })
+                                    if (BuildConfig.DEBUG) {
+                                        OutlinedButton(onClick = { viewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.CONTENT)) },
+                                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum)) {
+                                            Text("加载校内示例线路")
+                                        }
+                                    }
+                                }
+                                is BusUiState.Error -> UjsErrorStateView(current.error, { viewModel.onEvent(BusUiEvent.Refresh) })
+                                is BusUiState.Maintenance -> UjsMaintenanceStateView(current.notice)
+                                is BusUiState.Content -> Unit
                             }
                         }
                     }
@@ -611,6 +538,8 @@ private fun BusMapBadge(content: BusUiState.Content?, markers: List<VehicleMarke
             },
             style = MaterialTheme.typography.labelLarge,
             color = colors.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     } else {
         Row(
@@ -682,12 +611,12 @@ private fun BusLineCard(
         else -> "暂无定位"
     }
     val detail = listOfNotNull(
-        online?.takeIf { arrival != null },
+        online?.takeIf { expanded && arrival != null },
         line.etaText?.takeIf { hasLiveData }
             ?: line.vehicles.firstOrNull { it.isLive && arrival == null }?.let { "${it.reportedTime} 上报" },
     ).joinToString(" · ")
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = if (expanded) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
         shape = UjsRadius.cardShape,
         modifier = Modifier
             .fillMaxWidth()
@@ -695,7 +624,7 @@ private fun BusLineCard(
             .clickable(onClick = onToggleExpand),
     ) {
         Column(
-            modifier = Modifier.padding(UjsSpacing.lg),
+            modifier = Modifier.padding(if (expanded) UjsSpacing.lg else UjsSpacing.md),
             verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
         ) {
             Row(
@@ -724,7 +653,7 @@ private fun BusLineCard(
                 ) {
                     Text(
                         text = headline,
-                        style = MaterialTheme.typography.titleSmall.tabularNumbers(),
+                        style = MaterialTheme.typography.titleMedium.tabularNumbers(),
                         color = if (hasLiveData) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (detail.isNotEmpty()) {

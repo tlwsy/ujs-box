@@ -1,0 +1,229 @@
+import SwiftUI
+@preconcurrency import UJSBoxShared
+
+struct DashboardMetricCard: View {
+    @Environment(UjsSession.self) private var session
+    @Environment(DashboardSnapshot.self) private var dashboard
+    let route: UjsSession.ServiceRoute
+    let title: String
+    let onLogin: () -> Void
+
+    private var isMail: Bool { route == .mail }
+    private var load: DashboardSnapshot.Load { isMail ? dashboard.mailLoad : dashboard.volunteerLoad }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            NavigationLink(value: route) {
+                VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                    Label(title, systemImage: isMail ? "envelope" : "heart")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(.tint)
+                    if isMail, let mail = dashboard.mail {
+                        mailSummary(mail)
+                    } else if !isMail, let volunteer = dashboard.volunteer, let summary = volunteer.summary {
+                        volunteerSummary(summary, latest: volunteer.latestActivity)
+                    } else if load.busy {
+                        UjsLoadingSkeletonView(count: 1)
+                    } else if load.error == nil && !dashboard.offline {
+                        Label(isMail ? "暂无邮件" : "暂无志愿记录", systemImage: "tray")
+                    }
+                    if load.refreshing { Text("更新中…").font(.caption).foregroundStyle(.secondary) }
+                }
+                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if let error = load.error, !dashboard.offline {
+                DashboardIssue(error: error, onLogin: onLogin) { ignore in
+                    if !isMail {
+                        session.volunteerViewModel.refresh(ignore: ignore)
+                    } else if ignore {
+                        session.mailViewModel.retryHeadlineIgnoringVpn()
+                    } else {
+                        session.mailViewModel.refreshHeadline()
+                    }
+                }
+            } else if dashboard.offline && (isMail ? dashboard.mail == nil : dashboard.volunteer?.summary == nil) {
+                Text("暂无离线缓存").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .monospacedDigit()
+        .privacySensitive()
+        .dashboardCard()
+    }
+
+    @ViewBuilder private func mailSummary(_ mail: MailHeadlineSnapshot) -> some View {
+        metric(String(mail.totalUnread), unit: "封未读")
+        if mail.latestMessages.isEmpty {
+            Text("暂无近期邮件").font(.footnote).foregroundStyle(.secondary)
+        } else {
+            ForEach(mail.latestMessages.prefix(2), id: \.mailId) { message in
+                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                    Text(message.senderName.isEmpty ? "未署名" : message.senderName)
+                        .font(.footnote.weight(.medium)).lineLimit(1)
+                    Text(message.subject.isEmpty ? "无主题" : message.subject)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        if mail.fromCache || dashboard.offline { cacheNotice }
+    }
+
+    @ViewBuilder private func volunteerSummary(_ summary: VolunteerSummary, latest: VolunteerActivity?) -> some View {
+        metric(summary.totalHours, unit: "小时")
+        ProgressView(value: min(max(summary.progress, 0), 1))
+            .accessibilityLabel("志愿目标进度")
+            .accessibilityValue(Double(summary.progress).formatted(.percent.precision(.fractionLength(0))))
+        Text("目标 \(summary.goalHours) 小时 · \(summary.activityCount) 项")
+            .font(.footnote).foregroundStyle(.secondary)
+        if let latest {
+            Text(latest.title).font(.footnote).lineLimit(2)
+        } else if summary.activityCount == 0 {
+            Text("暂无志愿记录").font(.footnote).foregroundStyle(.secondary)
+        }
+        if summary.unparsedCount > 0 {
+            Text("\(summary.unparsedCount) 项时长待核对").font(.caption).foregroundStyle(UjsSemanticColors.warningTint)
+        }
+        if summary.fromCache { cacheNotice }
+    }
+
+    private func metric(_ value: String, unit: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: UjsSpacing.xs) {
+            Text(value).font(.title.bold())
+            Text(unit).font(.footnote)
+        }
+    }
+
+    private var cacheNotice: some View {
+        Label("离线缓存", systemImage: "clock").font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+struct DashboardIssue: View {
+    let error: DomainError
+    let onLogin: () -> Void
+    let retry: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+            switch onEnum(of: error) {
+            case .authExpired:
+                Text("校内登录已过期")
+                Button(action: onLogin) { action("重新登录") }
+            case .vpnConflict:
+                Text("校内服务暂不可达，请检查 VPN 或代理。")
+                Button { retry(false) } label: { action("重试") }
+                Button { retry(true) } label: { action("忽略并继续尝试") }
+            default:
+                Text(domainErrorMessage(error))
+                Button { retry(false) } label: { action("重试") }
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .buttonStyle(.borderless)
+    }
+
+    private func action(_ text: String) -> some View {
+        Text(text).foregroundStyle(.tint)
+            .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+    }
+}
+
+struct DashboardCourseCard: View {
+    @Environment(UjsSession.self) private var session
+    @Environment(DashboardSnapshot.self) private var dashboard
+    let onLogin: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            if let state = dashboard.academic {
+                switch onEnum(of: state) {
+                case .loading: UjsLoadingSkeletonView(count: 1)
+                case .empty:
+                    Button { session.open(.academic) } label: {
+                        Label("暂无课表 · 前往教务", systemImage: "calendar")
+                            .frame(minHeight: UjsTouchTarget.minimum)
+                    }
+                case .error(let value):
+                    Label("今日课程", systemImage: "calendar").font(.headline)
+                    DashboardIssue(error: value.error, onLogin: onLogin) { _ in
+                        session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
+                    }
+                case .vpnConflict(let value):
+                    UjsVpnConflictStateView(error: value.error, onRetry: {
+                        session.academicViewModel.onEvent(event: AcademicUiEventRetryAfterVpnConflict.shared)
+                    }, onIgnoreAndContinue: {
+                        session.academicViewModel.onEvent(event: AcademicUiEventIgnoreVpnConflictAndRetry.shared)
+                    })
+                case .content(let content):
+                    Button {
+                        session.open(.academic)
+                        session.academicViewModel.onEvent(event: AcademicUiEventJumpToToday.shared)
+                    } label: {
+                        course(content)
+                    }
+                    .buttonStyle(.plain)
+                    if content.needsReauth {
+                        Button(action: onLogin) { Text("重新登录").frame(minHeight: UjsTouchTarget.minimum) }
+                    }
+                }
+            } else {
+                UjsLoadingSkeletonView(count: 1)
+            }
+        }
+        .monospacedDigit()
+        .privacySensitive()
+        .dashboardCard()
+    }
+
+    private func course(_ content: AcademicUiStateContent) -> some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            HStack {
+                Label("今日课程", systemImage: "calendar").font(.headline).foregroundStyle(.tint)
+                Spacer()
+                if let week = content.currentRealWeek { Text("第 \(week.intValue) 周").font(.subheadline) }
+                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+            }
+            if let summary = content.todaySummary {
+                if summary.phase == .finished {
+                    Text("今日 \(summary.totalCountToday) 项日程已结束").font(.title3.bold())
+                } else if let item = summary.course, summary.phase != .noClassToday {
+                    Text(summary.displayTitle.isEmpty ? item.title : summary.displayTitle).font(.title2.bold())
+                    if let slot = summary.clockSlot {
+                        Text("\(slot.startText) – \(slot.endText)  \(item.room)").font(.subheadline)
+                    } else if !item.room.isEmpty {
+                        Text(item.room).font(.subheadline)
+                    }
+                    if let window = summary.liveWindow {
+                        let ongoing = summary.phase == .ongoing
+                        let end = Date(timeIntervalSince1970: TimeInterval(ongoing ? window.endEpochSeconds : window.startEpochSeconds))
+                        TimelineView(.everyMinute) { context in
+                            let minutes = max(0, Int(ceil(end.timeIntervalSince(context.date) / 60)))
+                            Text(ongoing ? "进行中 · 还有 \(minutes) 分钟结束" : "下一项 · \(minutes) 分钟后开始")
+                                .font(.subheadline.weight(.medium)).foregroundStyle(.tint)
+                        }
+                        .task(id: end) {
+                            let delay = end.timeIntervalSinceNow
+                            if delay > 0 {
+                                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                            }
+                            guard !Task.isCancelled else { return }
+                            session.academicViewModel.onEvent(event: AcademicUiEventRefreshTimeOutputs.shared)
+                        }
+                    }
+                } else {
+                    Label("今天没有课程", systemImage: "sun.max").font(.title3)
+                }
+            } else {
+                Text("暂无今日日程").foregroundStyle(.secondary)
+            }
+            if content.isRefreshing { Text("正在同步课表…").font(.caption) }
+            else if content.isOfflineCached { Text("离线课表").font(.caption).foregroundStyle(.secondary) }
+            if let notice = content.inlineNotice, !notice.isEmpty {
+                Text(notice).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}

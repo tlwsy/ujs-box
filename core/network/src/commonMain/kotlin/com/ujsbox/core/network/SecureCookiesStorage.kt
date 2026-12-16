@@ -15,11 +15,16 @@ import kotlinx.serialization.json.Json
 data class StoredCookieTiming(val serverUpdatedAtMillis: Long, val remainingMillis: Long?)
 
 class SecureCookiesStorage(
-    private val secureStorage: SecureStorage, val storageNamespace: StorageNamespace,
+    private val secureStorage: SecureStorage?, val storageNamespace: StorageNamespace,
     private val key: String = "http_cookies", private val clockMillis: () -> Long = { GMTDate().timestamp },
     private val sharedCookieDomains: Set<String> = emptySet(),
     private val persistSessionCookiesTtlMillis: Long? = null,
 ) : CookiesStorage {
+    init {
+        // Only isolated feature jars may opt out of persistence. The authentication jar must
+        // always have system-backed storage in production.
+        require(secureStorage != null || storageNamespace in setOf(StorageNamespace.VOLUNTEER, StorageNamespace.MAIL))
+    }
     @Serializable private data class Entry(val name: String, val value: String, val encoding: String,
         val domain: String, val hostOnly: Boolean, val path: String, val secure: Boolean,
         val httpOnly: Boolean, val expires: Long?, val serverUpdatedAtMillis: Long = 0L) {
@@ -30,13 +35,15 @@ class SecureCookiesStorage(
     private val revision = MutableStateFlow(0L)
     val changes = revision.asStateFlow()
     private var entries: List<Entry>? = null
-    private fun current(): List<Entry> = (entries ?: secureStorage.read(storageNamespace, key)?.let {
+    private fun current(): List<Entry> = (entries ?: secureStorage?.read(storageNamespace, key)?.let {
         Json.decodeFromString<List<Entry>>(it)
     }.orEmpty()).also { entries = it }
     private fun replace(next: List<Entry>) {
-        val persistent = next.filter { it.expires != null }
-        if (persistent.isEmpty()) secureStorage.delete(storageNamespace, key)
-        else secureStorage.write(storageNamespace, key, Json.encodeToString(persistent))
+        if (secureStorage != null) {
+            val persistent = next.filter { it.expires != null }
+            if (persistent.isEmpty()) secureStorage.delete(storageNamespace, key)
+            else secureStorage.write(storageNamespace, key, Json.encodeToString(persistent))
+        }
         entries = next
         revision.value++
     }
@@ -88,7 +95,8 @@ class SecureCookiesStorage(
     suspend fun clear() = mutex.withLock {
         entries = emptyList()
         revision.value++
-        secureStorage.delete(storageNamespace, key)
+        secureStorage?.delete(storageNamespace, key)
+        Unit
     }
     override fun close() = Unit
 }

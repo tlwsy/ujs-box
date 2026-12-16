@@ -4,13 +4,19 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -22,9 +28,11 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -33,6 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
@@ -47,12 +57,16 @@ import com.ujsbox.feature.bus.BusDiagnostics
 import com.ujsbox.feature.bus.BusPreset
 import com.ujsbox.feature.bus.BusUiEvent
 import com.ujsbox.feature.bus.BusUiState
+import com.ujsbox.feature.mail.MailPreset
+import com.ujsbox.feature.mail.MailPreview
 import com.ujsbox.feature.pangguai.PangguaiPreset
 import com.ujsbox.feature.pangguai.PangguaiUiEvent
 import com.ujsbox.feature.portal.PortalPreset
 import com.ujsbox.feature.portal.PortalUiEvent
 import com.ujsbox.feature.quzhi.WaterPreset
 import com.ujsbox.feature.quzhi.WaterSessionUiEvent
+import com.ujsbox.feature.volunteer.VolunteerPreset
+import com.ujsbox.feature.volunteer.VolunteerPreview
 import com.ujsbox.schoolauth.CampusAuthPreset
 import com.ujsbox.schoolauth.CampusAuthUiEvent
 
@@ -274,6 +288,7 @@ internal fun DeveloperPanel.Content() {
         }
 
         DeveloperTab.PRESETS -> {
+            CampusSampleEntries()
             PanelVisibilitySwitch(developerModeEnabled, onToggleDeveloperMode)
 
             PresetSection("校内认证 (CampusAuth)", CampusAuthPreset.entries.map { it.name }) { name ->
@@ -340,6 +355,100 @@ internal fun DeveloperPanel.Content() {
                             },
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+private enum class SampleService(val title: String) {
+    VOLUNTEER("志愿时长"), MAIL("校园邮箱"),
+}
+
+private enum class SamplePreset(val label: String, val volunteer: VolunteerPreset, val mail: MailPreset) {
+    CONTENT("内容", VolunteerPreset.CONTENT, MailPreset.CONTENT),
+    LOADING("加载中", VolunteerPreset.LOADING, MailPreset.LOADING),
+    EMPTY("空数据", VolunteerPreset.EMPTY, MailPreset.EMPTY),
+    ERROR("错误", VolunteerPreset.ERROR, MailPreset.ERROR),
+    VPN_CONFLICT("VPN 冲突", VolunteerPreset.VPN_CONFLICT, MailPreset.VPN_CONFLICT),
+    OFFLINE("离线", VolunteerPreset.OFFLINE, MailPreset.OFFLINE),
+}
+
+@Composable
+private fun CampusSampleEntries() {
+    var opened by remember { mutableStateOf<SampleService?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+        Text("独立示例 · 不影响真实账号", style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
+            SampleService.entries.forEach { service ->
+                FilledTonalButton(
+                    onClick = { opened = service },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) { Text(service.title) }
+            }
+        }
+    }
+    opened?.let { service ->
+        key(service) { CampusSampleDialog(service) { opened = null } }
+    }
+}
+
+@Composable
+private fun CampusSampleDialog(service: SampleService, close: () -> Unit) {
+    val volunteer = remember { if (service == SampleService.VOLUNTEER) VolunteerPreview() else null }
+    val mail = remember { if (service == SampleService.MAIL) MailPreview() else null }
+    var preset by remember { mutableStateOf(SamplePreset.CONTENT) }
+    var expanded by remember { mutableStateOf(false) }
+    fun select(next: SamplePreset) {
+        volunteer?.select(next.volunteer)
+        mail?.select(next.mail)
+        preset = next
+    }
+    DisposableEffect(service) {
+        select(SamplePreset.CONTENT)
+        onDispose {
+            volunteer?.close()
+            mail?.close()
+        }
+    }
+    val inbox = mail?.viewModel?.state?.collectAsStateWithLifecycle()?.value
+    val reading = inbox?.detail != null || inbox?.detailLoading == true
+    Dialog(
+        onDismissRequest = { if (reading) mail.viewModel.closeMessage() else close() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = UjsSpacing.md),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (reading) {
+                        TextButton(onClick = { mail.viewModel.closeMessage() }) { Text("返回") }
+                    }
+                    Text("${service.title}示例", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    Box {
+                        TextButton(onClick = { expanded = true }) { Text("预设：${preset.label}") }
+                        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                            SamplePreset.entries.forEach { option ->
+                                DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                                    expanded = false
+                                    select(option)
+                                })
+                            }
+                        }
+                    }
+                    TextButton(onClick = close) { Text("关闭") }
+                }
+                // Keep pending confirmations and scroll state local to the selected preset.
+                key(preset) {
+                    if (volunteer != null) VolunteerScreen(volunteer.viewModel) { select(SamplePreset.CONTENT) }
+                    if (mail != null) MailScreen(
+                        viewModel = mail.viewModel,
+                        onLogin = { select(SamplePreset.CONTENT) },
+                        allowsWebmail = false,
+                    )
                 }
             }
         }

@@ -204,7 +204,7 @@ internal class PangguaiAlarms(private val context: Context) {
                 return
             }
             val openApp = PendingIntent.getActivity(
-                context, 0, Intent(context, MainActivity::class.java)
+                context, 0, Intent(Intent.ACTION_VIEW, Uri.parse("ujsbox://laundry"), context, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE,
             )

@@ -1,8 +1,10 @@
 package com.ujsbox.app.design
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -35,6 +37,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import com.ujsbox.app.R
 import com.ujsbox.core.common.DomainError
@@ -46,7 +52,7 @@ import com.ujsbox.core.common.MaintenanceNotice
 fun DomainError.toReadableMessage(): String = when (this) {
     DomainError.NetworkUnavailable -> "当前网络连接不可用，请检查校园网或移动数据。"
     DomainError.Timeout -> "请求响应超时，请稍后再试。"
-    is DomainError.HttpFailure -> "服务暂时返回异常（状态 $statusCode），请稍后重试。"
+    is DomainError.HttpFailure -> "服务暂时不可用，请稍后重试。"
     is DomainError.ParseFailure -> userMessage.ifBlank { "数据解析失败，请稍后重试。" }
     is DomainError.AuthExpired -> userMessage.ifBlank { "校园登录状态已过期，请重新登录。" }
     is DomainError.VpnConflict -> userMessage.ifBlank { "检测到当前系统网络或 VPN 可能影响校内服务访问。" }
@@ -89,6 +95,7 @@ fun UjsLoadingSkeleton(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .semantics { contentDescription = "正在加载" }
             .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
         verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
     ) {
@@ -162,7 +169,13 @@ fun UjsErrorStateView(
     StateCardScaffold(
         iconRes = R.drawable.ic_warning,
         iconTint = MaterialTheme.colorScheme.error,
-        title = "暂时无法加载",
+        title = when (error) {
+            DomainError.NetworkUnavailable -> "网络未连接"
+            DomainError.Timeout -> "连接超时"
+            is DomainError.AuthExpired -> "需要重新登录"
+            is DomainError.ParseFailure -> "暂时无法读取数据"
+            else -> "暂时无法加载"
+        },
         description = error.toReadableMessage(),
         modifier = modifier,
     ) {
@@ -235,8 +248,12 @@ fun UjsMaintenanceStateView(
         if (!url.isNullOrBlank()) {
             Button(
                 onClick = {
-                    runCatching {
+                    try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(context, "未找到可打开此服务的应用", Toast.LENGTH_SHORT).show()
+                    } catch (_: SecurityException) {
+                        Toast.makeText(context, "系统限制了跳转，请直接打开原版应用", Toast.LENGTH_SHORT).show()
                     }
                 },
                 shape = UjsRadius.capsuleShape,
@@ -281,19 +298,22 @@ private fun StateCardScaffold(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(UjsSpacing.xxl),
+                    .padding(UjsSpacing.lg),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
             ) {
-                Icon(
-                    painter = painterResource(iconRes),
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(UjsSpacing.xxxl),
-                )
+                Surface(shape = UjsRadius.capsuleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.padding(UjsSpacing.md).size(UjsSpacing.xxl),
+                    )
+                }
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center,
                 )

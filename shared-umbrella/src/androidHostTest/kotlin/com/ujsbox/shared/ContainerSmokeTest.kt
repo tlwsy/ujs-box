@@ -13,6 +13,28 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class ContainerSmokeTest {
+    @Test fun dashboardPreferencesSurviveViewModelRecreationAndDoNotClearOtherModules() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        UjsBoxCache.Schema.create(driver)
+        val cache = NamespacedCacheStore(driver)
+        try {
+            val hub = com.ujsbox.feature.portal.CampusHubViewModel(cache)
+            cache.write(StorageNamespace.ACADEMIC, "dashboard.v1", "unrelated")
+            hub.togglePin("ehall")
+            hub.togglePin("mail")
+            hub.togglePin("unknown")
+            hub.toggleCard("bus")
+            hub.move("volunteer", -1)
+            hub.search("志愿")
+            assertEquals("volunteer", hub.state.value.groups.single().services.single().key)
+            val restored = com.ujsbox.feature.portal.CampusHubViewModel(cache).state.value
+            assertEquals(listOf("ehall", "mail"), restored.pinned.map { it.key })
+            assertEquals("volunteer", restored.cards.first().key)
+            assertFalse(restored.cards.single { it.key == "bus" }.visible)
+            assertTrue(restored.query.isEmpty())
+            assertEquals("unrelated", cache.read(StorageNamespace.ACADEMIC, "dashboard.v1"))
+        } finally { cache.close() }
+    }
     @Test fun clientsAndCookiesAreIsolated() = runBlocking {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         UjsBoxCache.Schema.create(driver)
