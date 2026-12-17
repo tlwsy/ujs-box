@@ -127,7 +127,12 @@ internal object MailProtocolParser {
             else -> return emptyList()
         }
         return records(key, "attach", "attachment").map { file ->
-            MailAttachment(file.text("name", "filename", "DATA") ?: invalid(), file.text("size", "filesize").orEmpty())
+            val name = file.text("name", "filename", "DATA") ?: "未命名附件"
+            val size = file.text("size", "filesize").orEmpty()
+            // Ignore all links in the payload. Resolve identifiers only against this message.
+            val id = file.text("id", "attachid")?.takeIf { it.length <= 256 && it.none(Char::isISOControl) }
+            MailAttachment(if (safeMailName(name)) name else "附件.bin",
+                if (size.toLongOrNull() != null) "$size B" else size, id)
         }
     }
 

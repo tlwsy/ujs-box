@@ -109,6 +109,12 @@ class MailViewModel internal constructor(
     fun editRecipient(value: String) = onEvent(MailUiEvent.EditDraft(recipient = value))
     fun editSubject(value: String) = onEvent(MailUiEvent.EditDraft(subject = value))
     fun editBody(value: String) = onEvent(MailUiEvent.EditDraft(body = value))
+    fun addFile(draft: MailDraft, name: String, bytes: ByteArray) = onEvent(MailUiEvent.AddFile(draft, name, bytes))
+    fun removeFile(file: MailFile) = onEvent(MailUiEvent.RemoveFile(file))
+    fun fileIssue(draft: MailDraft, message: String) = onEvent(MailUiEvent.FileIssue(draft, message))
+    fun downloadFile(attachment: MailAttachment) = onEvent(MailUiEvent.Download(attachment))
+    fun finishDownload(file: MailFile, saved: Boolean) = onEvent(MailUiEvent.FinishDownload(file, saved))
+    fun cancelDownload(file: MailFile) = onEvent(MailUiEvent.FinishDownload(file, null))
     fun send(confirmed: MailDraft, ignore: Boolean) = dispatch(MailUiEvent.Send(confirmed, ignore), ignore)
     fun discardDraft() = onEvent(MailUiEvent.DiscardDraft)
     fun dismissFeedback() = onEvent(MailUiEvent.DismissFeedback)
@@ -131,6 +137,15 @@ class MailViewModel internal constructor(
                         dirty = true,
                         error = null,
                     ))
+                }
+                is MailUiEvent.AddFile -> if (!draft.unconfirmed && event.draft === draft) {
+                    screen.value = before.copy(draft = draft.attach(event.name, event.bytes))
+                }
+                is MailUiEvent.RemoveFile -> if (!draft.unconfirmed && event.file in draft.files) {
+                    screen.value = before.copy(draft = draft.copy(files = draft.files - event.file, fileIssue = "", error = null))
+                }
+                is MailUiEvent.FileIssue -> if (!draft.unconfirmed && event.draft === draft) {
+                    screen.value = before.copy(draft = draft.copy(fileIssue = event.message))
                 }
                 is MailUiEvent.Send -> {
                     if (event.confirmed !== draft || draft.unconfirmed || draft.validation.isNotEmpty()) return
@@ -157,9 +172,21 @@ class MailViewModel internal constructor(
         when (event) {
             MailUiEvent.DismissFeedback -> { screen.value = before.copy(feedback = ""); return }
             MailUiEvent.CloseMessage -> {
-                if (before.detailLoading) operation?.cancel()
-                if (retry is MailUiEvent.OpenMessage) retry = null
-                screen.value = before.copy(detail = null, detailLoading = false)
+                if (before.detailLoading || before.downloading != null) operation?.cancel()
+                val downloadFailed = retry is MailUiEvent.Download
+                if (retry is MailUiEvent.OpenMessage || downloadFailed) retry = null
+                screen.value = before.copy(detail = null, detailLoading = false, download = null, downloading = null,
+                    error = if (downloadFailed) null else before.error,
+                    busy = before.busy && before.downloading == null && before.download == null)
+                return
+            }
+            is MailUiEvent.FinishDownload -> {
+                if (event.file !== before.download) return
+                screen.value = before.copy(download = null, busy = false, feedback = when (event.saved) {
+                    true -> "附件已保存"
+                    false -> "附件保存失败，请检查存储空间或选择其他位置"
+                    null -> ""
+                })
                 return
             }
             is MailUiEvent.UpdateSearchQuery -> {
@@ -175,7 +202,7 @@ class MailViewModel internal constructor(
             }
             else -> Unit
         }
-        if (operation?.isActive == true) return
+        if (operation?.isActive == true || before.download != null) return
         val context = owner ?: return
         if (context != repo.current()) return
         if (!context.active) {
@@ -207,6 +234,15 @@ class MailViewModel internal constructor(
                     screen.update { it.copy(detail = detail, detailLoading = false) }
                     if (envelope.isUnread) mutate(context, envelope.mailId, MailChange.READ, ignore, automatic = true)
                 }
+                is MailUiEvent.Download -> {
+                    val detail = before.detail ?: return@runOperation
+                    if (event.attachment !in detail.attachments || before.fromCache) return@runOperation
+                    screen.value = before.copy(downloading = event.attachment, busy = true, error = null, feedback = "")
+                    val file = withContext(worker) { repo.download(context, ignore, detail.envelope, event.attachment) }
+                    if (context == repo.current() && screen.value.detail === detail) {
+                        screen.update { it.copy(downloading = null, download = file) }
+                    }
+                }
                 is MailUiEvent.ToggleRead -> mutate(context, event.id, MailChange.READ, ignore)
                 is MailUiEvent.ToggleStar -> mutate(context, event.id, MailChange.STAR, ignore)
                 is MailUiEvent.DeleteMessage -> mutate(context, event.id, MailChange.DELETE, ignore)
@@ -233,9 +269,9 @@ class MailViewModel internal constructor(
                     screen.update { it.copy(busy = false, draft = it.draft?.copy(error = error)) }
                     return@launch
                 }
-                if (error is DomainError.VpnConflict && event !is MailUiEvent.DeleteMessage &&
+                if (event is MailUiEvent.Download || error is DomainError.VpnConflict && event !is MailUiEvent.DeleteMessage &&
                     event !is MailUiEvent.ToggleStar && event !is MailUiEvent.ToggleRead) retry = event
-                screen.update { it.copy(error = error, loading = false, refreshing = false, busy = false, detailLoading = false) }
+                screen.update { it.copy(error = error, loading = false, refreshing = false, busy = false, detailLoading = false, downloading = null) }
             } finally {
                 if (isActive) searching = false
             }

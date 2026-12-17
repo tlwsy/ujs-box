@@ -13,6 +13,13 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -48,6 +55,7 @@ internal fun MailDetailScreen(
 ) {
     val mail = detail.envelope
     key(mail.mailId) {
+        state.download?.let { SaveMailFile(it, viewModel) }
         Column(Modifier.fillMaxSize()) {
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 // Bound the independently scrollable header so a long recipient list cannot hide the body.
@@ -55,7 +63,7 @@ internal fun MailDetailScreen(
                 Column(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxWidth().heightIn(max = headerLimit).verticalScroll(rememberScrollState())) {
                         state.error?.let { CampusRecordError(it, onLogin, viewModel::refresh) }
-                        MailHeader(detail)
+                        MailHeader(detail, state, viewModel)
                     }
                     if (state.busy || state.refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
                     MailBody(detail, Modifier.fillMaxWidth().weight(1f))
@@ -81,7 +89,38 @@ internal fun MailDetailScreen(
 }
 
 @Composable
-private fun MailHeader(detail: MailDetail) {
+private fun SaveMailFile(file: MailFile, model: MailViewModel) {
+    val scope = rememberCoroutineScope()
+    val resolver = LocalContext.current.contentResolver
+    val type = remember(file) {
+        android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.name.substringAfterLast('.', "").lowercase())
+            ?: "application/octet-stream"
+    }
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(type)) { uri ->
+        if (uri == null) model.cancelDownload(file)
+        else scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    require(uri.scheme == "content")
+                    checkNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(file.copyBytes()) }
+                }
+                model.finishDownload(file, true)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { model.finishDownload(file, false) }
+        }
+    }
+    var launched by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(file) {
+        if (!launched) {
+            launched = true
+            try { saver.launch(file.name) }
+            catch (_: ActivityNotFoundException) { model.finishDownload(file, false) }
+        }
+    }
+}
+
+@Composable
+private fun MailHeader(detail: MailDetail, state: MailUiState, model: MailViewModel) {
     val mail = detail.envelope
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
@@ -131,6 +170,14 @@ private fun MailHeader(detail: MailDetail) {
                         Icon(painterResource(R.drawable.ic_attach_file), "附件", Modifier.size(UjsSpacing.xl))
                         Text(file.name.ifBlank { "未命名附件" }, Modifier.weight(1f), style = type.bodyMedium)
                         Text(file.sizeLabel, style = type.labelMedium.tabularNumbers(), color = colors.onSurfaceVariant)
+                        TextButton(onClick = { model.downloadFile(file) }, enabled = file.downloadable && state.canOperate,
+                            modifier = Modifier.heightIn(min = UjsTouchTarget.minimum)) {
+                            Text(when {
+                                !file.downloadable -> "暂不可用"
+                                state.downloading === file -> "下载中…"
+                                else -> "下载"
+                            })
+                        }
                     }
                 }
             }

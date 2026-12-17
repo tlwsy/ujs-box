@@ -33,11 +33,17 @@ private class MailFake : CampusSessionClient {
     var frames = 0
     var posts = 0
     var sendRequests = 0
+    val uploads = mutableListOf<String>()
+    var uploadError = false
+    var sentWithFile = true
+    var downloadGate: CompletableDeferred<Unit>? = null
+    var downloads = 0
+    var includeFile = false
     var sendGate: CompletableDeferred<Unit>? = null
     var sentForm: Map<String, String>? = null
     var sentId = "new"
     var sentTo = "reader@example.invalid"
-    var sendPage = """<form action="/cgi-bin/compose_send" method="post"><textarea name="content__html"></textarea></form>"""
+    var sendPage = """<form action="/cgi-bin/compose_send" method="post"><input name="cattachelist"><textarea name="content__html"></textarea></form>"""
     var search: String? = null
     override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) {
         validations++
@@ -70,8 +76,10 @@ private class MailFake : CampusSessionClient {
             url.parameters["folderid"] == "2" -> {
                 val id = if (sentForm == null) "old" else sentId
                 val subject = sentForm?.get("subject") ?: "fixture"
-                """{"mails":[{"items":[{"item":[{"id":"$id","folderid":2,"toaddr":"$sentTo","subject":"$subject"}]}]}]}"""
+                """{"mails":[{"items":[{"item":[{"id":"$id","folderid":2,"attach":$sentWithFile,"toaddr":"$sentTo","subject":"$subject"}]}]}]}"""
             }
+            url.encodedPath.endsWith("readmail") && includeFile ->
+                """{"mail":[{"content":[{"DATA":"example"}],"attachlist":[{"attach":[{"id":"part","name":"file.txt","url":"https://untrusted.invalid/path","size":3}]}]}]}"""
             url.encodedPath.endsWith("readmail") -> """{"mail":[{"fromaddr":"reader@example.invalid","content":[{"DATA":"<b>body-only</b>"}]}]}"""
             else -> {
                 search = url.parameters["subject"]
@@ -86,6 +94,22 @@ private class MailFake : CampusSessionClient {
             }
         }
         return CampusResponse(200, campusUrl, body, false)
+    }
+    override suspend fun uploadMailFile(url: String, name: String, bytes: ByteArray, ignore: Boolean): String {
+        assertEquals("https://mail.ujs.edu.cn/cgi-bin/upload", url.substringBefore('?'))
+        assertEquals("file", Url(url).parameters["mode"])
+        assertContentEquals(byteArrayOf(1, 2, 3), bytes)
+        uploads += name
+        return if (uploadError) "unknown" else "/data/path/part" + uploads.size
+    }
+    override suspend fun downloadMailFile(url: String, ignore: Boolean): ByteArray {
+        assertEquals("https://mail.ujs.edu.cn/cgi-bin/download", url.substringBefore('?'))
+        assertEquals("item0", Url(url).parameters["mailid"])
+        assertEquals("part", Url(url).parameters["attachid"])
+        downloads++
+        if (conflict && !ignore) throw CampusFailure(DomainError.VpnConflict("模拟网络冲突", true))
+        downloadGate?.await()
+        return byteArrayOf(1, 2, 3)
     }
     override suspend fun postMultipart(campusUrl: String, fields: Map<String, String>, ignoreVpnConflict: Boolean): CampusResponse {
         assertEquals("https://mail.ujs.edu.cn/cgi-bin/compose_send", campusUrl)
@@ -117,6 +141,97 @@ class MailTest {
         editSubject("fixture")
         editBody("private & <text>\nnext")
         return assertNotNull(state.value.draft)
+    }
+
+    @Test fun attachmentConfirmationLocksNamesAndBytesAndRejectsStalePicks() {
+        val fake = MailFake()
+        val vm = fake.vm(InMemorySecureStorage())
+        try {
+            val draft = vm.prepareLetter()
+            val data = byteArrayOf(1, 2, 3)
+            vm.addFile(draft, "报告.pdf", data)
+            vm.addFile(draft, "stale.txt", data)
+            vm.send(draft, false)
+            assertTrue(fake.uploads.isEmpty())
+            vm.addFile(assertNotNull(vm.state.value.draft), "two.txt", data)
+            data.fill(0)
+            val confirmed = assertNotNull(vm.state.value.draft)
+            assertContains(confirmed.confirmation, "报告.pdf")
+            assertFalse(confirmed.files.toString().contains("报告"))
+            vm.send(confirmed, false)
+            assertEquals(listOf("报告.pdf", "two.txt"), fake.uploads)
+            assertEquals("part1|part2", fake.sentForm?.get("cattachelist"))
+            assertNull(vm.state.value.draft)
+        } finally { vm.viewModelScope.cancel() }
+    }
+
+    @Test fun failedUploadStopsSubmissionAndAbsentSentAttachmentNeverConfirms() {
+        val fake = MailFake().apply { uploadError = true }
+        val vm = fake.vm(InMemorySecureStorage())
+        try {
+            vm.addFile(vm.prepareLetter(), "file.txt", byteArrayOf(1, 2, 3))
+            vm.send(assertNotNull(vm.state.value.draft), false)
+            assertEquals(0, fake.sendRequests)
+            val rejected = assertNotNull(vm.state.value.draft)
+            assertIs<DomainError.ParseFailure>(rejected.error)
+            fake.uploadError = false
+            fake.sentWithFile = false
+            vm.send(rejected, false)
+            val locked = assertNotNull(vm.state.value.draft)
+            assertTrue(locked.unconfirmed)
+            vm.removeFile(locked.files.single())
+            vm.send(locked, false)
+            assertSame(locked, vm.state.value.draft)
+            assertEquals(1, fake.sendRequests)
+        } finally { vm.viewModelScope.cancel() }
+    }
+
+    @Test fun filenamesLimitsAndUploadReceiptsFailClosed() {
+        val draft = MailDraft()
+        assertTrue(draft.attach("x", byteArrayOf()).files.isEmpty())
+        for (name in listOf(".hidden", "a/b", "a\\b", "a\r\nb", "a\u202eb", " ", "a\"b", "../x")) {
+            assertTrue(draft.attach(name, byteArrayOf(1)).files.isEmpty())
+        }
+        val full = (1..5).fold(draft) { d, n -> d.attach("$n.txt", byteArrayOf(1)) }
+        assertEquals(5, full.attach("extra", byteArrayOf(1)).files.size)
+        assertEquals(MAX_TOTAL - 5, full.remainingBytes)
+        assertEquals(1, draft.attach("a", byteArrayOf(1)).attach("A", byteArrayOf(2)).files.size)
+        assertTrue(draft.attach("large", ByteArray(MAX_TOTAL + 1)).files.isEmpty())
+        assertEquals("a-1", MailUpload.parse("""({"filename":"/data/a-1"})"""))
+        for (bad in listOf("/data/a|b", "/data/..", "<html>login</html>", "/data/bad\nkey",
+            """{"filename":"/data/a","filename":"/data/b"}""")) {
+            assertFailsWith<CampusFailure> { MailUpload.parse(bad) }
+        }
+    }
+
+    @Test fun downloadRequiresCurrentDetailAndNeverFollowsMessageUrls() {
+        val fake = MailFake().apply { includeFile = true }
+        val vm = fake.vm(InMemorySecureStorage())
+        try {
+            vm.openMessage("item0")
+            val part = assertNotNull(vm.state.value.detail).attachments.single()
+            vm.downloadFile(MailAttachment(part.name, "", "part"))
+            assertEquals(0, fake.downloads)
+            fake.conflict = true
+            vm.downloadFile(part)
+            assertIs<DomainError.VpnConflict>(vm.state.value.error)
+            vm.refresh(true)
+            val file = assertNotNull(vm.state.value.download)
+            assertContentEquals(byteArrayOf(1, 2, 3), file.copyBytes())
+            vm.downloadFile(part)
+            assertEquals(2, fake.downloads)
+            vm.cancelDownload(file)
+            assertNull(vm.state.value.download)
+            fake.conflict = false
+            fake.downloadGate = CompletableDeferred()
+            vm.downloadFile(part)
+            assertTrue(vm.state.value.busy)
+            vm.closeMessage()
+            fake.downloadGate?.complete(Unit)
+            assertFalse(vm.state.value.busy)
+            assertNull(vm.state.value.download)
+            assertNull(vm.state.value.detail)
+        } finally { vm.viewModelScope.cancel() }
     }
 
     @Test fun nativeReplyPrefillsOnlyTheSenderAndNeverQuotesOriginalHtml() {

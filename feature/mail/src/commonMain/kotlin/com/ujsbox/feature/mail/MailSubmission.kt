@@ -5,7 +5,9 @@ internal object MailSubmission {
     private val action = Regex("""(?i)<form\s[^>]*?\baction\s*=\s*["']?/cgi-bin/compose_send(?:["'\s>])""")
     fun hasComposer(body: String) = action.containsMatchIn(body) && "content__html" in body
 
-    fun fields(sid: String, draft: MailDraft): Map<String, String> = buildMap {
+    fun fields(sid: String, draft: MailDraft, uploads: List<String> = emptyList()): Map<String, String> = buildMap {
+        require(uploads.size == draft.files.size && uploads.distinct().size == uploads.size)
+        if (uploads.isNotEmpty()) put("cattachelist", uploads.joinToString("|"))
         put("sid", sid)
         put("s", "comm")
         put("actiontype", "send")

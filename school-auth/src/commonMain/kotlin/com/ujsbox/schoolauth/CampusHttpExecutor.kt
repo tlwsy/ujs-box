@@ -8,7 +8,9 @@ import io.ktor.client.request.*
 import io.ktor.client.request.forms.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
+import io.ktor.utils.io.readRemaining
 import kotlinx.io.IOException
+import kotlinx.io.readByteArray
 import kotlinx.coroutines.CancellationException
 
 enum class CampusNetworkMode { AUTO, CAMPUS_DIRECT, WEBVPN }
@@ -104,6 +106,46 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
         if (multipart && (httpClient.namespace != NetworkNamespace.MAIL || form.isNullOrEmpty() ||
                 form.keys.any { !it.matches(Regex("[a-zA-Z0-9_]+")) })) protocolFailure()
         return execute(url, form, mode, ignore, strictTargets = true, multipart = multipart)
+    }
+
+    // A binary request is one hop on the existing mail lease. No redirect, route replay,
+    // response logging, text conversion of files, or unbounded buffering of a chunked body.
+    internal suspend fun mailTransfer(url: String, name: String?, bytes: ByteArray?, mode: CampusNetworkMode,
+        ignore: Boolean): ByteArray {
+        val upload = bytes != null
+        val target = validateCampusTarget(url, urlRewriter)
+        val path = if (upload) "/cgi-bin/upload" else "/cgi-bin/download"
+        if (httpClient.namespace != NetworkNamespace.MAIL || !url.startsWith("https://mail.ujs.edu.cn$path?") ||
+            target.encodedPath != path || target.parameters.getAll("sid")?.singleOrNull().isNullOrBlank() ||
+            target.fragment.isNotEmpty()) protocolFailure()
+        if (bytes != null && (bytes.size !in 1..10 * 1024 * 1024 || name.isNullOrBlank() || name.length > 180 ||
+                name.any { it.isISOControl() || it in "/\\\"" })) protocolFailure()
+        val dest = if (mode == CampusNetworkMode.WEBVPN) urlRewriter.rewrite(url) else url
+        val limit = if (upload) 64 * 1024 else 20 * 1024 * 1024
+        fun invalid(): Nothing = throw CampusFailure(DomainError.ParseFailure(
+            if (upload) "附件上传失败，邮件未发送" else "无法下载附件，请检查文件是否过期或超过 20 MB"))
+        try {
+            val request = if (bytes != null) httpClient.client.preparePost(dest) {
+                header("X-QQMAIL-FILENAME", name!!.encodeURLParameter())
+                contentType(ContentType.Application.OctetStream)
+                setBody(bytes)
+            } else httpClient.client.prepareGet(dest)
+            return request.execute { response ->
+                if (response.status.value in listOf(401, 403)) throw CampusFailure(DomainError.AuthExpired("校园邮箱会话已过期"))
+                if (response.status.value != 200 || (response.contentLength() ?: 0L) > limit) invalid()
+                if (!upload && (response.headers[HttpHeaders.ContentDisposition].isNullOrBlank() ||
+                    response.contentType()?.match(ContentType.Text.Html) == true)) invalid()
+                val result = response.bodyAsChannel().readRemaining(limit.toLong() + 1).readByteArray()
+                if (result.size !in 1..limit) invalid()
+                result
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: IOException) {
+            if (vpnProbe.assess(CampusReachabilityResult.UNREACHABLE, signalProvider.currentSignal(), ignore) ==
+                VpnConflictVerdict.POSSIBLE_CONFLICT) throw VpnConflictException(true)
+            throw CampusFailure(if (e is HttpRequestTimeoutException || e is io.ktor.client.network.sockets.ConnectTimeoutException ||
+                e is io.ktor.client.network.sockets.SocketTimeoutException) DomainError.Timeout else DomainError.NetworkUnavailable)
+        }
     }
 
     private suspend fun execute(campusUrl: String, form: Map<String, String>?, mode: CampusNetworkMode, ignore: Boolean,

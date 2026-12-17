@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 @preconcurrency import UJSBoxShared
 
 struct MailComposer: View {
@@ -7,11 +8,22 @@ struct MailComposer: View {
     @State private var confirm: MailDraft?
     @State private var ignoreConflict = false
     @State private var discard = false
+    @State private var selecting = false
+    @State private var importing = false
 
     var body: some View {
         NavigationStack {
             if let state, let draft = state.draft {
                 editor(draft, sending: state.busy)
+                    .fileImporter(isPresented: $selecting, allowedContentTypes: [.data]) { result in
+                        switch result {
+                        case .success(let url): importFile(url, into: draft)
+                        case .failure(let error):
+                            if (error as? CocoaError)?.code != .userCancelled {
+                                model.fileIssue(draft: draft, message: "无法读取文件，请重新选择")
+                            }
+                        }
+                    }
             } else {
                 UjsLoadingSkeletonView().accessibilityLabel("正在准备邮件")
             }
@@ -29,7 +41,7 @@ struct MailComposer: View {
             Button("确认发送") { model.send(confirmed: draft, ignore: ignoreConflict) }
             Button("取消", role: .cancel) {}
         } message: { draft in
-            Text("收件人：\(draft.recipient)\n主题：\(draft.subject)")
+            Text(draft.confirmation)
         }
         .confirmationDialog("放弃这封邮件？", isPresented: $discard, titleVisibility: .visible) {
             Button("放弃", role: .destructive) { model.discardDraft() }
@@ -63,12 +75,34 @@ struct MailComposer: View {
             } footer: {
                 if draft.dirty && !draft.validation.isEmpty { Text(draft.validation) }
             }
-            .disabled(sending || draft.unconfirmed)
+            .disabled(sending || draft.unconfirmed || importing)
+            Section("附件") {
+                ForEach(draft.files, id: \.name) { file in
+                    HStack {
+                        Label(file.name, systemImage: "paperclip")
+                        Spacer()
+                        Text(file.sizeLabel).foregroundStyle(.secondary).monospacedDigit()
+                        Button("移除", role: .destructive) { model.removeFile(file: file) }
+                            .buttonStyle(.borderless).frame(minHeight: UjsTouchTarget.minimum)
+                    }
+                }
+                if !draft.fileIssue.isEmpty {
+                    Text(draft.fileIssue).foregroundStyle(.red)
+                    Button("忽略并继续") { model.fileIssue(draft: draft, message: "") }
+                }
+                if importing {
+                    ProgressView("正在读取附件…")
+                } else {
+                    Button("添加附件", systemImage: "paperclip") { selecting = true }
+                        .disabled(draft.files.count >= 5 || draft.remainingBytes == 0)
+                }
+            }
+            .disabled(sending || draft.unconfirmed || importing)
             if let url = URL(string: "https://mail.ujs.edu.cn/") {
                 Section {
                     Link("在浏览器打开校园邮箱", destination: url).disabled(sending)
                 } footer: {
-                    Text("仅发送填写的文字，不附原邮件。网页版需单独登录，不会带入草稿。")
+                    Text("最多 5 个附件，合计 10 MB。确认发送后才上传，不附原信及其附件。网页版需单独登录。")
                 }
             }
         }
@@ -83,7 +117,33 @@ struct MailComposer: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("发送") { review(draft) }
-                    .disabled(sending || draft.unconfirmed || !draft.validation.isEmpty)
+                    .disabled(sending || importing || draft.unconfirmed || !draft.validation.isEmpty)
+            }
+        }
+    }
+
+    private func importFile(_ url: URL, into draft: MailDraft) {
+        importing = true
+        let limit = Int(draft.remainingBytes)
+        Task { @MainActor in
+            defer { importing = false }
+            do {
+                let data = try await Task.detached(priority: .userInitiated) {
+                    let granted = url.startAccessingSecurityScopedResource()
+                    defer { if granted { url.stopAccessingSecurityScopedResource() } }
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { handle.closeFile() }
+                    var bytes = Data()
+                    while bytes.count <= limit {
+                        guard let chunk = try handle.read(upToCount: min(65536, limit + 1 - bytes.count)),
+                              !chunk.isEmpty else { break }
+                        bytes.append(chunk)
+                    }
+                    return bytes
+                }.value
+                MailFileBridge.shared.add(model: model, draft: draft, name: url.lastPathComponent, data: data)
+            } catch {
+                model.fileIssue(draft: draft, message: "无法读取文件，请重新选择")
             }
         }
     }

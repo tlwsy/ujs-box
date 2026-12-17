@@ -33,6 +33,10 @@ interface CampusSessionClient {
     @Throws(Exception::class)
     suspend fun postMultipart(campusUrl: String, fields: Map<String, String>, ignoreVpnConflict: Boolean): CampusResponse =
         protocolFailure()
+    @Throws(Exception::class)
+    suspend fun uploadMailFile(url: String, name: String, bytes: ByteArray, ignore: Boolean): String = protocolFailure()
+    @Throws(Exception::class)
+    suspend fun downloadMailFile(url: String, ignore: Boolean): ByteArray = protocolFailure()
     @Throws(IllegalArgumentException::class)
     fun resolveTargetUrl(campusUrl: String): String
     @Throws(Exception::class)
@@ -87,6 +91,17 @@ class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private v
 
     override suspend fun postMultipart(campusUrl: String, fields: Map<String, String>, ignoreVpnConflict: Boolean) =
         request(campusUrl, fields, ignoreVpnConflict, multipart = true)
+
+    override suspend fun uploadMailFile(url: String, name: String, bytes: ByteArray, ignore: Boolean): String =
+        transfer(url, name, bytes, ignore).decodeToString()
+
+    override suspend fun downloadMailFile(url: String, ignore: Boolean): ByteArray =
+        transfer(url, null, null, ignore)
+
+    private suspend fun transfer(url: String, name: String?, bytes: ByteArray?, ignore: Boolean) = withVpnErrors {
+        if (cookies !is CampusFeatureCookies) protocolFailure()
+        cookies.lease { http.mailTransfer(url, name, bytes, repository.sessionRoute, ignore) }
+    }
 
     private suspend fun request(url: String, form: Map<String, String>?, ignore: Boolean, multipart: Boolean = false): CampusResponse {
         validateCampusTarget(url, urlRewriter)

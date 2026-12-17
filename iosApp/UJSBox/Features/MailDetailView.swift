@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 @preconcurrency import UJSBoxShared
 
@@ -29,7 +30,10 @@ struct MailDetailView: View {
                         }
                     }
                     if let detail = state.detail, detail.envelope.mailId == messageID {
-                        MailHeader(detail: detail)
+                        MailHeader(detail: detail, state: state, model: model)
+                        if let file = state.download {
+                            MailFileExport(file: file, model: model)
+                        }
                         MailBody(detail: detail)
                     } else if state.error == nil {
                         UjsEmptyStateView(systemImage: "envelope.open", title: "暂时无法显示正文",
@@ -83,7 +87,7 @@ struct MailDetailView: View {
             }
         }
         .onDisappear {
-            if state?.draft == nil {
+            if state?.draft == nil && state?.download == nil {
                 model.closeMessage()
                 state = nil
             }
@@ -91,8 +95,50 @@ struct MailDetailView: View {
     }
 }
 
+private struct AttachmentDocument: FileDocument {
+    static let readableContentTypes: [UTType] = [.data]
+    let data: Data
+
+    init(file: MailFile) { data = MailFileBridge.shared.contents(file: file) }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        data = bytes
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+private struct MailFileExport: View {
+    let file: MailFile
+    let model: MailViewModel
+    @State private var exporting = false
+    @State private var document: AttachmentDocument?
+
+    var body: some View {
+        ProgressView("选择保存位置…")
+            .onAppear {
+                document = AttachmentDocument(file: file)
+                exporting = true
+            }
+            .fileExporter(isPresented: $exporting, document: document, contentTypes: [.data],
+                          defaultFilename: file.name) { result in
+                switch result {
+                case .success: model.finishDownload(file: file, saved: true)
+                case .failure: model.finishDownload(file: file, saved: false)
+                }
+            } onCancellation: {
+                model.cancelDownload(file: file)
+            }
+    }
+}
+
 private struct MailHeader: View {
     let detail: MailDetail
+    let state: MailUiState
+    let model: MailViewModel
     @State private var expanded = false
 
     var body: some View {
@@ -135,8 +181,18 @@ private struct MailHeader: View {
                         Label(attachment.name, systemImage: "paperclip")
                         Spacer()
                         Text(attachment.sizeLabel).monospacedDigit().foregroundStyle(.secondary)
+                        if state.downloading === attachment {
+                            ProgressView().accessibilityLabel("正在下载")
+                        } else {
+                            Button(attachment.downloadable ? "下载" : "暂不可用") {
+                                model.downloadFile(attachment: attachment)
+                            }
+                            .disabled(!attachment.downloadable || state.working)
+                            .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                            .accessibilityLabel("下载" + attachment.name)
+                        }
                     }
-                    .font(.subheadline).accessibilityElement(children: .combine)
+                    .font(.subheadline)
                 }
             } else if message.hasAttachment {
                 Label("此邮件有附件，暂未提供清单", systemImage: "paperclip").font(.subheadline)

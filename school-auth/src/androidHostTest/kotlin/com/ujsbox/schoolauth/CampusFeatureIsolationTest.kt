@@ -72,6 +72,47 @@ class CampusFeatureIsolationTest {
         } finally { client.close() }
     }
 
+    @Test fun binaryTransfersPinTheHostAndActionRejectRedirectsAndBoundTheBody() = runBlocking {
+        var calls = 0
+        val engine = MockEngine { req ->
+            calls++
+            assertEquals("mail.ujs.edu.cn", req.url.host)
+            when (calls) {
+                1 -> {
+                    assertEquals(HttpMethod.Post, req.method)
+                    assertEquals("file%20a.txt", req.headers["X-QQMAIL-FILENAME"])
+                    respond("", HttpStatusCode.TemporaryRedirect, headersOf(HttpHeaders.Location, "https://pass.ujs.edu.cn/"))
+                }
+                2 -> respond("login", headers = headersOf(HttpHeaders.ContentType, "text/html"))
+                3 -> respond(ByteArray(65537))
+                else -> respond(byteArrayOf(0, -1, 42), headers = headersOf(HttpHeaders.ContentDisposition, "attachment"))
+            }
+        }
+        val client = HttpClient(engine) { followRedirects = false; install(HttpCookies) { storage = mail } }
+        try {
+            val rewriter = WrdWebVpnUrlRewriter()
+            val executor = CampusHttpExecutor(IsolatedHttpClient(NetworkNamespace.MAIL, client, mail),
+                object : PlatformNetworkSignalProvider { override fun currentSignal() = NetworkSignal(false, false, false) },
+                VpnConflictProbe(), rewriter)
+            val api = DefaultCampusSessionClient(executor, mail, auth, rewriter)
+            val upload = "https://mail.ujs.edu.cn/cgi-bin/upload?sid=fixture"
+            val download = "https://mail.ujs.edu.cn/cgi-bin/download?sid=fixture"
+            val bytes = byteArrayOf(1)
+            for (target in listOf(download, cas.toString(), upload + "&sid=duplicate")) {
+                assertFailsWith<CampusFailure> { api.uploadMailFile(target, "file", bytes, false) }
+            }
+            assertFailsWith<CampusFailure> { api.uploadMailFile(upload, "bad\r\nname", bytes, false) }
+            assertFailsWith<CampusFailure> { api.downloadMailFile(upload, false) }
+            assertEquals(0, calls)
+            assertFailsWith<CampusFailure> { api.uploadMailFile(upload, "file a.txt", bytes, false) }
+            assertEquals(1, calls)
+            assertFailsWith<CampusFailure> { api.downloadMailFile(download, false) }
+            assertFailsWith<CampusFailure> { api.uploadMailFile(upload, "file", bytes, false) }
+            assertContentEquals(byteArrayOf(0, -1, 42), api.downloadMailFile(download, false))
+            assertEquals(4, calls)
+        } finally { client.close() }
+    }
+
     @Test fun brokerRedirectUpgradesBeforeMailRequestAndNeverImportsAnApplicationCookie() = runBlocking {
         val seen = mutableListOf<String>()
         val engine = MockEngine { req ->

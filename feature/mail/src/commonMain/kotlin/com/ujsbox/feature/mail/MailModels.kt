@@ -29,7 +29,10 @@ data class MailEnvelope(
 ) {
     override fun toString() = "MailEnvelope([REDACTED])"
 }
-class MailAttachment(val name: String, val sizeLabel: String)
+class MailAttachment(val name: String, val sizeLabel: String, internal val part: String? = null) {
+    val downloadable get() = part != null
+    override fun toString() = "MailAttachment([REDACTED])"
+}
 data class MailDetail(
     val envelope: MailEnvelope, val recipients: List<String>, val ccRecipients: List<String>, val sizeLabel: String,
     val sanitizedHtmlBody: String, val plainTextFallback: String, val attachments: List<MailAttachment>,
@@ -46,6 +49,7 @@ data class MailUiState(
     val folders: List<MailFolder> = emptyList(), val folderId: String = "", val query: String = "",
     val remoteQuery: String = "", val messages: List<MailEnvelope> = emptyList(), val nextPage: Int = -1,
     val fromCache: Boolean = false, val detail: MailDetail? = null, val detailLoading: Boolean = false,
+    val download: MailFile? = null, val downloading: MailAttachment? = null,
     val busy: Boolean = false, val feedback: String = "", val draft: MailDraft? = null,
 ) {
     val visibleMessages: List<MailEnvelope> get() = if (query.isBlank() || query.trim() == remoteQuery) messages else
@@ -67,6 +71,11 @@ sealed interface MailUiEvent {
     class DeleteMessage(val id: String) : MailUiEvent
     class Compose(val reply: Boolean) : MailUiEvent
     class EditDraft(val recipient: String? = null, val subject: String? = null, val body: String? = null) : MailUiEvent
+    class AddFile(val draft: MailDraft, val name: String, val bytes: ByteArray) : MailUiEvent
+    class RemoveFile(val file: MailFile) : MailUiEvent
+    class FileIssue(val draft: MailDraft, val message: String) : MailUiEvent
+    class Download(val attachment: MailAttachment) : MailUiEvent
+    class FinishDownload(val file: MailFile, val saved: Boolean?) : MailUiEvent
     class Send(val confirmed: MailDraft, val ignore: Boolean) : MailUiEvent
     data object DiscardDraft : MailUiEvent
     data object DismissFeedback : MailUiEvent

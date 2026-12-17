@@ -21,13 +21,21 @@ data class MailDraft internal constructor(
     val error: DomainError? = null,
     val unconfirmed: Boolean = false,
     val dirty: Boolean = false,
+    val files: List<MailFile> = emptyList(),
+    val fileIssue: String = "",
 ) {
+    val remainingBytes get() = MAX_TOTAL - files.sumOf { it.data.size }
+    val confirmation get() = buildString {
+        append("收件人：$recipient\n主题：$subject")
+        if (files.isNotEmpty()) append("\n附件（" + files.size + "）：\n" + files.joinToString("\n") { it.name + " · " + it.sizeLabel })
+    }
     val reply get() = originalId != null
     val validation: String get() = when {
         !validAddress(recipient) -> "请输入一个完整的收件地址"
         subject.isBlank() -> "请填写主题"
         subject.length > 200 || subject.any { it.isISOControl() || it == '\u2028' || it == '\u2029' } -> "主题须为单行，不超过 200 个字符"
-        body.isBlank() -> "请填写正文"
+        body.isBlank() && files.isEmpty() -> "请填写正文或添加附件"
+        fileIssue.isNotEmpty() -> "请先处理附件提示"
         body.length > 50_000 || '\u0000' in body -> "请检查正文，最多可输入 5 万个字符"
         else -> ""
     }

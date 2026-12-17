@@ -71,6 +71,8 @@ private class SampleMailRepository : MailRepository {
         return MailDetail(envelope, listOf("示例收件人"), emptyList(), "2 KB", MailHtmlSanitizer.sanitize(html),
             MailHtmlSanitizer.plainText(html), files)
     }
+    override suspend fun download(owner: MailContext, ignore: Boolean, envelope: MailEnvelope, file: MailAttachment): Nothing =
+        throw CampusFailure(DomainError.Unknown("示例模式不下载附件"))
     override suspend fun mutate(owner: MailContext, ignore: Boolean, envelope: MailEnvelope, action: MailChange) {
         letters = MailUiState(messages = letters).changed(envelope, action).messages
     }

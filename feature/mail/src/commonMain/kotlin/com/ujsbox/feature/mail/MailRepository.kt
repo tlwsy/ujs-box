@@ -64,6 +64,7 @@ internal interface MailRepository {
     suspend fun folders(owner: MailContext, ignore: Boolean): MailFolders
     suspend fun page(owner: MailContext, ignore: Boolean, folder: String, query: String, page: Int): MailPage
     suspend fun detail(owner: MailContext, ignore: Boolean, envelope: MailEnvelope): MailDetail
+    suspend fun download(owner: MailContext, ignore: Boolean, envelope: MailEnvelope, file: MailAttachment): MailFile
     suspend fun mutate(owner: MailContext, ignore: Boolean, envelope: MailEnvelope, action: MailChange)
     suspend fun send(owner: MailContext, ignore: Boolean, sentFolder: String, draft: MailDraft): Boolean
 }
@@ -179,6 +180,14 @@ internal class DefaultMailRepository(private val client: CampusSessionClient, pr
     override suspend fun detail(owner: MailContext, ignore: Boolean, envelope: MailEnvelope) =
         read(owner, ignore, "readmail", mapOf("mailid" to envelope.mailId, "t" to "readmail")) { MailProtocolParser.detail(it, envelope) }
 
+    override suspend fun download(owner: MailContext, ignore: Boolean, envelope: MailEnvelope, file: MailAttachment): MailFile =
+        authorized(owner, ignore) { sid ->
+            val part = file.part ?: invalid()
+            val target = url("download", sid, mapOf("mailid" to envelope.mailId, "attachid" to part,
+                "filename" to file.name, "dispop" to "attach"), json = false)
+            MailFile(file.name, client.downloadMailFile(target, ignore))
+        }
+
     override suspend fun mutate(owner: MailContext, ignore: Boolean, envelope: MailEnvelope, action: MailChange) = authorized(owner, ignore, allowReplay = false) { sid ->
         val flags = when (action) {
             MailChange.DELETE -> mapOf("mailaction" to "mail_del", "srcfolderid" to envelope.folderId)
@@ -198,9 +207,17 @@ internal class DefaultMailRepository(private val client: CampusSessionClient, pr
             val template = checked(client.get(url("readtemplate", sid, mapOf("t" to "compose"), json = false), ignore))
             if (MailLanding.upstream(template.finalUrl).substringBefore('?') != BASE + "readtemplate") mailExpired()
             if (!MailSubmission.hasComposer(template.body)) invalid()
+            if (draft.files.isNotEmpty() && "cattachelist" !in template.body) invalid()
+            val uploads = draft.files.map { file ->
+                verify(owner)
+                val target = url("upload", sid, mapOf("mode" to "file", "resp_charset" to "UTF8",
+                    "insertParam" to "true"), json = false)
+                MailUpload.parse(client.uploadMailFile(target, file.name, file.data, ignore))
+            }
+            val fields = MailSubmission.fields(sid, draft, uploads)
             verify(owner)
             try {
-                val result = checked(client.postMultipart(BASE + "compose_send", MailSubmission.fields(sid, draft), ignore))
+                val result = checked(client.postMultipart(BASE + "compose_send", fields, ignore))
                 MailLanding.upstream(result.finalUrl).substringBefore('?') == BASE + "compose_send"
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {
@@ -214,7 +231,7 @@ internal class DefaultMailRepository(private val client: CampusSessionClient, pr
             val sent = page(owner, ignore, sentFolder, "", 0)
             sent.messages.singleOrNull { row ->
                 row.folderId == sentFolder && row.mailId !in previous && row.subject == draft.subject &&
-                    row.singleRecipient.equals(draft.recipient, ignoreCase = true)
+                    row.singleRecipient.equals(draft.recipient, ignoreCase = true) && (draft.files.isEmpty() || row.hasAttachment)
             } != null
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { false } // Keep the draft locked until the user checks Sent.
