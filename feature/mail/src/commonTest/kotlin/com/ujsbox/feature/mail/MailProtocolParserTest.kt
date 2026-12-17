@@ -31,6 +31,40 @@ class MailProtocolParserTest {
     }
 
     @Test
+    fun emptyCustomFolderAndDateGroupDoNotHidePopulatedSiblings() {
+        val mailbox = MailProtocolParser.folders(
+            """{"alias":"fixture","folders":[{"totalnew":1,
+                "sysfolders":[{"folder":[{"id":1,"DATA":"收件箱","unread":1,"total":1}]}],
+                "userfolders":[{"DATA":""}]}]}""",
+        )
+        assertEquals("收件箱", mailbox.folders.single().name)
+        val page = MailProtocolParser.page(
+            """{"mails":[{"items":[{"count":"0","DATA":" ","type":"group"},
+              {"count":1,"item":[{"id":"sample","folderid":"1"}]}],"nextpage":1}]}""",
+        )
+        assertEquals("sample", page.messages.single().mailId)
+        assertEquals(1, page.nextPage)
+        for (group in listOf("""{"count":1,"DATA":""}""", """{"DATA":"unexpected"}""", "{}")) {
+            parseFailure { MailProtocolParser.page("""{"mails":[{"items":[$group]}]}""") }
+        }
+    }
+
+    @Test
+    fun readBackNeedsAnExplicitFlagOnExactlyOneMatchingMessageInTheSameFolder() {
+        fun page(vararg rows: String) = MailProtocolParser.page(
+            """{"mails":[{"items":[{"item":[${rows.joinToString()}]}]}]}""",
+        )
+        val row = """{"id":"sample-a","folderid":1,"unread":"false"}"""
+        assertTrue(page(row).confirmsReadChange(envelope))
+        assertFalse(page(row).confirmsReadChange(envelope.copy(isUnread = false)))
+        assertFalse(page(row).confirmsReadChange(envelope.copy(folderId = "2")))
+        assertFalse(page(row).confirmsReadChange(envelope.copy(mailId = "other")))
+        assertFalse(page(row, row).confirmsReadChange(envelope))
+        assertFalse(page("""{"id":"sample-a","folderid":1}""").confirmsReadChange(envelope))
+        assertFalse(page().confirmsReadChange(envelope))
+    }
+
+    @Test
     fun pageFlattensGroupsAndKeepsSenderTimesAndFlags() {
         val page = MailProtocolParser.page(
             """{"mails":[{"prevpage":-1,"nextpage":[{"DATA":"1"}],"lastpage":2,"items":[

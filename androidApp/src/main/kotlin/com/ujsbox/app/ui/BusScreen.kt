@@ -1,9 +1,5 @@
 package com.ujsbox.app.ui
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Typeface
 import android.provider.Settings
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
@@ -109,11 +105,9 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
-import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
-import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonOptions
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
@@ -123,15 +117,7 @@ import org.maplibre.geojson.Point
 
 private val BusDrawerPeekHeight = UjsTouchTarget.minimum * 3 + UjsSpacing.xxl
 private const val ROUTE_SOURCE_ID = "ujs-campus-route-source"
-private const val STOPS_SOURCE_ID = "ujs-campus-stops-source"
-private const val VEHICLES_SOURCE_ID = "ujs-campus-vehicles-source"
 private const val ROUTE_LAYER_ID = "ujs-campus-route-layer"
-private const val STOPS_LAYER_ID = "ujs-campus-stops-layer"
-private const val VEHICLES_LAYER_ID = "ujs-campus-vehicles-layer"
-private const val STOPS_ICON_DEFAULT = "ujs-campus-stop-default"
-private const val STOPS_ICON_SELECTED = "ujs-campus-stop-selected"
-private const val STOP_ICON_PROP = "stopIcon"
-private const val VEHICLE_ICON_PROP = "vehicleIcon"
 
 private enum class BusDrawerDetent {
     COLLAPSED,
@@ -151,7 +137,7 @@ private enum class BusDrawerDetent {
     }
 }
 
-private enum class BusLineTag(val shortChar: String) {
+internal enum class BusLineTag(val shortChar: String) {
     BOXUE("博"),
     QIUSHI("求"),
     MINGDE("明"),
@@ -167,12 +153,10 @@ private enum class BusLineTag(val shortChar: String) {
     }
 }
 
-private enum class VehicleMarkerKind(val label: String, val symbol: String) {
+internal enum class VehicleMarkerKind(val label: String, val symbol: String) {
     LIVE("实时", "●"),
     DELAYED("延迟", "◉"),
     HISTORY("历史", "○");
-
-    fun imageId(tag: BusLineTag): String = "$VEHICLES_LAYER_ID-${tag.name}-$name"
 
     fun color(colors: ColorScheme, semantic: UjsSemanticColors) = when (this) {
         LIVE -> semantic.onSuccessContainer
@@ -192,7 +176,7 @@ private val BusVehicleSummary.markerKind: VehicleMarkerKind
 private val BusLineSummary.hasLiveSummary: Boolean
     get() = vehicles.isEmpty() && isLiveTelemetry
 
-private data class VehicleMarker(
+internal data class VehicleMarker(
     val point: GeoPoint,
     val tag: BusLineTag,
     val kind: VehicleMarkerKind,
@@ -252,6 +236,7 @@ fun BusScreen(
         UjsCampusOsmMap(
             campusBounds = activeBounds,
             geometry = contentState?.mapGeometry,
+            refreshing = state == BusUiState.Loading,
             boardingStop = contentState?.boardingStop,
             markers = markers,
             recenterTrigger = recenterTrigger,
@@ -763,6 +748,7 @@ private fun BusLineCard(
 private fun UjsCampusOsmMap(
     campusBounds: CampusMapBounds,
     geometry: BusMapGeometry?,
+    refreshing: Boolean,
     boardingStop: String?,
     markers: List<VehicleMarker>,
     recenterTrigger: Int,
@@ -777,7 +763,8 @@ private fun UjsCampusOsmMap(
 
     val mapView = remember {
         val options = MapLibreMapOptions.createFromAttributes(context)
-            .localIdeographFontFamilyEnabled(true).localIdeographFontFamily("sans-serif")
+            // Composite the map and the draggable sheet in the same window.
+            .textureMode(true).translucentTextureSurface(false)
         MapView(context, options).apply {
             setBackgroundColor(placeholderBackgroundInt)
             onCreate(null)
@@ -792,19 +779,6 @@ private fun UjsCampusOsmMap(
             Feature.fromGeometry(LineString.fromLngLats(points))
         })
     }
-    val stopsCollection = remember(geometry?.stops, boardingStop) {
-        FeatureCollection.fromFeatures(geometry?.stops.orEmpty().mapNotNull { stop ->
-            stop.location?.let { loc ->
-                val isSelected = boardingStop != null &&
-                    (stop.name == boardingStop || stop.name.removeSuffix("（终点）") == boardingStop)
-                Feature.fromGeometry(Point.fromLngLat(loc.longitude, loc.latitude)).apply {
-                    addStringProperty(STOP_ICON_PROP, if (isSelected) STOPS_ICON_SELECTED else STOPS_ICON_DEFAULT)
-                }
-            }
-        })
-    }
-    val vehiclesCollection = remember(markers) { buildVehiclesFeatureCollection(markers) }
-
     DisposableEffect(lifecycleOwner, mapView) {
         var started = false
         var resumed = false
@@ -860,22 +834,16 @@ private fun UjsCampusOsmMap(
         val map = mapController ?: return@LaunchedEffect
         loadedStyle = null
         map.setStyle(Style.Builder().fromJson(campusStyle.json())) { style ->
-            installCampusOverlayLayers(style, colors, semantic)
+            installCampusRoute(style, colors)
             loadedStyle = style
             campusStyle.addSurroundings(style)
         }
     }
 
-    // A telemetry tick only replaces the vehicle source, not the static road geometry.
-    LaunchedEffect(loadedStyle, routeCollection, stopsCollection) {
-        val style = loadedStyle ?: return@LaunchedEffect
-        style.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)?.setGeoJson(routeCollection)
-        style.getSourceAs<GeoJsonSource>(STOPS_SOURCE_ID)?.setGeoJson(stopsCollection)
+    // Keep the current route visible while a manual refresh is in flight.
+    LaunchedEffect(loadedStyle, routeCollection, refreshing) {
+        if (!refreshing) loadedStyle?.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)?.setGeoJson(routeCollection)
     }
-    LaunchedEffect(loadedStyle, vehiclesCollection) {
-        loadedStyle?.getSourceAs<GeoJsonSource>(VEHICLES_SOURCE_ID)?.setGeoJson(vehiclesCollection)
-    }
-
     LaunchedEffect(recenterTrigger) {
         if (recenterTrigger > 0) {
             mapController?.let { map ->
@@ -884,10 +852,12 @@ private fun UjsCampusOsmMap(
         }
     }
 
-    AndroidView(
-        factory = { mapView },
-        modifier = modifier,
-    )
+    Box(modifier) {
+        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+        mapController?.let { map ->
+            CampusMapOverlay(map, geometry, boardingStop, markers)
+        }
+    }
 }
 
 private fun applyCampusBoundsCamera(
@@ -914,18 +884,11 @@ private fun applyCampusBoundsCamera(
     }
 }
 
-private fun installCampusOverlayLayers(
-    style: Style,
-    colors: ColorScheme,
-    semantic: UjsSemanticColors,
-) {
+private fun installCampusRoute(style: Style, colors: ColorScheme) {
     val routeColorInt = colors.primary.toArgb()
-    val surfaceInt = colors.surface.toArgb()
     // Keep even short bends at campus zoom. The source is tiny and already road-matched.
     val routeOptions = GeoJsonOptions().withMaxZoom(19).withTolerance(0f)
     style.addSource(GeoJsonSource(ROUTE_SOURCE_ID, routeOptions))
-    style.addSource(GeoJsonSource(STOPS_SOURCE_ID))
-    style.addSource(GeoJsonSource(VEHICLES_SOURCE_ID))
 
     if (style.getLayer(ROUTE_LAYER_ID) == null) {
         style.addLayerBelow(
@@ -939,119 +902,9 @@ private fun installCampusOverlayLayers(
             }, CAMPUS_CLOSURES
         )
     }
-
-    // Symbols participate in MapLibre collision placement so badges avoid covering road names.
-    val bitmapSize = 72
-    fun registerStopImage(id: String, radiusRatio: Float, fillInt: Int, borderInt: Int) {
-        val icon = Bitmap.createBitmap(bitmapSize, bitmapSize, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(icon)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val center = bitmapSize / 2f
-        val outerR = center * radiusRatio
-        paint.color = borderInt
-        canvas.drawCircle(center, center, outerR, paint)
-        paint.color = fillInt
-        canvas.drawCircle(center, center, outerR * 0.72f, paint)
-        icon.density = android.util.DisplayMetrics.DENSITY_DEFAULT
-        style.addImage(id, icon)
-    }
-
-    fun registerVehicleBadge(tag: BusLineTag, kind: VehicleMarkerKind) {
-        val icon = Bitmap.createBitmap(bitmapSize, bitmapSize, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(icon)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val center = bitmapSize / 2f
-
-        val (fillColor, borderColor, textColor) = when (kind) {
-            VehicleMarkerKind.LIVE -> Triple(
-                semantic.onSuccessContainer.toArgb(),
-                semantic.successContainer.toArgb(),
-                semantic.successContainer.toArgb(),
-            )
-            VehicleMarkerKind.DELAYED -> Triple(
-                semantic.onWarningContainer.toArgb(),
-                semantic.warningContainer.toArgb(),
-                semantic.warningContainer.toArgb(),
-            )
-            VehicleMarkerKind.HISTORY -> Triple(
-                surfaceInt,
-                colors.outline.toArgb(),
-                colors.onSurfaceVariant.toArgb(),
-            )
-        }
-
-        paint.color = borderColor
-        canvas.drawCircle(center, center, center - 2f, paint)
-        paint.color = fillColor
-        canvas.drawCircle(center, center, center - 8f, paint)
-        if (kind == VehicleMarkerKind.DELAYED) {
-            paint.color = borderColor
-            canvas.drawCircle(center, center, center - 10f, paint)
-            paint.color = fillColor
-            canvas.drawCircle(center, center, center - 13f, paint)
-        }
-
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = textColor
-            textAlign = Paint.Align.CENTER
-            textSize = 30f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val fm = textPaint.fontMetrics
-        val baseline = center - (fm.ascent + fm.descent) / 2f
-        canvas.drawText(tag.shortChar, center, baseline, textPaint)
-
-        icon.density = android.util.DisplayMetrics.DENSITY_DEFAULT
-        style.addImage(kind.imageId(tag), icon)
-    }
-
-    registerStopImage(
-        id = STOPS_ICON_DEFAULT,
-        radiusRatio = 0.56f,
-        fillInt = surfaceInt,
-        borderInt = routeColorInt,
-    )
-    registerStopImage(
-        id = STOPS_ICON_SELECTED,
-        radiusRatio = 0.92f,
-        fillInt = routeColorInt,
-        borderInt = colors.primaryContainer.toArgb(),
-    )
-    style.addLayer(
-        SymbolLayer(STOPS_LAYER_ID, STOPS_SOURCE_ID).withProperties(
-            PropertyFactory.iconImage(Expression.get(STOP_ICON_PROP)),
-            PropertyFactory.iconSize(22f / bitmapSize),
-            PropertyFactory.iconAllowOverlap(true),
-            PropertyFactory.iconIgnorePlacement(false),
-        )
-    )
-
-    BusLineTag.entries.forEach { tag ->
-        VehicleMarkerKind.entries.forEach { kind ->
-            registerVehicleBadge(tag, kind)
-        }
-    }
-    style.addLayer(
-        SymbolLayer(VEHICLES_LAYER_ID, VEHICLES_SOURCE_ID).withProperties(
-            PropertyFactory.iconImage(Expression.get(VEHICLE_ICON_PROP)),
-            PropertyFactory.iconSize(28f / bitmapSize),
-            PropertyFactory.iconAllowOverlap(true),
-            PropertyFactory.iconIgnorePlacement(false),
-        )
-    )
 }
 
-private fun buildVehiclesFeatureCollection(markers: List<VehicleMarker>): FeatureCollection {
-    val features = markers.mapNotNull { marker ->
-        val point = toWgs84GeoPoint(marker.point) ?: return@mapNotNull null
-        Feature.fromGeometry(Point.fromLngLat(point.longitude, point.latitude)).apply {
-            addStringProperty(VEHICLE_ICON_PROP, marker.kind.imageId(marker.tag))
-        }
-    }
-    return FeatureCollection.fromFeatures(features)
-}
-
-private fun toWgs84GeoPoint(point: GeoPoint?): GeoPoint? {
+internal fun toWgs84GeoPoint(point: GeoPoint?): GeoPoint? {
     if (point == null) return null
     return if (point.coordinateSystem == CoordinateSystem.GCJ02) {
         CoordinateConverter.gcj02ToWgs84(point)

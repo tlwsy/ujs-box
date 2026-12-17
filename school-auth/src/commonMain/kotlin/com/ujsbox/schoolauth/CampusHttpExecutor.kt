@@ -99,10 +99,15 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
     suspend fun postForm(campusUrl: String, formParams: Map<String, String>, mode: CampusNetworkMode, ignoreVpnConflict: Boolean) =
         execute(campusUrl, formParams, mode, ignoreVpnConflict)
 
-    internal suspend fun sessionRequest(url: String, form: Map<String, String>?, mode: CampusNetworkMode, ignore: Boolean) =
-        execute(url, form, mode, ignore, strictTargets = true)
+    internal suspend fun sessionRequest(url: String, form: Map<String, String>?, mode: CampusNetworkMode, ignore: Boolean,
+        multipart: Boolean = false): CampusResponse {
+        if (multipart && (httpClient.namespace != NetworkNamespace.MAIL || form.isNullOrEmpty() ||
+                form.keys.any { !it.matches(Regex("[a-zA-Z0-9_]+")) })) protocolFailure()
+        return execute(url, form, mode, ignore, strictTargets = true, multipart = multipart)
+    }
 
-    private suspend fun execute(campusUrl: String, form: Map<String, String>?, mode: CampusNetworkMode, ignore: Boolean, strictTargets: Boolean = false): CampusResponse {
+    private suspend fun execute(campusUrl: String, form: Map<String, String>?, mode: CampusNetworkMode, ignore: Boolean,
+        strictTargets: Boolean = false, multipart: Boolean = false): CampusResponse {
         if (!allowedCampusAddress(campusUrl)) {
             diagnostics?.record("CampusHttp", "invalid start ProtocolFailure", DiagnosticLogLevel.ERROR)
             protocolFailure()
@@ -113,7 +118,7 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
             CampusNetworkMode.WEBVPN -> listOf(true)
         }
         for (vpn in routes) {
-            try { return request(if (vpn) urlRewriter.rewrite(campusUrl) else campusUrl, form, vpn, strictTargets) }
+            try { return request(if (vpn) urlRewriter.rewrite(campusUrl) else campusUrl, form, vpn, strictTargets, multipart) }
             catch (failure: TransportFailure) {
                 if (vpn != routes.last() && !(httpClient.namespace == NetworkNamespace.MAIL && form != null)) continue
                 if (vpnProbe.assess(CampusReachabilityResult.UNREACHABLE, signalProvider.currentSignal(), ignore) == VpnConflictVerdict.POSSIBLE_CONFLICT) {
@@ -125,7 +130,7 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
         }
         error("Missing campus route")
     }
-    private suspend fun request(start: String, form: Map<String, String>?, vpn: Boolean, strictTargets: Boolean): CampusResponse {
+    private suspend fun request(start: String, form: Map<String, String>?, vpn: Boolean, strictTargets: Boolean, multipart: Boolean): CampusResponse {
         var address = start
         var submit = form != null
         var hops = 0
@@ -152,7 +157,16 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
                 if (dest.host == "webvpn.ujs.edu.cn" && Regex("^/https?(?:-|/)").containsMatchIn(dest.encodedPath))
                     trusted(urlRewriter.restore(address) ?: protocolFailure())
                 try {
-                    val response = if (submit) httpClient.client.submitForm(dest.toString(), parameters {
+                    val response = if (submit && multipart) {
+                        if (upstream.host != "mail.ujs.edu.cn" || upstream.encodedPath != "/cgi-bin/compose_send" ||
+                            upstream.encodedQuery.isNotEmpty()) protocolFailure()
+                        httpClient.client.submitFormWithBinaryData(dest.toString(), formData {
+                            form!!.forEach { (name, value) -> append(name, value) }
+                        }) {
+                            header(HttpHeaders.Origin, "${dest.protocol.name}://${dest.authority}")
+                            header(HttpHeaders.Referrer, address.substringBefore('?'))
+                        }
+                    } else if (submit) httpClient.client.submitForm(dest.toString(), parameters {
                         form!!.forEach { (name, value) -> append(name, value) }
                     }) {
                         header(HttpHeaders.Origin, "${dest.protocol.name}://${dest.authority}")
@@ -173,7 +187,7 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
                         trace("status=$status requiresLogin=$login", DiagnosticLogLevel.INFO)
                         return CampusResponse(status, address, body, vpn, start, login)
                     }
-                    if (submit && status in listOf(307, 308)) protocolFailure()
+                    if (submit && (multipart || status in listOf(307, 308))) protocolFailure()
                     val location = response.headers[HttpHeaders.Location] ?: protocolFailure()
                     response.bodyAsChannel().cancel(null)
                     hops++

@@ -73,18 +73,7 @@ fun MailScreen(viewModel: MailViewModel, onLogin: () -> Unit, allowsWebmail: Boo
             }
         }
     }
-    if (allowsWebmail) {
-        val plan by viewModel.webmailPlan.collectAsStateWithLifecycle()
-        plan?.let { launch ->
-            // Do not restore a one-shot launch after its editor has been detached.
-            DisposableEffect(launch) {
-                onDispose {
-                    if (viewModel.webmailPlan.value === launch) viewModel.dismissWebmail()
-                }
-            }
-            key(launch) { WebmailEditor(launch, viewModel::dismissWebmail) }
-        }
-    }
+    if (allowsWebmail) state.draft?.let { MailComposer(it, state.busy, viewModel) }
 }
 
 internal val MailUiState.canOperate: Boolean
@@ -197,11 +186,11 @@ private fun MailboxActions(
         IconButton(onClick = refresh, enabled = !state.busy && !state.refreshing, modifier = Modifier.size(UjsTouchTarget.minimum)) {
             Icon(painterResource(R.drawable.ic_refresh), "刷新邮箱")
         }
-        FilledTonalButton(onClick = { viewModel.openWebmail(false) }, enabled = allowsWebmail && state.canOperate,
+        FilledTonalButton(onClick = { viewModel.compose(false) }, enabled = allowsWebmail && state.canOperate,
             modifier = Modifier.heightIn(min = UjsTouchTarget.minimum), contentPadding = PaddingValues(horizontal = UjsSpacing.md)) {
             Icon(painterResource(R.drawable.ic_edit), null, Modifier.size(UjsSpacing.xl))
             Spacer(Modifier.width(UjsSpacing.xs))
-            Text("网页写信")
+            Text("写信")
         }
     }
 }

@@ -13,7 +13,6 @@ struct MailView: View {
     @State private var state: MailUiState?
     @State private var reading: String?
     @State private var deleting: String?
-    @State private var writing = false
 
     var body: some View {
         List {
@@ -49,7 +48,7 @@ struct MailView: View {
                     } else {
                         Button("刷新邮箱", systemImage: "arrow.clockwise") { model.refresh(ignore: false) }
                     }
-                    Button("网页写信", systemImage: "square.and.pencil") { writing = true }
+                    Button("写信", systemImage: "square.and.pencil") { model.compose(reply: false) }
                         .disabled(!allowsWebmail || state.working || state.fromCache)
                 }
             }
@@ -64,13 +63,12 @@ struct MailView: View {
             MailDetailView(model: model, messageID: id, onLogin: onLogin, allowsWebmail: allowsWebmail)
         }
         .modifier(MailPresentation(model: model, allowsWebmail: allowsWebmail, state: state,
-                                   deleting: $deleting, writing: $writing, reply: false,
-                                   onLogin: onLogin, active: reading == nil))
+                                   deleting: $deleting, active: reading == nil))
         .task {
             for await next in model.state {
                 guard !Task.isCancelled else { return }
                 state = next
-                if next.folders.isEmpty { deleting = nil; writing = false }
+                if next.folders.isEmpty { deleting = nil }
             }
         }
     }
@@ -273,11 +271,7 @@ struct MailPresentation: ViewModifier {
     let allowsWebmail: Bool
     let state: MailUiState?
     @Binding var deleting: String?
-    @Binding var writing: Bool
-    let reply: Bool
-    let onLogin: () -> Void
     var active = true
-    @State private var loginAfterDismiss = false
 
     func body(content: Content) -> some View {
         content
@@ -300,7 +294,7 @@ struct MailPresentation: ViewModifier {
             .safeAreaInset(edge: .bottom) {
                 if active, let feedback = state?.feedback, !feedback.isEmpty {
                     HStack(spacing: UjsSpacing.sm) {
-                        Label(feedback, systemImage: "arrow.uturn.backward.circle").font(.subheadline)
+                        Label(feedback, systemImage: "info.circle").font(.subheadline)
                         Spacer()
                         Button { model.dismissFeedback() } label: {
                             Image(systemName: "xmark").frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
@@ -312,22 +306,11 @@ struct MailPresentation: ViewModifier {
                     .onAppear { AccessibilityNotification.Announcement(feedback).post() }
                 }
             }
-            .sheet(isPresented: allowsWebmail ? $writing : .constant(false), onDismiss: {
-                model.dismissWebmail()
-                if loginAfterDismiss {
-                    loginAfterDismiss = false
-                    onLogin()
-                }
-            }) {
-                MailComposer(model: model, reply: reply) { loginAfterDismiss = true }
-            }
-            .task(id: active) {
-                guard active, allowsWebmail else { return }
-                // The shared launch may complete after the user closes a still-loading sheet.
-                for await plan in model.webmailPlan {
-                    guard !Task.isCancelled else { return }
-                    if plan != nil, !writing { model.dismissWebmail() }
-                }
+            .sheet(isPresented: Binding(
+                get: { active && allowsWebmail && state?.draft != nil },
+                set: { if !$0 { model.discardDraft() } }
+            )) {
+                MailComposer(model: model)
             }
     }
 }

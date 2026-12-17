@@ -1,15 +1,25 @@
 package com.ujsbox.feature.mail
 
 import com.ujsbox.core.common.DomainError
-import com.ujsbox.schoolauth.SyncedWebCookie
 import kotlinx.serialization.Serializable
 
 @Serializable
 data class MailFolder(val id: String, val name: String, val unreadCount: Int, val totalCount: Int) {
     override fun toString() = "MailFolder([REDACTED])"
 }
-internal class MailFolders(val accountAddress: String, val totalUnread: Int, val folders: List<MailFolder>)
-internal class MailPage(val messages: List<MailEnvelope>, val nextPage: Int)
+internal class MailFolders(val accountAddress: String, val totalUnread: Int, val folders: List<MailFolder>,
+    val sentFolderId: String? = null)
+internal class MailPage(
+    val messages: List<MailEnvelope>,
+    val nextPage: Int,
+    // A default used to display a missing flag is never proof of a successful write.
+    private val explicitReadFlags: Set<String> = emptySet(),
+) {
+    fun confirmsReadChange(original: MailEnvelope): Boolean {
+        val row = messages.singleOrNull { it.mailId == original.mailId } ?: return false
+        return row.mailId in explicitReadFlags && row.folderId == original.folderId && row.isUnread != original.isUnread
+    }
+}
 @Serializable
 data class MailEnvelope(
     val mailId: String, val folderId: String, val subject: String, val snippet: String,
@@ -31,24 +41,12 @@ class MailHeadlineSnapshot(
     val fromCache: Boolean = false, val available: Boolean = false, val lastSyncedAtMillis: Long = 0,
 )
 
-// A launch is a one-shot presentation, not a navigation argument or saved state.
-class MailWebLaunchPlan internal constructor(val url: String, private val origin: String, val syncedCookies: List<SyncedWebCookie>) {
-    fun permitsDocument(candidate: String): Boolean = permits(candidate) &&
-        candidate.substringBefore('#') == url.substringBefore('#')
-
-    fun permits(candidate: String): Boolean = candidate.startsWith(origin) &&
-        !candidate.removePrefix(origin).startsWith("cgi-bin/readmail", ignoreCase = true) &&
-        '%' !in candidate.substringBefore('?').substringBefore('#') &&
-        candidate.none { it == '\\' || it.isWhitespace() || it.isISOControl() } &&
-        candidate.substringBefore('?').substringBefore('#').split('/').none { it == "." || it == ".." }
-}
-
 data class MailUiState(
     val loading: Boolean = false, val refreshing: Boolean = false, val error: DomainError? = null,
     val folders: List<MailFolder> = emptyList(), val folderId: String = "", val query: String = "",
     val remoteQuery: String = "", val messages: List<MailEnvelope> = emptyList(), val nextPage: Int = -1,
     val fromCache: Boolean = false, val detail: MailDetail? = null, val detailLoading: Boolean = false,
-    val busy: Boolean = false, val feedback: String = "",
+    val busy: Boolean = false, val feedback: String = "", val draft: MailDraft? = null,
 ) {
     val visibleMessages: List<MailEnvelope> get() = if (query.isBlank() || query.trim() == remoteQuery) messages else
         messages.filter { "${it.senderName} ${it.senderAddress} ${it.recipientLabel} ${it.subject} ${it.snippet}".contains(query.trim(), true) }
@@ -67,7 +65,9 @@ sealed interface MailUiEvent {
     class ToggleRead(val id: String) : MailUiEvent
     class ToggleStar(val id: String) : MailUiEvent
     class DeleteMessage(val id: String) : MailUiEvent
-    class OpenWebmail(val reply: Boolean) : MailUiEvent
-    data object DismissWebmail : MailUiEvent
+    class Compose(val reply: Boolean) : MailUiEvent
+    class EditDraft(val recipient: String? = null, val subject: String? = null, val body: String? = null) : MailUiEvent
+    class Send(val confirmed: MailDraft, val ignore: Boolean) : MailUiEvent
+    data object DiscardDraft : MailUiEvent
     data object DismissFeedback : MailUiEvent
 }

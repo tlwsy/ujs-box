@@ -43,13 +43,13 @@ class MailViewModel internal constructor(
     val state = screen.asStateFlow()
     private val badge = MutableStateFlow(MailHeadlineSnapshot())
     val headline = badge.asStateFlow()
-    private val plan = MutableStateFlow<MailWebLaunchPlan?>(null)
-    val webmailPlan = plan.asStateFlow()
     private var owner: MailContext? = null
     private var operation: Job? = null
     private var inbox = ""
+    private var sentFolder: String? = null
+    // The server may skip page numbers. Remember where a displayed envelope actually came from.
+    private val sourcePages = mutableMapOf<String, Int>()
     private var recent = emptyList<MailEnvelope>()
-    private var preparingWebmail = false
     private var searching = false
     private var retry: MailUiEvent? = null
 
@@ -64,9 +64,9 @@ class MailViewModel internal constructor(
             contexts.collect { next ->
                 operation?.cancel()
                 owner = next
-                preparingWebmail = false
-                plan.value = null
                 inbox = ""
+                sentFolder = null
+                sourcePages.clear()
                 recent = emptyList()
                 searching = false
                 retry = null
@@ -105,8 +105,12 @@ class MailViewModel internal constructor(
     fun toggleRead(id: String) = onEvent(MailUiEvent.ToggleRead(id))
     fun toggleStar(id: String) = onEvent(MailUiEvent.ToggleStar(id))
     fun deleteMessage(id: String) = onEvent(MailUiEvent.DeleteMessage(id))
-    fun openWebmail(reply: Boolean) = onEvent(MailUiEvent.OpenWebmail(reply))
-    fun dismissWebmail() = onEvent(MailUiEvent.DismissWebmail)
+    fun compose(reply: Boolean) = onEvent(MailUiEvent.Compose(reply))
+    fun editRecipient(value: String) = onEvent(MailUiEvent.EditDraft(recipient = value))
+    fun editSubject(value: String) = onEvent(MailUiEvent.EditDraft(subject = value))
+    fun editBody(value: String) = onEvent(MailUiEvent.EditDraft(body = value))
+    fun send(confirmed: MailDraft, ignore: Boolean) = dispatch(MailUiEvent.Send(confirmed, ignore), ignore)
+    fun discardDraft() = onEvent(MailUiEvent.DiscardDraft)
     fun dismissFeedback() = onEvent(MailUiEvent.DismissFeedback)
 
     fun onEvent(event: MailUiEvent) = dispatch(event, (event as? MailUiEvent.Refresh)?.ignore == true)
@@ -114,17 +118,43 @@ class MailViewModel internal constructor(
     // The VPN override is captured by this single intent, never stored on the model.
     private fun dispatch(event: MailUiEvent, ignore: Boolean) {
         val before = screen.value
-        when (event) {
-            MailUiEvent.DismissWebmail -> {
-                if (preparingWebmail) {
-                    operation?.cancel()
-                    preparingWebmail = false
-                    screen.update { it.copy(busy = false) }
+        val draft = before.draft
+        if (draft != null) {
+            if (before.busy) return
+            when (event) {
+                MailUiEvent.DiscardDraft -> screen.value = before.copy(draft = null)
+                is MailUiEvent.EditDraft -> if (!draft.unconfirmed) {
+                    screen.value = before.copy(draft = draft.copy(
+                        recipient = event.recipient ?: draft.recipient,
+                        subject = event.subject ?: draft.subject,
+                        body = event.body ?: draft.body,
+                        dirty = true,
+                        error = null,
+                    ))
                 }
-                if (retry is MailUiEvent.OpenWebmail) retry = null
-                plan.value = null
-                return
+                is MailUiEvent.Send -> {
+                    if (event.confirmed !== draft || draft.unconfirmed || draft.validation.isNotEmpty()) return
+                    if (ignore && draft.error !is DomainError.VpnConflict) return
+                    val context = owner ?: return
+                    if (context != repo.current() || !context.active || operation?.isActive == true) return
+                    val sent = sentFolder
+                    if (sent == null) {
+                        screen.value = before.copy(draft = draft.copy(error = DomainError.ParseFailure("找不到已发送文件夹，请使用网页版发信。")))
+                        return
+                    }
+                    screen.value = before.copy(busy = true, draft = draft.copy(error = null))
+                    runOperation(event) {
+                        val accepted = withContext(worker) { repo.send(context, ignore, sent, draft) }
+                        if (context != repo.current()) return@runOperation
+                        screen.value = if (accepted) before.copy(draft = null, feedback = "邮件已发送")
+                            else before.copy(draft = draft.copy(unconfirmed = true, error = null))
+                    }
+                }
+                else -> Unit // Background refresh and navigation cannot replace an active draft.
             }
+            return
+        }
+        when (event) {
             MailUiEvent.DismissFeedback -> { screen.value = before.copy(feedback = ""); return }
             MailUiEvent.CloseMessage -> {
                 if (before.detailLoading) operation?.cancel()
@@ -175,19 +205,18 @@ class MailViewModel internal constructor(
                     screen.value = before.copy(detailLoading = true, error = null)
                     val detail = withContext(worker) { repo.detail(context, ignore, envelope) }
                     screen.update { it.copy(detail = detail, detailLoading = false) }
-                    if (envelope.isUnread) mutate(context, envelope.mailId, MailChange.READ, ignore)
+                    if (envelope.isUnread) mutate(context, envelope.mailId, MailChange.READ, ignore, automatic = true)
                 }
                 is MailUiEvent.ToggleRead -> mutate(context, event.id, MailChange.READ, ignore)
                 is MailUiEvent.ToggleStar -> mutate(context, event.id, MailChange.STAR, ignore)
                 is MailUiEvent.DeleteMessage -> mutate(context, event.id, MailChange.DELETE, ignore)
-                is MailUiEvent.OpenWebmail -> {
-                    val replyTo = if (event.reply) before.detail?.envelope?.mailId ?: return@runOperation else null
-                    preparingWebmail = true
-                    screen.update { it.copy(busy = true, error = null) }
-                    val launch = withContext(worker) { repo.launch(context, ignore, replyTo) }
-                    preparingWebmail = false
-                    screen.update { it.copy(busy = false) }
-                    plan.value = launch
+                is MailUiEvent.Compose -> {
+                    if (before.fromCache || before.folders.isEmpty()) return@runOperation
+                    val draft = if (event.reply) {
+                        val message = before.detail?.envelope ?: return@runOperation
+                        MailDraft.replyTo(message, message.folderId == sentFolder)
+                    } else MailDraft()
+                    screen.value = before.copy(draft = draft, feedback = "", error = null)
                 }
                 else -> Unit
             }
@@ -199,8 +228,11 @@ class MailViewModel internal constructor(
             catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
-                preparingWebmail = false
                 val error = (e as? CampusFailure)?.error ?: DomainError.Unknown("邮箱或安全存储暂不可用")
+                if (event is MailUiEvent.Send) {
+                    screen.update { it.copy(busy = false, draft = it.draft?.copy(error = error)) }
+                    return@launch
+                }
                 if (error is DomainError.VpnConflict && event !is MailUiEvent.DeleteMessage &&
                     event !is MailUiEvent.ToggleStar && event !is MailUiEvent.ToggleRead) retry = event
                 screen.update { it.copy(error = error, loading = false, refreshing = false, busy = false, detailLoading = false) }
@@ -221,6 +253,11 @@ class MailViewModel internal constructor(
         val messages = (prefix + batch.messages).distinctBy { it.mailId }
         val next = if (batch.nextPage > page && messages.size > prefix.size) batch.nextPage else -1
         inbox = primary
+        if (metadata != null) sentFolder = metadata.sentFolderId
+        if (!headlineOnly) {
+            if (page == 0) sourcePages.clear()
+            batch.messages.forEach { sourcePages.getOrPut(it.mailId) { page } }
+        }
         if (folder == inbox && query.isEmpty()) recent = messages.take(20)
         screen.update {
             if (headlineOnly) it.copy(folders = folders, refreshing = false, loading = false)
@@ -230,18 +267,44 @@ class MailViewModel internal constructor(
         val old = badge.value
         publish(context, metadata?.accountAddress ?: old.accountAddress, metadata?.totalUnread ?: old.totalUnread)
     }
-    private suspend fun mutate(context: MailContext, id: String, action: MailChange, ignore: Boolean) {
+    private suspend fun mutate(
+        context: MailContext, id: String, action: MailChange, ignore: Boolean, automatic: Boolean = false,
+    ) {
         val before = screen.value
         val item = before.messages.find { it.mailId == id } ?: before.detail?.envelope?.takeIf { it.mailId == id } ?: return
-        screen.value = before.changed(item, action).copy(busy = true, error = null)
-        try { withContext(worker) { repo.mutate(context, ignore, item, action) } }
+        screen.value = before.changed(item, action).copy(busy = true, error = null, feedback = "")
+        val page = sourcePages[id]
+        try {
+            withContext(worker) {
+                try {
+                    repo.mutate(context, ignore, item, action)
+                } catch (failure: CampusFailure) {
+                    // readmail itself may mark the message read. An opaque mail_mgr reply
+                    // is not success or failure: verify the exact row without repeating any POST.
+                    if (action != MailChange.READ || page == null ||
+                        (failure.error !is DomainError.ParseFailure && failure.error != DomainError.Timeout)) throw failure
+                    val fresh = repo.page(context, ignore, before.folderId, before.remoteQuery, page)
+                    if (!fresh.confirmsReadChange(item)) throw failure
+                }
+            }
+        }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             val live = screen.value
+            val error = (e as? CampusFailure)?.error
+            val readOnlyNotice = action == MailChange.READ && error != null &&
+                error !is DomainError.AuthExpired && error !is DomainError.VpnConflict
             screen.value = before.copy(query = live.query,
                 detail = if (action != MailChange.DELETE && live.detail == null) null else before.detail,
-                feedback = "操作未确认，已还原显示，请刷新核对")
+                feedback = if (readOnlyNotice) "已读状态未确认，请刷新邮件列表核对" else "操作未确认，已还原显示，请刷新核对")
+            // A delivered body is still readable. Don't turn a flag failure into a
+            // failed message load or queue OpenMessage (including its write) for VPN retry.
+            if (automatic && readOnlyNotice) return
+            if (automatic && error is DomainError.VpnConflict) {
+                screen.update { it.copy(error = error) }
+                return
+            }
             throw e
         }
         recent = MailUiState(messages = recent).changed(item, action).messages

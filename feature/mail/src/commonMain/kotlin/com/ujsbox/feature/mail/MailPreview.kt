@@ -74,6 +74,6 @@ private class SampleMailRepository : MailRepository {
     override suspend fun mutate(owner: MailContext, ignore: Boolean, envelope: MailEnvelope, action: MailChange) {
         letters = MailUiState(messages = letters).changed(envelope, action).messages
     }
-    override suspend fun launch(owner: MailContext, ignore: Boolean, replyTo: String?): Nothing =
-        throw CampusFailure(DomainError.Unknown("示例模式不连接网页邮箱"))
+    override suspend fun send(owner: MailContext, ignore: Boolean, sentFolder: String, draft: MailDraft): Nothing =
+        throw CampusFailure(DomainError.Unknown("示例模式不发送邮件"))
 }

@@ -71,11 +71,9 @@ fun VolunteerScreen(viewModel: VolunteerViewModel, onLogin: () -> Unit) {
             if (summary.activityCount == 0) {
                 item { UjsEmptyStateView(R.drawable.ic_volunteer_activism, "暂无志愿活动", "活动认定后，时长和明细会显示在这里。") }
             } else {
-                item {
-                    CampusRecordSearch(state.query, "搜索活动名称", viewModel::search)
-                    VolunteerFilters(state, summary, viewModel)
-                }
                 item { VolunteerDistribution(summary) }
+                item { CampusRecordSearch(state.query, "搜索活动名称", viewModel::search) }
+                item { VolunteerFilters(state, summary, viewModel) }
                 item {
                     val subtotal = state.filteredSubtotal
                     Row(
@@ -161,24 +159,38 @@ private fun VolunteerHero(summary: VolunteerSummary, refreshing: Boolean, refres
 
 @Composable
 private fun VolunteerFilters(state: VolunteerUiState, summary: VolunteerSummary, viewModel: VolunteerViewModel) {
-    var yearsOpen by remember { mutableStateOf(false) }
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = UjsSpacing.lg),
-        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
-        (listOf("") + summary.byLevel.map { it.label }).forEach { level ->
-            FilterChip(selected = state.level == level, onClick = { viewModel.selectLevel(level) },
-                label = { Text(level.ifEmpty { "全部" }) }, shape = UjsRadius.capsuleShape,
-                modifier = Modifier.heightIn(min = UjsTouchTarget.minimum))
+    FlowRow(
+        Modifier.fillMaxWidth().padding(horizontal = UjsSpacing.lg),
+        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+    ) {
+        VolunteerFilterMenu("全部级别", state.level, summary.byLevel.map { it.label }, viewModel::selectLevel)
+        VolunteerFilterMenu("全部学年", state.year, summary.byAcademicYear.map { it.label }, viewModel::selectYear)
+        if (state.level.isNotEmpty() || state.year.isNotEmpty()) {
+            TextButton(onClick = {
+                viewModel.selectLevel("")
+                viewModel.selectYear("")
+            }, modifier = Modifier.heightIn(min = UjsTouchTarget.minimum)) { Text("重置筛选") }
         }
-        Box {
-            FilterChip(selected = state.year.isNotEmpty(), onClick = { yearsOpen = true },
-                label = { Text(state.year.ifBlank { "全部学年" }, style = MaterialTheme.typography.labelLarge.tabularNumbers()) },
-                trailingIcon = { Icon(painterResource(R.drawable.ic_expand_more), "选择学年") },
-                modifier = Modifier.heightIn(min = UjsTouchTarget.minimum), shape = UjsRadius.capsuleShape)
-            DropdownMenu(expanded = yearsOpen, onDismissRequest = { yearsOpen = false }) {
-                (listOf("") + summary.byAcademicYear.map { it.label }).forEach { year ->
-                    DropdownMenuItem(text = { Text(year.ifBlank { "全部学年" }, style = MaterialTheme.typography.bodyLarge.tabularNumbers()) },
-                        onClick = { viewModel.selectYear(year); yearsOpen = false })
-                }
+    }
+}
+
+@Composable
+private fun VolunteerFilterMenu(all: String, selected: String, options: List<String>, select: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        FilterChip(
+            selected = selected.isNotEmpty(), onClick = { expanded = true },
+            label = { Text(selected.ifEmpty { all }, style = MaterialTheme.typography.labelLarge.tabularNumbers()) },
+            trailingIcon = { Icon(painterResource(R.drawable.ic_expand_more), null) },
+            modifier = Modifier.heightIn(min = UjsTouchTarget.minimum), shape = UjsRadius.capsuleShape,
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            (listOf("") + options).forEach { value ->
+                DropdownMenuItem(
+                    text = { Text(value.ifEmpty { all }, style = MaterialTheme.typography.bodyLarge.tabularNumbers()) },
+                    onClick = { expanded = false; select(value) },
+                )
             }
         }
     }

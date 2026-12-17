@@ -29,6 +29,10 @@ interface CampusSessionClient {
     suspend fun get(campusUrl: String, ignoreVpnConflict: Boolean = false): CampusResponse
     @Throws(Exception::class)
     suspend fun postForm(campusUrl: String, formParams: Map<String, String>, ignoreVpnConflict: Boolean = false): CampusResponse
+    /** UTF-8 text fields only. Never downgrade a multipart submission to another encoding. */
+    @Throws(Exception::class)
+    suspend fun postMultipart(campusUrl: String, fields: Map<String, String>, ignoreVpnConflict: Boolean): CampusResponse =
+        protocolFailure()
     @Throws(IllegalArgumentException::class)
     fun resolveTargetUrl(campusUrl: String): String
     @Throws(Exception::class)
@@ -81,10 +85,14 @@ class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private v
     override suspend fun postForm(campusUrl: String, formParams: Map<String, String>, ignoreVpnConflict: Boolean) =
         request(campusUrl, formParams, ignoreVpnConflict)
 
-    private suspend fun request(url: String, form: Map<String, String>?, ignore: Boolean): CampusResponse {
+    override suspend fun postMultipart(campusUrl: String, fields: Map<String, String>, ignoreVpnConflict: Boolean) =
+        request(campusUrl, fields, ignoreVpnConflict, multipart = true)
+
+    private suspend fun request(url: String, form: Map<String, String>?, ignore: Boolean, multipart: Boolean = false): CampusResponse {
         validateCampusTarget(url, urlRewriter)
         return withVpnErrors {
-            if (cookies is CampusFeatureCookies) cookies.lease { http.sessionRequest(url, form, repository.sessionRoute, ignore) }
+            if (cookies is CampusFeatureCookies) cookies.lease { http.sessionRequest(url, form, repository.sessionRoute, ignore, multipart) }
+            else if (multipart) protocolFailure()
             else http.sessionRequest(url, form, repository.sessionRoute, ignore)
         }
     }

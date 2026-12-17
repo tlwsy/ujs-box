@@ -9,9 +9,12 @@ internal object MailProtocolParser {
     fun folders(body: String): MailFolders = parse(body) { root ->
         val folders = root.firstObject("folders")
         val system = folders.objects("sysfolders")
-        val custom = folders.objects("userfolders", optional = true)
+        val custom = folders.objects("userfolders", optional = true).filterNot { it.emptyGroup("folder") }
         MailFolders(
             accountAddress = root.required("alias"),
+            sentFolderId = system.flatMap { it.objects("folder") }
+                .singleOrNull { it.text("DATA")?.trim()?.lowercase() in setOf("已发送", "已发送邮件", "sent", "sent items") }
+                ?.required("id"),
             totalUnread = folders.count("totalnew"),
             folders = (system + custom).flatMap { group ->
                 group.objects("folder").map { folder ->
@@ -29,13 +32,30 @@ internal object MailProtocolParser {
     fun page(body: String): MailPage = parse(body) { root ->
         val mails = root.firstObject("mails")
         val next = mails["nextpage"] ?: root["nextpage"]
+        val explicitFlags = mutableSetOf<String>()
+        val messages = mails.objects("items").filterNot { it.emptyGroup("item") }.flatMap { group ->
+            group.objects("item").map { row ->
+                val unread = row.flag("unread")
+                val message = envelope(row, unread ?: false)
+                if (unread != null) explicitFlags += message.mailId
+                message
+            }
+        }
         MailPage(
-            messages = mails.objects("items").flatMap { group -> group.objects("item").map(::envelope) },
+            messages = messages,
+            explicitReadFlags = explicitFlags,
             nextPage = if (next == null) -1 else next.value()?.toIntOrNull()?.takeIf { it >= -1 } ?: invalid(),
         )
     }
 
-    private fun envelope(item: JsonObject): MailEnvelope {
+    // Empty vendor groups can carry whitespace DATA and a zero count instead of a child array.
+    // A missing child in a populated or unrecognized group must not silently erase records.
+    private fun JsonObject.emptyGroup(child: String): Boolean {
+        if (child in this || "DATA" !in this || text("DATA") != null) return false
+        return if ("count" in this) count("count") == 0 else child == "folder"
+    }
+
+    private fun envelope(item: JsonObject, unread: Boolean): MailEnvelope {
         val sender = item.objects("senderlist", optional = true).firstOrNull()
             ?.objects("sender", optional = true)?.firstOrNull()
         val address = item.text("fromaddr") ?: sender?.address().orEmpty()
@@ -48,7 +68,7 @@ internal object MailProtocolParser {
             senderAddress = address,
             displayTime = item.displayTime().orEmpty(),
             timestampEpochSec = item.epochSeconds() ?: 0L,
-            isUnread = item.flag("unread") ?: false,
+            isUnread = unread,
             isStarred = item.flag("starflag") ?: false,
             hasAttachment = item.flag("attach") ?: false,
             recipientLabel = when (item["tolist"]) {

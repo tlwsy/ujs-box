@@ -368,7 +368,7 @@ private fun VolunteerOverview(viewModel: VolunteerViewModel, onLogin: () -> Unit
                 if (summary.unparsedCount > 0) Caption("${summary.unparsedCount} 项待核对")
                 if (summary.activityCount == 0) Caption("暂无活动记录")
                 headline.latestActivity?.let {
-                    Text(it.title, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("最近活动：${it.title}", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 if (summary.fromCache) Caption("本地缓存")
             }

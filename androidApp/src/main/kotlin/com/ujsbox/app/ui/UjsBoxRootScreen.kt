@@ -186,7 +186,7 @@ fun UjsBoxRootScreen(
             portalViewModel.onEvent(PortalUiEvent.DismissLaunchPlan)
         }
         if (page == ServicePage.MAIL) {
-            mailViewModel.dismissWebmail()
+            mailViewModel.discardDraft()
             mailViewModel.closeMessage()
         }
         if (page == ServicePage.VOLUNTEER && canViewRecords) volunteerViewModel.selectActivity("")

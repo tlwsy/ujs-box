@@ -1,9 +1,7 @@
 package com.ujsbox.app.ui
 
-import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.graphics.Bitmap
 import android.net.Uri
 import android.view.View
 import android.webkit.ConsoleMessage
@@ -34,9 +32,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import com.ujsbox.app.R
 import com.ujsbox.app.design.*
 import com.ujsbox.feature.mail.*
@@ -77,8 +72,8 @@ internal fun MailDetailScreen(
                         colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                         Icon(painterResource(R.drawable.ic_delete), "删除邮件")
                     }
-                    TextButton(onClick = { viewModel.openWebmail(true) }, enabled = allowsWebmail && state.canOperate,
-                        modifier = Modifier.heightIn(min = UjsTouchTarget.minimum)) { Text("网页回复") }
+                    TextButton(onClick = { viewModel.compose(true) }, enabled = allowsWebmail && state.canOperate,
+                        modifier = Modifier.heightIn(min = UjsTouchTarget.minimum)) { Text("回复") }
                 }
             }
         }
@@ -208,7 +203,7 @@ private fun MailBody(detail: MailDetail, modifier: Modifier) {
     }
 }
 
-private fun openMailLink(view: WebView, url: Uri) {
+internal fun openMailLink(view: View, url: Uri) {
     val intent = Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE).apply {
         selector = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
     }
@@ -265,145 +260,4 @@ private fun releaseMailWebView(view: WebView) {
     view.clearFormData()
     view.removeAllViews()
     view.destroy()
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-internal fun WebmailEditor(plan: MailWebLaunchPlan, dismiss: () -> Unit) {
-    var failed by remember(plan) { mutableStateOf(!plan.allowsEditorDocument(plan.url)) }
-    var loading by remember(plan) { mutableStateOf(true) }
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(
-        usePlatformDefaultWidth = false, dismissOnClickOutside = false, securePolicy = SecureFlagPolicy.SecureOn,
-    )) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-                Row(Modifier.padding(horizontal = UjsSpacing.lg), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(painterResource(R.drawable.ic_lock), null, Modifier.size(UjsSpacing.xl))
-                    Spacer(Modifier.width(UjsSpacing.sm))
-                    Text("网页邮箱", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = dismiss, modifier = Modifier.heightIn(min = UjsTouchTarget.minimum)) { Text("关闭") }
-                }
-                if (failed) {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        UjsEmptyStateView(R.drawable.ic_warning, "无法打开网页邮箱", "页面加载失败或跳转超出允许范围，请关闭后重试。",
-                            actionLabel = "关闭", onAction = dismiss)
-                    }
-                } else {
-                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    AndroidView(modifier = Modifier.fillMaxWidth().weight(1f), factory = { context ->
-                        WebView(context).apply {
-                            restrictMailWebView()
-                            setOnLongClickListener { true }
-                            webViewClient = EditorClient(plan, onLoading = { loading = it }, onBlocked = { failed = true })
-                            // Only the validated compose document needs the official editor scripts.
-                            // The reader never shares this instance, its origin or its launch headers.
-                            if (plan.allowsEditorDocument(plan.url)) {
-                                settings.javaScriptEnabled = true
-                                loadUrl(plan.url, plan.initialHeaders())
-                            } else failed = true
-                        }
-                    }, onRelease = ::releaseMailWebView)
-                }
-            }
-        }
-    }
-}
-
-private class EditorClient(
-    private val plan: MailWebLaunchPlan,
-    private val onLoading: (Boolean) -> Unit,
-    private val onBlocked: () -> Unit,
-) : WebViewClient() {
-    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-        if (!request.isForMainFrame) return true
-        if (!request.isRedirect && plan.allowsEditorDocument(request.url.toString())) return false
-        block(view)
-        return true
-    }
-
-    // Runs off the UI thread, including for POSTs that bypass shouldOverrideUrlLoading.
-    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-        val allowed = if (request.isForMainFrame) {
-            !request.isRedirect && plan.allowsEditorDocument(request.url.toString())
-        } else plan.allowsEditorResource(request)
-        if (allowed) return null
-        if (request.isForMainFrame) view.post { onBlocked() }
-        return blockedMailRequest()
-    }
-
-    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-        if (plan.allowsEditorDocument(url)) onLoading(true) else block(view)
-    }
-
-    override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-        if (!plan.allowsEditorDocument(url)) block(view)
-    }
-
-    override fun onPageFinished(view: WebView, url: String) {
-        if (plan.allowsEditorDocument(url)) onLoading(false) else block(view)
-    }
-
-    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-        if (request.isForMainFrame) block(view)
-    }
-
-    override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-        if (request.isForMainFrame) block(view)
-    }
-
-    private fun block(view: WebView) {
-        view.settings.javaScriptEnabled = false
-        view.settings.blockNetworkLoads = true
-        view.stopLoading()
-        onBlocked()
-    }
-}
-
-private fun MailWebLaunchPlan.allowsEditorDocument(candidate: String): Boolean =
-    permitsDocument(candidate) &&
-        Uri.parse(candidate).let { uri ->
-            uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null &&
-                uri.encodedPath?.endsWith("/cgi-bin/compose") == true
-        }
-
-private fun MailWebLaunchPlan.allowsEditorResource(request: WebResourceRequest): Boolean {
-    val candidate = request.url.toString()
-    if (!permits(candidate)) return false
-    val uri = request.url
-    val path = uri.encodedPath ?: return false
-    if (uri.scheme != "https" || uri.userInfo != null || uri.encodedAuthority != Uri.parse(url).encodedAuthority ||
-        request.isRedirect || '%' in path || path.contains("/cgi-bin/readmail", ignoreCase = true)) return false
-    // Reject child documents, plugins and workers. Older WebViews without fetch metadata may
-    // fetch static assets only. The gateway path is also pinned by permits(), not just the host.
-    val destination = request.requestHeaders.entries.firstOrNull { it.key.equals("Sec-Fetch-Dest", true) }?.value
-    if (destination == "empty") return request.method == "GET" || request.method == "POST"
-    if (request.method != "GET") return false
-    val extension = path.substringAfterLast('.', "").lowercase()
-    return when (destination) {
-        "script" -> extension == "js" || extension == "mjs"
-        "style" -> extension == "css"
-        "font" -> extension == "woff" || extension == "woff2"
-        "image" -> extension in editorImageTypes
-        null -> extension in editorAssetTypes
-        else -> false
-    }
-}
-
-private val editorImageTypes = setOf("png", "jpg", "jpeg", "gif", "webp", "ico")
-private val editorAssetTypes = editorImageTypes + setOf("js", "mjs", "css", "woff", "woff2")
-
-private fun MailWebLaunchPlan.initialHeaders(): Map<String, String> {
-    val target = Uri.parse(url)
-    val path = target.encodedPath.orEmpty().ifEmpty { "/" }
-    val matching = syncedCookies.filter { cookie ->
-        val prefix = cookie.path.ifEmpty { "/" }
-        val pathMatches = path == prefix || path.startsWith(if (prefix.endsWith('/')) prefix else "$prefix/")
-        cookie.domain.equals(target.host, ignoreCase = true) && pathMatches && (!cookie.secure || target.scheme == "https") &&
-            cookie.name.matches(Regex("[!#$%&'*+.^_`|~0-9a-zA-Z-]+")) && cookie.value.none { it.isISOControl() || it == ';' }
-    }
-    return buildMap {
-        put("Cache-Control", "no-store")
-        if (matching.isNotEmpty()) put("Cookie", matching.joinToString("; ") { "${it.name}=${it.value}" })
-    }
 }

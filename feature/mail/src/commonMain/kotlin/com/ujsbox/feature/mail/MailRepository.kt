@@ -31,6 +31,9 @@ internal class MailCache(val owner: String, val folders: List<MailFolder>, val i
 
 internal object MailLanding {
     private val assignment = Regex("""(?:window\.)?location(?:\.href)?\s*=\s*['"]([^'"\s]+)['"]""", RegexOption.IGNORE_CASE)
+    // The HTTPS login page builds its redirect in JS. Accept only the quoted sibling
+    // frame path and resolve it against our own origin; never execute or follow arbitrary JS.
+    private val relativeFrame = Regex("""(["'])(frame_html\?sid=[^'"\\\s#]+)\1""")
     private val landing = Regex("""https?://mail\.ujs\.edu\.cn/cgi-bin/frame_html\?[^\\\s#]+""")
     private val vpn = WrdWebVpnUrlRewriter()
     fun upstream(url: String) = vpn.restore(url) ?: url
@@ -39,6 +42,12 @@ internal object MailLanding {
         val address = upstream(value)
         if (!landing.matches(address)) invalid()
         return address.replaceFirst("http://", "https://")
+    }
+    fun loginRedirect(body: String): String {
+        val target = relativeFrame.findAll(body).map { it.groupValues[2] }.distinct().singleOrNull() ?: invalid()
+        val url = BASE + target.replace("&amp;", "&")
+        if (url.any(Char::isISOControl) || session(url) == null) invalid()
+        return url
     }
     fun session(url: String): String? {
         val address = upstream(url)
@@ -56,7 +65,7 @@ internal interface MailRepository {
     suspend fun page(owner: MailContext, ignore: Boolean, folder: String, query: String, page: Int): MailPage
     suspend fun detail(owner: MailContext, ignore: Boolean, envelope: MailEnvelope): MailDetail
     suspend fun mutate(owner: MailContext, ignore: Boolean, envelope: MailEnvelope, action: MailChange)
-    suspend fun launch(owner: MailContext, ignore: Boolean, replyTo: String?): MailWebLaunchPlan
+    suspend fun send(owner: MailContext, ignore: Boolean, sentFolder: String, draft: MailDraft): Boolean
 }
 
 internal class DefaultMailRepository(private val client: CampusSessionClient, private val storage: SecureStorage) : MailRepository {
@@ -106,8 +115,12 @@ internal class DefaultMailRepository(private val client: CampusSessionClient, pr
         val page = checked(client.get(LOGIN, ignore))
         verify(owner)
         val sid = MailLanding.session(page.finalUrl) ?: run {
-            if (Url(MailLanding.upstream(page.finalUrl)).host != "mailqzj.ujs.edu.cn") invalid()
-            val target = MailLanding.redirect(page.body)
+            val upstream = MailLanding.upstream(page.finalUrl)
+            val target = when {
+                upstream.substringBefore('?') == BASE + "login" -> MailLanding.loginRedirect(page.body)
+                Url(upstream).host == "mailqzj.ujs.edu.cn" -> MailLanding.redirect(page.body)
+                else -> invalid()
+            }
             val landed = checked(client.get(target, ignore))
             MailLanding.session(landed.finalUrl) ?: mailExpired()
         }
@@ -176,10 +189,35 @@ internal class DefaultMailRepository(private val client: CampusSessionClient, pr
         if (MailLanding.upstream(response.finalUrl).substringBefore('?') != BASE + "mail_mgr") invalid()
         MailProtocolParser.mutation(response.body)
     }
-    override suspend fun launch(owner: MailContext, ignore: Boolean, replyTo: String?) = authorized(owner, ignore) { sid ->
-        val args = if (replyTo == null) mapOf("t" to "compose") else mapOf("t" to "compose", "action" to "reply", "mailid" to replyTo)
-        val destination = client.resolveTargetUrl(url("compose", sid, args, json = false))
-        MailWebLaunchPlan(destination, client.resolveTargetUrl(BASE).substringBefore("cgi-bin/"), client.exportCookiesForUrl(destination))
+    override suspend fun send(owner: MailContext, ignore: Boolean, sentFolder: String, draft: MailDraft): Boolean {
+        if (draft.validation.isNotEmpty() || draft.unconfirmed || sentFolder.isBlank()) invalid()
+        // compose_send returns an HTML page containing localized strings and scripts, not
+        // a trustworthy receipt. Compare only the first Sent page, never the inbox cache.
+        val previous = page(owner, ignore, sentFolder, "", 0).messages.mapTo(mutableSetOf()) { it.mailId }
+        val submitted = authorized(owner, ignore, allowReplay = false) { sid ->
+            val template = checked(client.get(url("readtemplate", sid, mapOf("t" to "compose"), json = false), ignore))
+            if (MailLanding.upstream(template.finalUrl).substringBefore('?') != BASE + "readtemplate") mailExpired()
+            if (!MailSubmission.hasComposer(template.body)) invalid()
+            verify(owner)
+            try {
+                val result = checked(client.postMultipart(BASE + "compose_send", MailSubmission.fields(sid, draft), ignore))
+                MailLanding.upstream(result.finalUrl).substringBefore('?') == BASE + "compose_send"
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {
+                // A POST can have reached the server even on timeout. Never queue a retry.
+                session = null
+                false
+            }
+        }
+        if (!submitted) return false
+        return try {
+            val sent = page(owner, ignore, sentFolder, "", 0)
+            sent.messages.singleOrNull { row ->
+                row.folderId == sentFolder && row.mailId !in previous && row.subject == draft.subject &&
+                    row.singleRecipient.equals(draft.recipient, ignoreCase = true)
+            } != null
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { false } // Keep the draft locked until the user checks Sent.
     }
 }
 internal enum class MailChange { READ, STAR, DELETE }

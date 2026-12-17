@@ -28,7 +28,6 @@ internal class CampusMapStyle(private val colors: ColorScheme, private val seman
     private val green = semantic.mapPark
     private val sport = lerp(green, semantic.onSuccessContainer, 0.20f)
     private val water = semantic.mapWater
-    private val text = colors.onSurface.hex()
 
     fun json(): String {
         // Zoom stops are in MapLibre style pixels. Match the 14.15 campus overview,
@@ -40,23 +39,8 @@ internal class CampusMapStyle(private val colors: ColorScheme, private val seman
             {"id":"$id","type":"line","source":"campus","filter":["==","kind","$kind"],"minzoom":$min,
              "layout":{"line-cap":"round","line-join":"round"},
              "paint":{"line-color":"${color.hex()}","line-width":["interpolate",["exponential",1.35],["zoom"],14,$near,19,$far]}}"""
-        val displayName = """["case",["==",["get","approximate"],true],["concat","约·",["get","name"]],["get","name"]]"""
-        fun roads(rank: Int, min: Double) = """
-         {"id":"campus-road-labels-$rank","type":"symbol","source":"campus","minzoom":$min,
-          "filter":["all",["==","rank",$rank],["in","kind","road","street","path"],["!=","name",""]],
-          "layout":{"symbol-placement":"line","symbol-spacing":160,"text-field":$displayName,"text-size":11,"text-offset":[0,0.8],
-             "text-font":["Noto Sans Regular"],"text-padding":2},
-          "paint":{"text-color":"$text","text-halo-color":"${road.hex()}","text-halo-width":1.5}}
-        """
-        fun labels(rank: Int, min: Double, size: Int) = """
-            {"id":"campus-names-$rank","type":"symbol","source":"campus","minzoom":$min,
-             "filter":["all",["==","rank",$rank],["!=","name",""],["!in","kind","campus","road","street","path"]],
-             "layout":{"text-field":$displayName,
-             "text-font":["Noto Sans Regular"],"text-size":$size,"text-padding":4,"text-max-width":8,
-             "text-variable-anchor":["bottom","top","left","right"],"text-radial-offset":0.65},
-             "paint":{"text-color":"$text","text-halo-color":"${colors.surface.hex()}","text-halo-width":1.5}}"""
         return """
-        {"version":8,"glyphs":"https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+        {"version":8,
          "sources":{"campus":{"type":"geojson","data":"asset://campus.geojson","maxzoom":19,"tolerance":0.1,
            "attribution":"<a href='https://www.openstreetmap.org/copyright'>© OpenStreetMap contributors · ODbL</a>"}},
          "layers":[
@@ -74,11 +58,7 @@ internal class CampusMapStyle(private val colors: ColorScheme, private val seman
          ${line("side-roads", "street", road, 1.0, 8.0)},
          ${line("main-roads", "road", road, 2.5, 15.0)},
          {"id":"$CAMPUS_CLOSURES","type":"line","source":"campus","filter":["==","status","closed"],
-          "paint":{"line-color":"${colors.error.hex()}","line-width":3,"line-dasharray":[2,2]}},
-         {"id":"places","type":"circle","source":"campus","minzoom":15,"filter":["in","kind","poi","gate"],
-          "paint":{"circle-radius":2.5,"circle-color":"${colors.tertiary.hex()}","circle-stroke-width":1,"circle-stroke-color":"${road.hex()}"}},
-         ${labels(3, 16.3, 12)}, ${labels(2, 15.1, 12)}, ${labels(1, 13.8, 13)},
-         ${roads(3, 16.3)}, ${roads(2, 15.1)}, ${roads(1, 13.8)}
+          "paint":{"line-color":"${colors.error.hex()}","line-width":3,"line-dasharray":[2,2]}}
          ]}
         """.trimIndent()
     }

@@ -19,7 +19,7 @@ python tools/campus-map/bundle.py
 .\gradlew.bat verifyModuleBoundaries :feature:bus:testAndroidHostTest :shared-umbrella:testAndroidHostTest :androidApp:assembleDebug
 ```
 
-3. 在手机上检查概览、放大、夜间、各线路和站点。安装新 APK 后才会更新内置校园数据；本阶段**没有远程发布服务**，没有运行时上传。Android 使用本地校园矢量数据和主题令牌。OpenFreeMap 仅提供校外参考层和部分字形，SDK 缓存复核不会覆盖本地校园数据。无网络时部分字形、校外环境和实时车辆可能不可用。iOS 仍用 MapKit，不加载该 Android 底图。
+3. 在手机上检查概览、放大、夜间、各线路和站点。安装新 APK 后才会更新内置校园数据；本阶段**没有远程发布服务**，没有运行时上传。Android 使用本地校园矢量数据和主题令牌。地名、站点与车辆标记由原生画布按地图投影绘制，使用系统字体。OpenFreeMap 仅提供校外参考层，SDK 缓存复核不会覆盖本地校园数据。无网络时校外环境和实时车辆可能不可用。iOS 仍用 MapKit，不加载该 Android 底图。
 
 ## 数据范围与证据
 

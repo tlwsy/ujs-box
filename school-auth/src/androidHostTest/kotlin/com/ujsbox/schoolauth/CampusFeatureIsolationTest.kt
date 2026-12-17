@@ -41,6 +41,37 @@ class CampusFeatureIsolationTest {
         volunteer.lease { assertEquals(listOf("campus"), volunteer.get(ehall).map { it.name }) }
     }
 
+    @Test fun multipartMailStaysOnThePinnedHttpsActionAndCannotReplay() = runBlocking {
+        var posts = 0
+        val engine = MockEngine { req ->
+            posts++
+            assertEquals(HttpMethod.Post, req.method)
+            assertEquals(URLProtocol.HTTPS, req.url.protocol)
+            assertEquals("mail.ujs.edu.cn", req.url.host)
+            assertEquals("/cgi-bin/compose_send", req.url.encodedPath)
+            assertTrue(req.url.parameters.isEmpty())
+            assertTrue(req.body.contentType?.match(ContentType.MultiPart.FormData) == true)
+            respond("", HttpStatusCode.TemporaryRedirect, headersOf(HttpHeaders.Location, "https://pass.ujs.edu.cn/cas/login"))
+        }
+        val client = HttpClient(engine) { followRedirects = false; install(HttpCookies) { storage = mail } }
+        try {
+            val rewriter = WrdWebVpnUrlRewriter()
+            val executor = CampusHttpExecutor(IsolatedHttpClient(NetworkNamespace.MAIL, client, mail),
+                object : PlatformNetworkSignalProvider { override fun currentSignal() = NetworkSignal(false, false, false) },
+                VpnConflictProbe(), rewriter)
+            val api = DefaultCampusSessionClient(executor, mail, auth, rewriter)
+            val target = "https://mail.ujs.edu.cn/cgi-bin/compose_send"
+            val fields = mapOf("subject" to "fixture")
+            for (other in listOf(cas.toString(), "https://mail.ujs.edu.cn/cgi-bin/readmail", "$target?other=1")) {
+                assertFailsWith<CampusFailure> { api.postMultipart(other, fields, false) }
+            }
+            assertFailsWith<CampusFailure> { api.postMultipart(target, mapOf("bad\r\nname" to "data"), false) }
+            assertEquals(0, posts)
+            assertFailsWith<CampusFailure> { api.postMultipart(target, fields, false) }
+            assertEquals(1, posts)
+        } finally { client.close() }
+    }
+
     @Test fun brokerRedirectUpgradesBeforeMailRequestAndNeverImportsAnApplicationCookie() = runBlocking {
         val seen = mutableListOf<String>()
         val engine = MockEngine { req ->
