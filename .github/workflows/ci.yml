@@ -70,11 +70,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Prepare Android Debug APK for direct download
+        run: cp androidApp/build/outputs/apk/debug/androidApp-debug.apk "$RUNNER_TEMP/UJSBox-Android-Debug.apk"
+
       - name: Upload Android Debug APK
         uses: actions/upload-artifact@v7
         with:
-          name: UJSBox-Android-Debug-apk
-          path: androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          path: ${{ runner.temp }}/UJSBox-Android-Debug.apk
+          archive: false
           retention-days: 14
 
   ios-build-check:
@@ -143,11 +146,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$RUNNER_TEMP/ios-device/Build/Products/Debug-iphoneos/UJSBox.app" "$RUNNER_TEMP/ipa/Payload/"
-          (cd "$RUNNER_TEMP/ipa" && zip -qr "$RUNNER_TEMP/UJSBox-Debug-unsigned.ipa" Payload)
+          (cd "$RUNNER_TEMP/ipa" && zip -qr "$RUNNER_TEMP/UJSBox-iOS-Debug-unsigned.ipa" Payload)
 
       - name: Upload unsigned iOS IPA
         uses: actions/upload-artifact@v7
         with:
-          name: UJSBox-iOS-Debug-unsigned-ipa
-          path: ${{ runner.temp }}/UJSBox-Debug-unsigned.ipa
+          path: ${{ runner.temp }}/UJSBox-iOS-Debug-unsigned.ipa
+          archive: false
           retention-days: 14
