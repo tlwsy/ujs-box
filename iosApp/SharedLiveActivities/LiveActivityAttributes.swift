@@ -42,6 +42,8 @@ struct BusLiveActivityAttributes: ActivityAttributes, Sendable {
         var updatedAtText: String
         var isLive: Bool
         var isError: Bool
+        var nextStopName: String? = nil
+        var isArrivingSoon: Bool = false
     }
 
     var lineId: String

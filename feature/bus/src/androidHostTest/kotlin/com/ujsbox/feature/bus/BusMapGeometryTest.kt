@@ -56,21 +56,35 @@ class BusMapGeometryTest {
         }
     }
 
-    @Test fun mapUsesEveryVisibleRoadOnceWithoutBridgingSkippedEdges() {
+    @Test fun mapUsesEveryVisibleRoadOncePerLineWithoutBridgingSkippedEdges() {
         val state = BusUiState.Content(campusCatalog)
         for (id in listOf(null, "campus-mingde", "campus-boxue", "campus-qiushi", "missing")) {
             val content = state.copy(selectedLineId = id)
-            val expected = content.mapLines.flatMap { it.routePath.zipWithNext(::setOf) }.toSet()
             val geometry = content.mapGeometry
-            val drawn = geometry.paths.flatMap { it.points.zipWithNext(::setOf) }
-            assertEquals(expected, drawn.toSet(), id)
-            assertEquals(expected.size, drawn.size, id)
+            for (line in content.lines) {
+                val linePaths = geometry.paths.filter { it.lineId == line.lineId }
+                val expected = line.routePath.zipWithNext(::setOf).toSet()
+                val drawn = linePaths.flatMap { it.points.zipWithNext(::setOf) }
+                assertEquals(expected, drawn.toSet(), "$id:${line.lineId}")
+                assertEquals(expected.size, drawn.size, "$id:${line.lineId}")
+            }
             assertEquals(geometry.paths.size, geometry.paths.distinctBy { it.pathId }.size)
             assertTrue(geometry.paths.all { it.points.size >= 2 })
             assertEquals(content.mapLines.flatMap { it.stops }.distinctBy { it.location }.size, geometry.stops.size)
         }
-        assertEquals(15, state.mapGeometry.stops.size)
-        assertTrue(state.mapGeometry.paths.any { it.pathId.startsWith("campus-mingde:") })
+        val overview = state.mapGeometry
+        assertEquals(15, overview.stops.size)
+        assertTrue(overview.paths.any { it.lineId == "campus-mingde" })
+        // In overview mode, 博学线 and 求是线 receive opposite parallel lateral offsets.
+        assertTrue(overview.paths.filter { it.lineId == "campus-boxue" }.all { it.lateralOffsetSign == -1 })
+        assertTrue(overview.paths.filter { it.lineId == "campus-qiushi" }.all { it.lateralOffsetSign == 1 })
+        // When a single line is selected, it centers and highlights while others dim.
+        val focused = state.copy(selectedLineId = "campus-boxue").mapGeometry
+        assertTrue(focused.paths.filter { it.lineId == "campus-boxue" }.all { it.isHighlighted && !it.isDimmed && it.lateralOffsetSign == 0 })
+        assertTrue(focused.paths.filter { it.lineId != "campus-boxue" }.all { !it.isHighlighted && it.isDimmed })
+        // One-way ring routes emit direction arrows clear of stops.
+        assertTrue(focused.arrows.isNotEmpty())
+        assertTrue(focused.arrows.all { it.lineId == "campus-boxue" && it.bearingDegrees in 0.0..<360.0 })
     }
 
     @Test fun markersProjectToSegmentsOnlyWithinTheCorridorAndNeverAlterRealCoordinates() {

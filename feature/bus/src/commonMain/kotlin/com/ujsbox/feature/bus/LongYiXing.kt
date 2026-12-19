@@ -57,6 +57,11 @@ private fun <T> directionQueries(orders: List<Int>, query: (String, Int?) -> T):
 }
 
 private data class Forecast(val stops: Int, val minutes: Double?) {
+    val relation: BusVehicleRelation get() = when {
+        stops <= 0 -> BusVehicleRelation.PASSED
+        stops == 1 && (minutes == null || minutes <= 1.5) -> BusVehicleRelation.ARRIVING
+        else -> BusVehicleRelation.APPROACHING
+    }
     val text: String get() = when {
         stops <= 0 -> "已过本站"
         minutes == null -> "距本站 $stops 站"
@@ -145,8 +150,21 @@ internal class LongYiXing(
     private fun direction(route: Route, direction: String, order: Int?) = flow {
         // Scoped to one subscription, direction and stop visit. A successful empty list is authoritative.
         var previous = emptyList<Fix>()
+        val lastPositions = mutableMapOf<String, Pair<GeoPoint, Double?>>()
         while (currentCoroutineContext().isActive) {
-            val update = request(route, direction, order)
+            val rawUpdate = request(route, direction, order)
+            val enrichedFixes = rawUpdate.fixes.map { fix ->
+                val id = fix.vehicle.markerId
+                val prev = lastPositions[id]
+                val bearing = when {
+                    prev != null && geoDistanceMeters(prev.first, fix.vehicle.location) >= 8.0 ->
+                        geoBearingDegrees(prev.first, fix.vehicle.location)
+                    else -> prev?.second
+                }
+                lastPositions[id] = fix.vehicle.location to bearing
+                if (bearing != null) fix.copy(vehicle = fix.vehicle.copy(fallbackHeadingDegrees = bearing)) else fix
+            }
+            val update = if (enrichedFixes === rawUpdate.fixes) rawUpdate else rawUpdate.copy(fixes = enrichedFixes)
             val now = clock.now()
             val failed = update.error != null && update.fixes.isEmpty()
             previous = if (failed) previous.filter { now - it.time <= historyLimit } else update.fixes
@@ -201,8 +219,29 @@ private fun Fix.forDisplay(now: Instant, cached: Boolean): Fix? {
         cached -> BusFixStatus.CACHED
         else -> BusFixStatus.LIVE
     }
-    return if (status == BusFixStatus.LIVE) copy(vehicle = vehicle.copy(arrivalText = forecast?.text))
-        else copy(vehicle = vehicle.copy(status = status, nextStopName = null, arrivalText = null), forecast = null)
+    val ageSec = age.inWholeSeconds.coerceAtLeast(0).toInt()
+    return if (status == BusFixStatus.LIVE) {
+        copy(vehicle = vehicle.copy(
+            arrivalText = forecast?.text,
+            stopsAway = forecast?.stops?.takeIf { it > 0 },
+            etaMinutes = forecast?.minutes?.toInt(),
+            relation = forecast?.relation ?: BusVehicleRelation.NEUTRAL,
+            ageSeconds = ageSec,
+        ))
+    } else {
+        copy(
+            vehicle = vehicle.copy(
+                status = status,
+                nextStopName = null,
+                arrivalText = null,
+                stopsAway = null,
+                etaMinutes = null,
+                relation = BusVehicleRelation.NEUTRAL,
+                ageSeconds = ageSec,
+            ),
+            forecast = null,
+        )
+    }
 }
 
 private fun requestStatus(errors: List<DomainError>, total: Int): String {
@@ -290,10 +329,11 @@ private fun decode(body: String, route: Route, direction: String, order: Int?, n
         val time = try { Instant.parse(stamp.replace(' ', 'T') + "+08:00") }
             catch (_: IllegalArgumentException) { return@mapNotNull null }
         if (time - now > 15.seconds) return@mapNotNull null
-        val next = gps.text("nextstopno")?.toIntOrNull()?.let { route.stations.getOrNull(it - 1) }
+        val nextIndex = gps.text("nextstopno")?.toIntOrNull()
+        val next = nextIndex?.let { route.stations.getOrNull(it - 1) }
         val point = GeoPoint(latitude, longitude, CoordinateSystem.WGS84)
         val forecast = order?.let { (forecasts?.get(id) as? JsonObject)?.forecast(id, it) }
-        Fix(time, BusVehicleSummary("${route.id}:$id", point, stamp.takeLast(8), next), forecast)
+        Fix(time, BusVehicleSummary("${route.id}:$id", point, stamp.takeLast(8), next, nextStopIndex = nextIndex), forecast)
     }
     val error = when {
         fixes.size < gpsRecords.size -> invalidResponse

@@ -44,7 +44,9 @@ struct RefreshBusLiveActivityIntent: LiveActivityIntent {
             statusSummary: snapshot.statusSummary,
             updatedAtText: snapshot.updatedAtText,
             isLive: snapshot.isLive,
-            isError: snapshot.isError
+            isError: snapshot.isError,
+            nextStopName: snapshot.nextStopName,
+            isArrivingSoon: snapshot.isArrivingSoon
         )
         let content = ActivityContent(
             state: nextState,

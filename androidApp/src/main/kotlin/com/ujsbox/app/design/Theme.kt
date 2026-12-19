@@ -100,6 +100,13 @@ data class UjsSemanticColors(
     val mapPark: Color,
     val mapPlaceholderBackground: Color,
     val mapGridStroke: Color,
+    val busLineBoxue: Color,
+    val onBusLineBoxue: Color,
+    val busLineQiushi: Color,
+    val onBusLineQiushi: Color,
+    val busLineMingde: Color,
+    val onBusLineMingde: Color,
+    val busRouteCasing: Color,
 )
 
 private val LightSemanticColors = UjsSemanticColors(
@@ -124,6 +131,13 @@ private val LightSemanticColors = UjsSemanticColors(
     mapPark = Color(0xFFCDE4D1),
     mapPlaceholderBackground = Color(0xFFF1F2EA),
     mapGridStroke = Color(0xFFC6D4D8),
+    busLineBoxue = Color(0xFF1A6FA8),
+    onBusLineBoxue = Color(0xFFFFFFFF),
+    busLineQiushi = Color(0xFF158374),
+    onBusLineQiushi = Color(0xFFFFFFFF),
+    busLineMingde = Color(0xFF5652A8),
+    onBusLineMingde = Color(0xFFFFFFFF),
+    busRouteCasing = Color(0xFFFDFEFE),
 )
 
 private val DarkSemanticColors = UjsSemanticColors(
@@ -148,6 +162,13 @@ private val DarkSemanticColors = UjsSemanticColors(
     mapPark = Color(0xFF25493E),
     mapPlaceholderBackground = Color(0xFF162024),
     mapGridStroke = Color(0xFF29363B),
+    busLineBoxue = Color(0xFF66B8EE),
+    onBusLineBoxue = Color(0xFF04263C),
+    busLineQiushi = Color(0xFF5CD0BE),
+    onBusLineQiushi = Color(0xFF032822),
+    busLineMingde = Color(0xFFA7A3F2),
+    onBusLineMingde = Color(0xFF1A1748),
+    busRouteCasing = Color(0xFF0E1418),
 )
 
 val LocalUjsSemanticColors = staticCompositionLocalOf { LightSemanticColors }

@@ -18,6 +18,17 @@ object UjsCampusMap {
 
 data class BusStopSummary(val stopId: String, val name: String, val location: GeoPoint?)
 
+enum class BusLineTone { BOXUE, QIUSHI, MINGDE, GENERIC }
+enum class BusVehicleRelation { ARRIVING, APPROACHING, PASSED, NEUTRAL }
+enum class BusServicePeriod { OPERATING, CLOSING_SOON, OFF_HOURS, UNKNOWN }
+
+fun busLineToneFor(lineId: String, lineNumber: String): BusLineTone = when {
+    lineId == "campus-boxue" || "博学" in lineNumber -> BusLineTone.BOXUE
+    lineId == "campus-qiushi" || "求是" in lineNumber -> BusLineTone.QIUSHI
+    lineId == "campus-mingde" || "明德" in lineNumber -> BusLineTone.MINGDE
+    else -> BusLineTone.GENERIC
+}
+
 /** Read-only Live Activity payload; no passenger/vehicle coordinates or vehicle identifiers. */
 data class BusLiveActivitySnapshot(
     val lineId: String,
@@ -31,6 +42,8 @@ data class BusLiveActivitySnapshot(
     val updatedAtText: String,
     val isLive: Boolean,
     val isError: Boolean,
+    val nextStopName: String? = null,
+    val isArrivingSoon: Boolean = false,
 )
 
 enum class BusFixStatus { LIVE, DELAYED, STALE, CACHED }
@@ -44,8 +57,20 @@ data class BusLineDiagnostics(
 data class BusDiagnostics(val lines: List<BusLineDiagnostics> = emptyList())
 
 /** A WGS84 fix. reportedTime is the vehicle's campus-local clock (HH:mm:ss). */
-data class BusVehicleSummary(val markerId: String, val location: GeoPoint, val reportedTime: String, val nextStopName: String?,
-    val arrivalText: String? = null, val status: BusFixStatus = BusFixStatus.LIVE) {
+data class BusVehicleSummary(
+    val markerId: String,
+    val location: GeoPoint,
+    val reportedTime: String,
+    val nextStopName: String?,
+    val arrivalText: String? = null,
+    val status: BusFixStatus = BusFixStatus.LIVE,
+    val stopsAway: Int? = null,
+    val etaMinutes: Int? = null,
+    val relation: BusVehicleRelation = BusVehicleRelation.NEUTRAL,
+    val nextStopIndex: Int? = null,
+    val ageSeconds: Int? = null,
+    val fallbackHeadingDegrees: Double? = null,
+) {
     val isLive: Boolean get() = status == BusFixStatus.LIVE
     val isDelayed: Boolean get() = status == BusFixStatus.DELAYED
     val statusText: String get() = when (status) {
@@ -54,6 +79,19 @@ data class BusVehicleSummary(val markerId: String, val location: GeoPoint, val r
         BusFixStatus.STALE -> "位置可能已过期"
         BusFixStatus.CACHED -> "上次位置"
     }
+    val ageLabel: String? get() = ageSeconds?.coerceAtLeast(0)?.let { sec ->
+        when {
+            sec < 10 -> "刚刚更新"
+            sec < 60 -> "$sec 秒前更新"
+            else -> "${sec / 60} 分 ${sec % 60} 秒前更新"
+        }
+    }
+    val relationLabel: String? get() = when (relation) {
+        BusVehicleRelation.ARRIVING -> "即将进站"
+        BusVehicleRelation.APPROACHING -> "正在驶来"
+        BusVehicleRelation.PASSED -> "已过本站"
+        BusVehicleRelation.NEUTRAL -> null
+    }
 }
 internal fun formatBusEta(minutes: Int) = if (minutes == 0) "1 分钟内" else "约 $minutes 分钟"
 data class BusLineSummary(val lineId: String, val lineNumber: String, val directionLabel: String, val stopsAway: Int?, val etaMinutes: Int?, val nearestVehicleLocation: GeoPoint?,
@@ -61,12 +99,65 @@ data class BusLineSummary(val lineId: String, val lineNumber: String, val direct
     val routePath: List<GeoPoint> = emptyList(), val vehicles: List<BusVehicleSummary> = emptyList(),
     val telemetryError: DomainError? = null, val arrivalNotice: String? = null,
     val diagnostics: BusLineDiagnostics? = null) {
+    val tone: BusLineTone get() = busLineToneFor(lineId, lineNumber)
+    val shortDirectionSummary: String get() = when (tone) {
+        BusLineTone.BOXUE -> "经京江楼 · 图书馆方向"
+        BusLineTone.QIUSHI -> "经宿舍区 · 五棵松方向"
+        BusLineTone.MINGDE -> "六食堂 ↔ 五棵松夜间往返"
+        BusLineTone.GENERIC -> directionLabel.ifBlank { lineNumber }
+    }
     val liveVehicleCount: Int get() = vehicles.count { it.isLive }
+    val approachingVehicleCount: Int get() = vehicles.count {
+        it.isLive && (it.relation == BusVehicleRelation.ARRIVING || it.relation == BusVehicleRelation.APPROACHING)
+    }
+    val isArrivingSoon: Boolean get() = vehicles.any { it.isLive && it.relation == BusVehicleRelation.ARRIVING } ||
+        (isLiveTelemetry && stopsAway != null && stopsAway <= 1 && (etaMinutes == null || etaMinutes <= 1))
     val positionNotice: String? get() = listOfNotNull(
         (vehicles.size - liveVehicleCount).takeIf { it > 0 }?.let { "显示 $it 辆车的历史位置" },
         diagnostics?.missingCount?.takeIf { it > 0 }?.let { "$it 辆车暂无定位" },
     ).takeIf { it.isNotEmpty() }?.joinToString(" · ")
     val etaText: String? get() = etaMinutes?.let(::formatBusEta)
+    fun servicePeriodAt(localMinutesOfDay: Int): BusServicePeriod = evaluateBusServicePeriod(serviceHours, localMinutesOfDay)
+    fun servicePeriodHintAt(localMinutesOfDay: Int): String? = busServicePeriodHint(serviceHours, localMinutesOfDay)
+    fun currentServicePeriod(): BusServicePeriod = servicePeriodAt(currentCampusMinutesOfDay())
+    fun currentServicePeriodHint(): String? = servicePeriodHintAt(currentCampusMinutesOfDay())
+}
+
+internal fun currentCampusMinutesOfDay(now: kotlin.time.Instant = kotlin.time.Clock.System.now()): Int {
+    val text = (now + kotlin.time.Duration.Companion.run { 8.hours }).toString()
+    val hour = text.substring(11, 13).toIntOrNull() ?: return 0
+    val minute = text.substring(14, 16).toIntOrNull() ?: return 0
+    return hour * 60 + minute
+}
+
+private fun parseServiceWindow(serviceHours: String): Pair<Int, Int>? {
+    val match = Regex("""(\d{1,2}):(\d{2})\s*[-–~至]\s*(\d{1,2}):(\d{2})""").find(serviceHours) ?: return null
+    val startH = match.groupValues[1].toIntOrNull() ?: return null
+    val startM = match.groupValues[2].toIntOrNull() ?: return null
+    val endH = match.groupValues[3].toIntOrNull() ?: return null
+    val endM = match.groupValues[4].toIntOrNull() ?: return null
+    if (startH !in 0..24 || endH !in 0..24 || startM !in 0..59 || endM !in 0..59) return null
+    return (startH * 60 + startM) to (endH * 60 + endM)
+}
+
+fun evaluateBusServicePeriod(serviceHours: String, localMinutesOfDay: Int): BusServicePeriod {
+    val (start, end) = parseServiceWindow(serviceHours) ?: return BusServicePeriod.UNKNOWN
+    if (localMinutesOfDay !in 0..1440) return BusServicePeriod.UNKNOWN
+    return when {
+        localMinutesOfDay < start || localMinutesOfDay >= end -> BusServicePeriod.OFF_HOURS
+        end - localMinutesOfDay <= 20 -> BusServicePeriod.CLOSING_SOON
+        else -> BusServicePeriod.OPERATING
+    }
+}
+
+fun busServicePeriodHint(serviceHours: String, localMinutesOfDay: Int): String? {
+    val (start, end) = parseServiceWindow(serviceHours) ?: return null
+    return when (evaluateBusServicePeriod(serviceHours, localMinutesOfDay)) {
+        BusServicePeriod.OFF_HOURS -> "当前非运营时段 · 运营 $serviceHours"
+        BusServicePeriod.CLOSING_SOON -> "临近收车 · 剩余 ${(end - localMinutesOfDay).coerceAtLeast(1)} 分钟（$serviceHours）"
+        BusServicePeriod.OPERATING -> null
+        BusServicePeriod.UNKNOWN -> null
+    }
 }
 class BusModuleEntry(config: RemoteConfigStore) : CampusModuleEntry {
     override val id = ModuleId.BUS
@@ -81,9 +172,11 @@ sealed interface BusUiState {
         val isLiveTelemetry: Boolean = false, val isOfflineCached: Boolean = false, val inlineNotice: String? = null,
         val campusBounds: CampusMapBounds = UjsCampusMap.bounds, val isCustomCatalog: Boolean = false,
         val boardingStops: List<String> = emptyList(), val boardingStop: String? = null,
-        val nearby: BusNearbyState = BusNearbyState()) : BusUiState {
+        val nearby: BusNearbyState = BusNearbyState(),
+        val selectedVehicleId: String? = null) : BusUiState {
         val mapLines: List<BusLineSummary> get() = if (selectedLineId == null) lines else lines.filter { it.lineId == selectedLineId }
-        val mapGeometry: BusMapGeometry by lazy { busMapGeometry(mapLines, isCustomCatalog) }
+        val mapGeometry: BusMapGeometry by lazy { busMapGeometry(lines, selectedLineId, boardingStop, isCustomCatalog) }
+        val selectedVehicle: BusMapVehicle? get() = selectedVehicleId?.let { id -> mapGeometry.vehicles.firstOrNull { it.markerId == id } }
     }
 }
 enum class BusPreset { LOADING, EMPTY, ERROR, MAINTENANCE, CONTENT }
@@ -97,6 +190,7 @@ sealed interface BusUiEvent {
     data class LocationFailed(val requestId: Int, val issue: BusLocationIssue) : BusUiEvent
     data class UpdateQuery(val query: String) : BusUiEvent
     data class SelectLine(val lineId: String?) : BusUiEvent
+    data class SelectVehicle(val markerId: String?) : BusUiEvent
     data class ImportCustomCatalog(val rawJson: String) : BusUiEvent
     data object ResetCustomCatalog : BusUiEvent
     data object ClearCatalogFeedback : BusUiEvent
@@ -109,6 +203,7 @@ class BusViewModel(private val entry: BusModuleEntry, private val repository: De
     val diagnostics: StateFlow<BusDiagnostics> = latestDiagnostics.asStateFlow()
     private val query = MutableStateFlow("")
     private val selected = MutableStateFlow<String?>(null)
+    private val selectedVehicle = MutableStateFlow<String?>(null)
     private var refreshJob: Job? = null
     private val screen = MutableStateFlow<BusUiState>(BusUiState.Empty)
     private val preview = MutableStateFlow<BusUiState?>(null)
@@ -131,11 +226,20 @@ class BusViewModel(private val entry: BusModuleEntry, private val repository: De
         if (rows.isNotEmpty()) latestDiagnostics.value = BusDiagnostics(rows)
     }
 
-    val state: StateFlow<BusUiState> = combine(displayed, query, selected, locator.state) { local, q, id, nearby ->
+    val state: StateFlow<BusUiState> = combine(displayed, query, selected, locator.state, selectedVehicle) { local, q, id, nearby, vehicleId ->
         if (local is BusUiState.Content) {
             val lines = local.lines.filter { line -> listOf(line.lineNumber, line.directionLabel).plus(line.stops.map { it.name }).any { it.contains(q.trim(), true) } }
-            local.copy(lines = lines, query = q, selectedLineId = id?.takeIf { key -> lines.any { it.lineId == key } },
-                isLiveTelemetry = lines.any { it.isLiveTelemetry }, nearby = if (local.boardingStops.isEmpty()) BusNearbyState() else nearby)
+            val activeLineId = id?.takeIf { key -> lines.any { it.lineId == key } }
+            val visibleLines = if (activeLineId == null) lines else lines.filter { it.lineId == activeLineId }
+            val activeVehicleId = vehicleId?.takeIf { target ->
+                visibleLines.any { line ->
+                    line.vehicles.any { it.markerId == target } ||
+                        (line.vehicles.isEmpty() && line.nearestVehicleLocation != null && "summary:${line.lineId}" == target)
+                }
+            }
+            local.copy(lines = lines, query = q, selectedLineId = activeLineId,
+                isLiveTelemetry = lines.any { it.isLiveTelemetry }, nearby = if (local.boardingStops.isEmpty()) BusNearbyState() else nearby,
+                selectedVehicleId = activeVehicleId)
         } else local
     }
         .stateIn(viewModelScope, SharingStarted.Eagerly, visible(screen.value, entry.availability.value))
@@ -172,7 +276,17 @@ class BusViewModel(private val entry: BusModuleEntry, private val repository: De
                 }
             }
             is BusUiEvent.UpdateQuery -> query.value = event.query
-            is BusUiEvent.SelectLine -> selected.value = event.lineId
+            is BusUiEvent.SelectLine -> {
+                selected.value = event.lineId
+                if (event.lineId != null) {
+                    val current = state.value as? BusUiState.Content
+                    val currentVehicle = current?.selectedVehicle
+                    if (currentVehicle != null && currentVehicle.lineId != event.lineId) {
+                        selectedVehicle.value = null
+                    }
+                }
+            }
+            is BusUiEvent.SelectVehicle -> selectedVehicle.value = event.markerId
             BusUiEvent.ClearCatalogFeedback -> feedback.value = null
             is BusUiEvent.ImportCustomCatalog, BusUiEvent.ResetCustomCatalog -> {
                 if (repository == null || entry.availability.value != ModuleAvailability.Active) return

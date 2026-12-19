@@ -24,11 +24,17 @@ data class BusNearbyState(
     val issue: BusLocationIssue? = null,
     val preferenceError: Boolean = false,
 ) {
+    val walkingMinutesToStop: Int? get() = distanceMeters?.let { meters ->
+        (meters / 75.0).roundToInt().coerceAtLeast(1)
+    }
     val notice: String? get() = when {
         request != null -> "正在查找最近的公交站…"
         issue != null -> "${issue.explanation}，可手动选站。"
         preferenceError -> "自动选站设置未能保存，请稍后重试。"
-        distanceMeters != null -> "已自动选站 · 距本站直线约 $distanceMeters 米"
+        distanceMeters != null -> {
+            val walk = walkingMinutesToStop?.let { " · 步行约 $it 分钟" }.orEmpty()
+            "已自动选站 · 距本站约 $distanceMeters 米$walk"
+        }
         else -> null
     }
 }

@@ -290,9 +290,16 @@ internal fun buildBusLiveActivitySnapshot(
         line.vehicles.isNotEmpty() -> "暂无实时定位，仅见历史位置"
         else -> "暂无车辆上报实时定位"
     }
+    val nearestUpcoming = line.vehicles
+        .filter { it.isLive && (it.relation == BusVehicleRelation.ARRIVING || it.relation == BusVehicleRelation.APPROACHING) }
+        .minByOrNull { it.etaMinutes ?: Int.MAX_VALUE }
+        ?: line.vehicles.firstOrNull { it.isLive }
+    val arrivingSoon = hasLive && line.isArrivingSoon
     return BusLiveActivitySnapshot(
         line.lineId, line.lineNumber, line.directionLabel, boardingStop,
         line.stopsAway.takeIf { hasLive }, line.etaMinutes.takeIf { hasLive }, line.etaText.takeIf { hasLive },
         status, updatedAtText, isLive = hasLive, isError = error,
+        nextStopName = nearestUpcoming?.nextStopName?.takeIf { hasLive },
+        isArrivingSoon = arrivingSoon,
     )
 }

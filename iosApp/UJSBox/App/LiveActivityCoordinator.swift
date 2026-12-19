@@ -380,6 +380,11 @@ final class LiveActivityCoordinator {
             ?? line.vehicles.first(where: { $0.isLive })?.reportedTime
             ?? Self.currentClockText()
 
+        let nearestUpcoming = line.vehicles
+            .filter { $0.isLive && ($0.relation.name == "ARRIVING" || $0.relation.name == "APPROACHING") }
+            .min { ($0.etaMinutes?.intValue ?? Int.max) < ($1.etaMinutes?.intValue ?? Int.max) }
+            ?? line.vehicles.first(where: { $0.isLive })
+
         return BusLiveActivityAttributes.ContentState(
             boardingStop: boardingStop,
             stopsAway: stopsAway,
@@ -387,7 +392,9 @@ final class LiveActivityCoordinator {
             statusSummary: summary,
             updatedAtText: updatedAt,
             isLive: hasLive,
-            isError: line.telemetryError != nil && !hasLive
+            isError: line.telemetryError != nil && !hasLive,
+            nextStopName: hasLive ? nearestUpcoming?.nextStopName : nil,
+            isArrivingSoon: hasLive && line.isArrivingSoon
         )
     }
 

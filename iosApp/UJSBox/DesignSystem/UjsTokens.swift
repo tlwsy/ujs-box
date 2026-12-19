@@ -44,6 +44,13 @@ enum UjsSemanticColors {
     static let examTint = Color.red
     static let currentTimeTint = Color.red
 
+    /// Distinct, adaptive campus bus line semantic colors decoupled from warning/error states.
+    static let busLineBoxue = Color.blue
+    static let busLineQiushi = Color.teal
+    static let busLineMingde = Color.indigo
+    static let busLineGeneric = Color.accentColor
+    static let busRouteCasing = Color(.systemBackground)
+
     /// 8-slot low-saturation adaptive system palette matching KMP `CourseTitleFormatter.stableToneIndex(paletteSize = 8)`.
     static let courseTones: [Color] = [
         Color.blue.opacity(0.14),

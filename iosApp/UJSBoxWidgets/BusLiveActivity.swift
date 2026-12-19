@@ -24,7 +24,7 @@ struct BusLiveActivityWidget: Widget {
                         .monospacedDigit()
                         .foregroundStyle(statusForeground(for: context.state))
                         .lineLimit(1)
-                    Text("更新于 \(context.state.updatedAtText) · \(context.attributes.directionLabel)")
+                    Text(lockScreenMetaText(for: context))
                         .font(.caption2)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -74,7 +74,7 @@ struct BusLiveActivityWidget: Widget {
                                 .font(.caption)
                                 .monospacedDigit()
                                 .lineLimit(1)
-                            Text("更新于 \(context.state.updatedAtText)\(context.state.boardingStop.map { " · 本站 \($0)" } ?? "")")
+                            Text(expandedMetaText(for: context.state))
                                 .font(.caption2)
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
@@ -115,12 +115,14 @@ struct BusLiveActivityWidget: Widget {
     }
 
     private func trailingHeadline(for state: BusLiveActivityAttributes.ContentState) -> String {
+        if state.isArrivingSoon && state.isLive { return "即将进站" }
         if let eta = state.etaText { return eta }
         if state.isError { return "异常" }
         return state.isLive ? "实时" : "无实时"
     }
 
     private func compactTrailingLabel(for state: BusLiveActivityAttributes.ContentState) -> String {
+        if state.isArrivingSoon && state.isLive { return "即到" }
         if let stops = state.stopsAway {
             return "\(stops)站"
         }
@@ -130,7 +132,29 @@ struct BusLiveActivityWidget: Widget {
 
     private func statusForeground(for state: BusLiveActivityAttributes.ContentState) -> Color {
         if state.isError { return .orange }
+        if state.isArrivingSoon && state.isLive { return .green }
         return state.isLive ? Color.accentColor : Color.secondary
+    }
+
+    private func lockScreenMetaText(for context: ActivityViewContext<BusLiveActivityAttributes>) -> String {
+        var parts = ["更新于 \(context.state.updatedAtText)"]
+        if let nextStop = context.state.nextStopName, !nextStop.isEmpty {
+            parts.append("下一站 \(nextStop)")
+        } else {
+            parts.append(context.attributes.directionLabel)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func expandedMetaText(for state: BusLiveActivityAttributes.ContentState) -> String {
+        var parts = ["更新于 \(state.updatedAtText)"]
+        if let nextStop = state.nextStopName, !nextStop.isEmpty {
+            parts.append("下一站 \(nextStop)")
+        }
+        if let stop = state.boardingStop {
+            parts.append("本站 \(stop)")
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func shortLineLabel(_ lineNumber: String) -> String {

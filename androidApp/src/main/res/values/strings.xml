@@ -40,6 +40,9 @@
     <string name="cd_refresh_grades">刷新本科成绩</string>
     <string name="cd_expand_drawer">展开公交抽屉</string>
     <string name="cd_collapse_drawer">收起公交抽屉</string>
+    <string name="cd_follow_vehicle">跟随当前车辆</string>
+    <string name="cd_stop_follow_vehicle">停止跟随车辆</string>
+    <string name="cd_arrival_alert_toggle">切换到站前一站提醒</string>
     <string name="widget_timetable_label">UJS Box 课表</string>
     <string name="widget_timetable_description">实时显示今日江大错峰课程、下节教室与晚间明日预告。</string>
 </resources>
