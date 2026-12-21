@@ -444,9 +444,9 @@ class Phase3SchoolRepositoryTest {
     }
 
     @Test fun academicViewModelTabSwitchDoesNotFireExtraHttpRequests() = runBlocking {
-        var httpRequests = 0
+        val httpRequests = java.util.concurrent.atomic.AtomicInteger(0)
         Fixture { req ->
-            httpRequests++
+            httpRequests.incrementAndGet()
             when {
                 req.url.host == "pass.ujs.edu.cn" -> respond("登录成功")
                 "kbcx" in req.url.encodedPath -> respond("""{"kbList":[{"kcmc":"算法","cdmc":"三江楼","jcs":"1-2","xqj":1,"zcd":"1-30周"}]}""")
@@ -460,11 +460,21 @@ class Phase3SchoolRepositoryTest {
                 assertIs<AcademicUiState.Content>(vm.state.first { it is AcademicUiState.Content })
             }
             assertEquals(AcademicTab.TIMETABLE, initial.activeTab)
-            val requestsAfterLoad = httpRequests
-            assertTrue(requestsAfterLoad >= 3)
+            assertTrue(httpRequests.get() >= 3)
 
+            // First switch to GRADES lazily loads full-history grades once; await completion before asserting cache reuse.
             vm.onEvent(AcademicUiEvent.SelectTab(AcademicTab.GRADES))
-            assertEquals(AcademicTab.GRADES, assertIs<AcademicUiState.Content>(vm.state.value).activeTab)
+            val loadedGrades = withTimeout(3000) {
+                assertIs<AcademicUiState.Content>(vm.state.first { state ->
+                    state is AcademicUiState.Content &&
+                        state.activeTab == AcademicTab.GRADES &&
+                        !state.gradesState.isLoading &&
+                        !state.gradesState.isRefreshing &&
+                        state.grades.isNotEmpty()
+                })
+            }
+            assertEquals(AcademicTab.GRADES, loadedGrades.activeTab)
+            val requestsAfterInitialLoad = httpRequests.get()
 
             vm.onEvent(AcademicUiEvent.SelectTab(AcademicTab.EXAMS))
             assertEquals(AcademicTab.EXAMS, assertIs<AcademicUiState.Content>(vm.state.value).activeTab)
@@ -472,14 +482,20 @@ class Phase3SchoolRepositoryTest {
             vm.onEvent(AcademicUiEvent.SelectTab(AcademicTab.TIMETABLE))
             assertEquals(AcademicTab.TIMETABLE, assertIs<AcademicUiState.Content>(vm.state.value).activeTab)
 
+            vm.onEvent(AcademicUiEvent.SelectTab(AcademicTab.GRADES))
+            assertEquals(AcademicTab.GRADES, assertIs<AcademicUiState.Content>(vm.state.value).activeTab)
+
+            vm.onEvent(AcademicUiEvent.SelectTab(AcademicTab.TIMETABLE))
+            assertEquals(AcademicTab.TIMETABLE, assertIs<AcademicUiState.Content>(vm.state.value).activeTab)
+
             vm.onEvent(AcademicUiEvent.SelectWeek(31))
             assertEquals(30, assertIs<AcademicUiState.Content>(vm.state.value).selectedWeek)
 
-            assertEquals(requestsAfterLoad, httpRequests)
+            assertEquals(requestsAfterInitialLoad, httpRequests.get())
 
             vm.onEvent(AcademicUiEvent.SelectTerm(2026, "invalid"))
             assertIs<DomainError.ParseFailure>(assertIs<AcademicUiState.Error>(vm.state.value).error)
-            assertEquals(requestsAfterLoad, httpRequests)
+            assertEquals(requestsAfterInitialLoad, httpRequests.get())
         }
     }
 
