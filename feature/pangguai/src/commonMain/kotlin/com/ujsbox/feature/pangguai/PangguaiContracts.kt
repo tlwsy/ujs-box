@@ -5,6 +5,23 @@ import androidx.lifecycle.viewModelScope
 import com.ujsbox.core.common.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.*
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+
+/** A single-use OS handoff for a fresh scan, not a receipt or a device binding. */
+class PangguaiHandoff internal constructor(
+    val deviceName: String,
+    uri: String,
+    private val created: kotlin.time.TimeMark = TimeSource.Monotonic.markNow(),
+    internal val scanKey: String? = null,
+) {
+    private val target = MutableStateFlow<String?>(uri)
+    internal val expired get() = created.elapsedNow() >= 90.seconds
+
+    fun takeLaunchUri(): String? = target.getAndUpdate { null }?.takeUnless { expired }
+    internal fun revoke() { target.value = null }
+    override fun toString() = "PangguaiHandoff([redacted])"
+}
 
 @kotlinx.serialization.Serializable
 data class LaundryDeviceSummary(val deviceId: String, val name: String, val available: Boolean, val remainingMinutes: Int?,
@@ -14,23 +31,44 @@ data class LaundryDeviceSummary(val deviceId: String, val name: String, val avai
     internal val scanKey: String? = null, internal val estimatedEndMillis: Long? = null,
     internal val hasCountdown: Boolean? = null,
     val hasFault: Boolean = false,
+    internal val isResting: Boolean = false,
+    internal val isOccupied: Boolean = false,
     @kotlinx.serialization.Transient val reminder: LaundryTimerUi? = null,
 ) {
-    val canFollow: Boolean get() = statusKnown && !hasFault && !available && !isLocalOnly && !isStale && (remainingMinutes ?: 0) > 0
+    val canFollow: Boolean get() = statusKnown && !hasFault && !isResting && !available && !isLocalOnly && !isStale && (remainingMinutes ?: 0) > 0
     val statusText: String get() = when {
         isLocalOnly -> "仅本机识别 · 未关联在线设备"
         isStale -> "状态待更新"
         hasFault -> "设备故障 · 暂不可用"
-        !statusKnown && hasCountdown == false -> "暂无倒计时 · 空闲待确认"
+        isResting -> "休息中 · 暂不可用"
+        !statusKnown && hasCountdown == false -> "暂无倒计时 · 状态待确认"
         !statusKnown && hasCountdown == true -> "检测到计时 · 剩余时间待确认"
         !statusKnown -> "状态未知"
         available -> "空闲"
         canFollow -> "使用中 · 预计剩余 $remainingMinutes 分钟"
+        isOccupied -> "使用中 · 剩余时间未知"
         else -> "暂不可用 · 剩余时间未知"
     }
 }
 
 data class LaundryTimerUi(val isPickup: Boolean, val manual: Boolean, val countdownText: String)
+
+/** Reference prices, not an order or a quote for a particular payment method. */
+class LaundryServiceOption internal constructor(
+    val title: String, val durationText: String, val priceText: String, val detailText: String,
+    internal val pickupMinutes: Int = 0,
+    internal val quoteItem: WasherItem? = null,
+)
+
+data class LaundryCatalog(
+    val deviceId: String, val deviceName: String, val loading: Boolean,
+    val options: List<LaundryServiceOption> = emptyList(),
+    val errorMessage: String? = null, val selected: LaundryServiceOption? = null,
+    val handoff: PangguaiHandoff? = null, val notice: String? = null,
+    val canSetPickup: Boolean = false,
+    val checkingPrice: Boolean = false,
+    val priceNotice: String? = null,
+)
 
 data class LaundryAlert(
     val key: String, val fireAtMillis: Long, val title: String, val body: String,
@@ -46,7 +84,12 @@ sealed interface PangguaiUiState {
     data object Empty : PangguaiUiState
     data class Error(val error: DomainError) : PangguaiUiState
     data class Maintenance(val notice: MaintenanceNotice) : PangguaiUiState
-    data class Content(val devices: List<LaundryDeviceSummary>, val balanceText: String? = null, val isOfflineCached: Boolean = false, val inlineNotice: String? = null, val isRefreshing: Boolean = false) : PangguaiUiState
+    data class Content(
+        val devices: List<LaundryDeviceSummary>, val balanceText: String? = null,
+        val isOfflineCached: Boolean = false, val inlineNotice: String? = null,
+        val isRefreshing: Boolean = false, val handoff: PangguaiHandoff? = null,
+        val catalog: LaundryCatalog? = null,
+    ) : PangguaiUiState
 }
 enum class PangguaiPreset { LOADING, EMPTY, ERROR, MAINTENANCE, CONTENT }
 sealed interface PangguaiAuthState {
@@ -59,6 +102,12 @@ sealed interface PangguaiUiEvent {
     class SendSmsCode(val phone: String) : PangguaiUiEvent { override fun toString() = "SendSmsCode([redacted])" }
     class VerifySmsLogin(val phone: String, val code: String) : PangguaiUiEvent { override fun toString() = "VerifySmsLogin([redacted])" }
     data class BindDeviceByQr(val qrContent: String) : PangguaiUiEvent { override fun toString() = "BindDeviceByQr([redacted])" }
+    /** Only reports whether the OS accepted the handoff; never an order or payment result. */
+    class HandoffResult(val handoff: PangguaiHandoff, val opened: Boolean) : PangguaiUiEvent
+    data class OpenCatalog(val deviceId: String) : PangguaiUiEvent
+    data object CloseCatalog : PangguaiUiEvent
+    class SelectService(val option: LaundryServiceOption) : PangguaiUiEvent
+    class StartModeTimer(val option: LaundryServiceOption) : PangguaiUiEvent
     data class RemoveSavedDevice(val deviceId: String) : PangguaiUiEvent
     data class RenameDevice(val deviceId: String, val name: String) : PangguaiUiEvent
     data class LinkDevice(val deviceId: String, val targetId: String) : PangguaiUiEvent
@@ -85,8 +134,9 @@ class PangguaiViewModel(private val entry: PangguaiModuleEntry, private val repo
         if (repository != null) {
             viewModelScope.launch { repository.state.collect { screen.value = it } }
             viewModelScope.launch(Dispatchers.Default) {
-                combine(monitoring, authState, entry.availability) { visible, auth, flag ->
-                    visible && auth == PangguaiAuthState.SignedIn && flag == ModuleAvailability.Active
+                combine(monitoring, authState, entry.availability, repository.state) { visible, auth, flag, page ->
+                    visible && auth == PangguaiAuthState.SignedIn && flag == ModuleAvailability.Active &&
+                        page is PangguaiUiState.Content && !page.isRefreshing
                 }.distinctUntilChanged().collectLatest { active ->
                     if (!active) return@collectLatest
                     coroutineScope {
@@ -109,13 +159,21 @@ class PangguaiViewModel(private val entry: PangguaiModuleEntry, private val repo
     fun onEvent(event: PangguaiUiEvent) {
         if (repository != null && event !is PangguaiUiEvent.DebugSetState) {
             if (event == PangguaiUiEvent.SignOut || entry.availability.value == ModuleAvailability.Active) {
-                viewModelScope.launch(Dispatchers.Default) { repository.handle(event) }
+                viewModelScope.launch(Dispatchers.Default) {
+                    repository.handle(event)
+                    if ((event is PangguaiUiEvent.OpenCatalog || event is PangguaiUiEvent.BindDeviceByQr) &&
+                        entry.availability.value == ModuleAvailability.Active) repository.loadPendingCatalog()
+                    if (event is PangguaiUiEvent.SelectService && entry.availability.value == ModuleAvailability.Active) {
+                        repository.checkSelectedPrice(event.option)
+                    }
+                }
             }
             return
         }
         screen.value = when (event) {
             is PangguaiUiEvent.SendSmsCode, is PangguaiUiEvent.VerifySmsLogin, PangguaiUiEvent.SignOut -> PangguaiUiState.Empty
-            is PangguaiUiEvent.BindDeviceByQr, is PangguaiUiEvent.RemoveSavedDevice, is PangguaiUiEvent.RenameDevice,
+            is PangguaiUiEvent.OpenCatalog, PangguaiUiEvent.CloseCatalog, is PangguaiUiEvent.SelectService, is PangguaiUiEvent.StartModeTimer,
+            is PangguaiUiEvent.BindDeviceByQr, is PangguaiUiEvent.HandoffResult, is PangguaiUiEvent.RemoveSavedDevice, is PangguaiUiEvent.RenameDevice,
             is PangguaiUiEvent.LinkDevice, is PangguaiUiEvent.StartReminder, is PangguaiUiEvent.CancelReminder -> screen.value
             PangguaiUiEvent.Refresh -> PangguaiUiState.Empty
             is PangguaiUiEvent.DebugSetState -> when (event.preset) {

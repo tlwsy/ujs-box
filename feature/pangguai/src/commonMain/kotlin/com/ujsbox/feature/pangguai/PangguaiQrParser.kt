@@ -2,6 +2,7 @@ package com.ujsbox.feature.pangguai
 
 import io.ktor.http.Url
 import io.ktor.http.decodeURLPart
+import io.ktor.http.encodeURLParameter
 
 object PangguaiQrParser {
     private val sticker = Regex("[0-9]{4,32}")
@@ -10,7 +11,7 @@ object PangguaiQrParser {
     private val uuid = Regex("[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
     private val vendorUrl = Regex("https?://(?:[a-z0-9-]+\\.)*qiekj\\.com/[^\\s#\\\\]*", RegexOption.IGNORE_CASE)
 
-    // /skip is a mini-program entry, not a goods ID. Never visit the QR URL or store its payload.
+    // /skip is not a goods ID. No network access or persistence of the scanned URL.
     internal fun scanKey(raw: String): String? {
         val value = raw.trim()
         if (!value.startsWith("https://h5.qiekj.com/skip?", ignoreCase = true)) return null
@@ -21,6 +22,25 @@ object PangguaiQrParser {
 
     internal fun fingerprint(nqt: String?): String? = nqt?.takeIf(uuid::matches)?.let {
         "scan:" + sha256("pangguai-device:${it.lowercase()}").take(32)
+    }
+
+    // Only the two observed sticker shapes can leave the app, on an explicit scan.
+    // The read-only vendor lookup only needs NQT, never the URL or extra fields.
+    private val stickerLink = Regex(
+        """https://h5\.qiekj\.com/skip\?(?:Company=[A-Za-z0-9_-]{1,32}&CommunicateType=[0-9]{1,4}&Ver=[0-9]{1,4}&)?NQT=${uuid.pattern}"""
+    )
+
+    internal fun stickerNumber(raw: String): String? =
+        raw.trim().takeIf(stickerLink::matches)?.substringAfterLast("NQT=")
+
+    internal fun isDeviceId(value: String): Boolean =
+        identifier.matches(value) && value.lowercase() !in setOf("null", "false", "true", "undefined")
+
+    internal fun alipayHandoff(raw: String, deviceName: String): PangguaiHandoff? {
+        val link = raw.trim().takeIf(stickerLink::matches) ?: return null
+        // Alipay's web container opens the vendor's public landing page, not a pay order.
+        return PangguaiHandoff(deviceName, "alipays://platformapi/startapp?appId=20000067&url=${link.encodeURLParameter()}",
+            scanKey = scanKey(link))
     }
 
     fun extractGoodsId(raw: String): String? {

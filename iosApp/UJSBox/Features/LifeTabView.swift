@@ -967,18 +967,51 @@ private struct PangguaiSection: View {
     let tab: UjsSession.AppTab
 
     private enum Sheet: Hashable, Identifiable {
-        case login, device(String), reminder(String)
+        case login, device(String), reminder(String), catalog
         var id: Self { self }
     }
 
     @Environment(UjsSession.self) private var session
     @Environment(DashboardSnapshot.self) private var dashboard
+    @Environment(\.openURL) private var openURL
     @State private var uiState: PangguaiUiState?
     @State private var authState: PangguaiAuthState?
     @State private var sheet: Sheet?
     @State private var showQrScanner = false
+    @State private var waitingForScannerDismiss = false
 
     private var viewModel: PangguaiViewModel { session.pangguaiViewModel }
+
+    private var signedIn: Bool {
+        guard let authState, case .signedIn = onEnum(of: authState) else { return false }
+        return true
+    }
+
+    private var catalog: LaundryCatalog? {
+        guard let uiState, case .content(let content) = onEnum(of: uiState) else { return nil }
+        return content.catalog
+    }
+
+    // The scanner delivers its result before the full-screen dismissal finishes.
+    private var scannerActive: Bool { showQrScanner || waitingForScannerDismiss }
+
+    private var presentedSheet: Sheet? {
+        guard !scannerActive else { return nil }
+        if let sheet { return sheet }
+        guard session.selectedTab == tab, session.visibleService == .laundry, catalog != nil else { return nil }
+        return .catalog
+    }
+
+    private var sheetBinding: Binding<Sheet?> {
+        Binding(get: { presentedSheet }, set: { destination in
+            guard destination == nil else { return }
+            if presentedSheet == .catalog {
+                viewModel.onEvent(event: PangguaiUiEventCloseCatalog.shared)
+            } else {
+                sheet = nil
+            }
+        })
+    }
 
     var body: some View {
         Group {
@@ -1034,15 +1067,19 @@ private struct PangguaiSection: View {
                 if sheet == .login, case .signedIn = onEnum(of: next) { sheet = nil }
             }
         }
-        .onChange(of: sheet != nil || showQrScanner, initial: true) { _, presented in
+        .onChange(of: presentedSheet != nil || scannerActive, initial: true) { _, presented in
             if presented { dashboard.laundrySheets.insert(tab) }
             else { dashboard.laundrySheets.remove(tab) }
         }
         .onDisappear {
-            if !showQrScanner { dashboard.laundrySheets.remove(tab) }
+            if !scannerActive, presentedSheet != .catalog { dashboard.laundrySheets.remove(tab) }
         }
-        .sheet(item: $sheet) { destination in
+        .sheet(item: sheetBinding) { destination in
             switch destination {
+            case .catalog:
+                if let catalog {
+                    PangguaiCatalogView(catalog: catalog, openInAlipay: openInAlipay)
+                }
             case .login:
                 PangguaiSmsLoginSheetView(
                     authState: authState,
@@ -1066,13 +1103,15 @@ private struct PangguaiSection: View {
                 }
             }
         }
-        .fullScreenCover(isPresented: $showQrScanner) {
+        .fullScreenCover(isPresented: $showQrScanner, onDismiss: { waitingForScannerDismiss = false }) {
             UjsQrScannerSheetView(
                 title: "添加胖乖生活设备",
                 hint: "请对准设备机身上的胖乖生活二维码。每次识别一台，可重复扫码添加多台设备。"
             ) { rawContent in
+                guard showQrScanner else { return }
                 viewModel.onEvent(event: PangguaiUiEventBindDeviceByQr(qrContent: rawContent))
             }
+            .onAppear { waitingForScannerDismiss = true }
         }
     }
 
@@ -1119,6 +1158,20 @@ private struct PangguaiSection: View {
                 }
                 .buttonStyle(.borderless)
 
+                if signedIn, content.catalog == nil, let handoff = content.handoff {
+                    VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                        Text(handoff.deviceName).font(.headline)
+                        Text("跳转功能试用中。请在支付宝核对设备和金额。若未直达，请改用支付宝「扫一扫」。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Button { openInAlipay(handoff) } label: {
+                            Label("用支付宝打开机身码", systemImage: "arrow.up.right.square")
+                                .frame(minHeight: UjsTouchTarget.minimum)
+                        }
+                        .ujsGlassButton()
+                    }
+                }
+
                 if content.isOfflineCached || !(content.inlineNotice ?? "").isEmpty {
                     VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                         if content.isOfflineCached {
@@ -1155,10 +1208,24 @@ private struct PangguaiSection: View {
         .refreshable { await MainActor.run { refresh() } }
     }
 
+    private func openInAlipay(_ handoff: PangguaiHandoff) {
+        let report: @MainActor @Sendable (Bool) -> Void = { [viewModel] opened in
+            viewModel.onEvent(event: PangguaiUiEventHandoffResult(handoff: handoff, opened: opened))
+        }
+        guard let value = handoff.takeLaunchUri(), let url = URL(string: value), url.scheme != nil else {
+            report(false)
+            return
+        }
+        openURL(url) { accepted in
+            Task { @MainActor in report(accepted) }
+        }
+    }
+
     private func rows(_ devices: [LaundryDeviceSummary]) -> some View {
         ForEach(devices, id: \.deviceId) { device in
             PangguaiDeviceRow(
                 device: device,
+                signedIn: signedIn,
                 edit: { sheet = .device(device.deviceId) },
                 setReminder: { sheet = .reminder(device.deviceId) }
             )
@@ -1167,7 +1234,7 @@ private struct PangguaiSection: View {
 
     @ViewBuilder
     private func accountMenu(balance: String?) -> some View {
-        if let authState, case .signedIn = onEnum(of: authState) {
+        if signedIn {
             Menu {
                 Button("退出胖乖账号", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                     viewModel.onEvent(event: PangguaiUiEventSignOut.shared)

@@ -1,5 +1,9 @@
 package com.ujsbox.app.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -36,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -47,6 +52,7 @@ import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.feature.pangguai.LaundryDeviceSummary
+import com.ujsbox.feature.pangguai.PangguaiHandoff
 import com.ujsbox.feature.pangguai.PangguaiUiEvent
 import com.ujsbox.feature.pangguai.PangguaiUiState
 import java.time.Instant
@@ -117,6 +123,14 @@ internal fun PangguaiDeviceList(
                         Icon(painterResource(R.drawable.ic_qr_code_scanner), null, Modifier.size(UjsSpacing.xl))
                         Text(if (signedIn) "扫码识别设备" else "登录后扫码", Modifier.padding(start = UjsSpacing.sm))
                     }
+                    if (signedIn && content.catalog == null) content.handoff?.let { handoff ->
+                        Text(handoff.deviceName, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "跳转功能试用中。请在支付宝核对设备和金额。若未直达，请改用支付宝「扫一扫」。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        PangguaiHandoffButton(handoff, onEvent)
+                    }
                     if (devices.isEmpty() || devices.any { it.isLocalOnly }) {
                         Text("扫描洗衣机或吹风机机身码。没有在线状态时，可先命名，再关联同一台在线设备。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -145,11 +159,17 @@ internal fun PangguaiDeviceList(
             }
         }
         items(devices, key = { it.deviceId }) { device ->
-            DeviceCard(device, onCancel = { onEvent(PangguaiUiEvent.CancelReminder(device.deviceId)) }) {
+            DeviceCard(device, signedIn, onEvent) {
                 selection = device.deviceId
                 action = it
             }
         }
+    }
+
+    // Scans can open a catalog without a local card selection.
+    content.catalog?.let { catalog ->
+        PangguaiCatalogDialog(catalog, alarms, onEvent)
+        return
     }
 
     // Follow the latest summary while a dialog is open; do not reset edits on a timer tick.
@@ -179,11 +199,40 @@ internal fun PangguaiDeviceList(
     }
 }
 
+@Composable
+internal fun PangguaiHandoffButton(handoff: PangguaiHandoff, onEvent: (PangguaiUiEvent) -> Unit) {
+    val context = LocalContext.current
+    FilledTonalButton(
+        onClick = {
+            val opened = handoff.takeLaunchUri()?.let { context.openPangguaiCode(it) } ?: false
+            onEvent(PangguaiUiEvent.HandoffResult(handoff, opened))
+        },
+        shape = UjsRadius.capsuleShape,
+        modifier = Modifier.fillMaxWidth().heightIn(min = UjsTouchTarget.minimum),
+    ) {
+        Text("用支付宝打开机身码")
+    }
+}
+
+private fun Context.openPangguaiCode(value: String): Boolean = try {
+    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(value)).setPackage("com.eg.android.AlipayGphone"))
+    true
+} catch (_: ActivityNotFoundException) {
+    false
+} catch (_: SecurityException) {
+    false
+}
+
 private val LaundryDeviceSummary.description: String
     get() = listOf(categoryLabel, locationLabel).filter(String::isNotBlank).joinToString(" · ")
 
 @Composable
-private fun DeviceCard(device: LaundryDeviceSummary, onCancel: () -> Unit, onAction: (DeviceAction) -> Unit) {
+private fun DeviceCard(
+    device: LaundryDeviceSummary,
+    signedIn: Boolean,
+    onEvent: (PangguaiUiEvent) -> Unit,
+    onAction: (DeviceAction) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     Surface(shape = UjsRadius.cardShape, color = colors.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
@@ -236,25 +285,28 @@ private fun DeviceCard(device: LaundryDeviceSummary, onCancel: () -> Unit, onAct
                             Text(timer.countdownText, style = type.headlineSmall.tabularNumbers())
                         }
                         TextButton(
-                            onClick = onCancel,
+                            onClick = { onEvent(PangguaiUiEvent.CancelReminder(device.deviceId)) },
                             modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
                         ) { Text("取消提醒") }
                     }
                 }
+            }
+            if (!device.isLocalOnly && device.lastUpdatedMillis > 0) {
+                val updated = remember(device.lastUpdatedMillis) {
+                    updateFormat.format(Instant.ofEpochMilli(device.lastUpdatedMillis).atZone(ZoneId.systemDefault()))
+                }
+                Text("更新于 $updated", style = type.bodySmall.tabularNumbers(), color = colors.onSurfaceVariant)
             }
             HorizontalDivider(color = colors.outlineVariant)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm, Alignment.End),
             ) {
-                if (!device.isLocalOnly && device.lastUpdatedMillis > 0) {
-                    val updated = remember(device.lastUpdatedMillis) {
-                        updateFormat.format(Instant.ofEpochMilli(device.lastUpdatedMillis).atZone(ZoneId.systemDefault()))
-                    }
-                    Text(
-                        "更新于 $updated", modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
-                        style = type.bodySmall.tabularNumbers(), color = colors.onSurfaceVariant,
-                    )
+                if (signedIn && !device.isLocalOnly) {
+                    TextButton(
+                        onClick = { onEvent(PangguaiUiEvent.OpenCatalog(device.deviceId)) },
+                        modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
+                    ) { Text("模式与价格") }
                 }
                 if (device.isLocalOnly) {
                     TextButton(

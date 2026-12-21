@@ -11,12 +11,14 @@ import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import kotlin.time.Clock
@@ -35,21 +37,41 @@ private fun reportsFault(message: String): Boolean =
     listOf("设备故障", "机器故障", "设备发生故障", "设备异常").any(message::contains) &&
         listOf("无故障", "无设备故障", "暂无设备故障", "未发生", "已恢复", "已解除").none(message::contains)
 
-private fun JsonObject.deviceFault(): Boolean {
+// Only a positive statement about the device counts. "非空闲", "未被占用" and
+// a missing countdown are not evidence of an active cycle.
+private val occupiedNotice = Regex(
+    """^(?:当前|目前)?(?:[该此本]?(?:设备|机器|洗衣机|吹风机))?(?:当前|目前)?""" +
+        """(?:使用中|运行中|占用中|已占用|正在(?:使用|运行)中?|(?:正在|正|已)?被(?:他人|其他人|其他用户|别人)?(?:使用|占用))(?:[，,。！!；;\s]|$)"""
+)
+private fun reportsOccupancy(message: String) = occupiedNotice.containsMatchIn(message.trim())
+
+private enum class DeviceSignal { NONE, OCCUPIED, RESTING, FAULT }
+
+private fun JsonObject.deviceSignal(): DeviceSignal {
     val message = text("deviceErrorMsg").orEmpty().trim()
-    if (reportsFault(message) || message == "故障") return true
+    if (reportsFault(message) || message == "故障") return DeviceSignal.FAULT
+    val code = text("deviceErrorCode")?.trim()?.lowercase()
+    // A service-hours restriction says nothing about whether a previous cycle has finished.
+    if (code == "5023" && "休息" in message) return DeviceSignal.RESTING
+    if (reportsOccupancy(message)) return DeviceSignal.OCCUPIED
     // A busy machine is not a hardware failure. Never echo vendor error text in the UI.
-    if (listOf("使用中", "运行中", "占用", "非空闲").any(message::contains)) return false
-    val code = text("deviceErrorCode")?.trim()?.lowercase() ?: return false
-    return code !in setOf("", "null", "none", "false", "ok", "success", "200") && code.toDoubleOrNull() != 0.0
+    if (listOf("使用中", "运行中", "占用", "非空闲").any(message::contains)) return DeviceSignal.NONE
+    if (code == null || code in setOf("", "null", "none", "false", "ok", "success", "200") ||
+        code.toDoubleOrNull() == 0.0) return DeviceSignal.NONE
+    return DeviceSignal.FAULT
 }
+
+private val LaundryDeviceSummary.needsDetails: Boolean
+    get() = !statusKnown || (isOccupied && !canFollow)
 
 private fun LaundryDeviceSummary.scanNotice(success: String): String = when {
     isLocalOnly -> success
     isStale -> "$name：状态待更新，请刷新后确认。"
     hasFault -> "$name：设备故障，请换一台设备或联系商家。"
+    isResting -> "$name：设备休息中，请在开放时段再试。"
     canFollow -> "$name：$statusText，可设置排队提醒。"
     hasCountdown == true -> "$name：检测到计时，请稍后刷新确认剩余时间。"
+    isOccupied -> "$name：设备使用中，暂无剩余时间，无法自动提前提醒。"
     statusKnown && !available -> "$name：设备非空闲，若设备未运行，可能是设备故障。"
     else -> success
 }
@@ -92,8 +114,10 @@ class QiekjApiClient(private val transport: IsolatedHttpClient, private val sign
         }
         if (code == null) malformed()
         if (code != 0 && code != 200) {
-            if (path == "goods/normal/details" && listOfNotNull(root.text("msg"), root.text("message")).any(::reportsFault)) {
-                throw DeviceFaultResponse()
+            if (path == "goods/normal/details") {
+                val messages = listOfNotNull(root.text("msg"), root.text("message"))
+                if (messages.any(::reportsFault)) throw DeviceStatusResponse(DeviceSignal.FAULT)
+                if (messages.any(::reportsOccupancy)) throw DeviceStatusResponse(DeviceSignal.OCCUPIED)
             }
             val message = when (path) {
                 "common/sms/sendCode" -> "验证码发送失败，请检查手机号或稍后重试"
@@ -120,6 +144,20 @@ class QiekjApiClient(private val transport: IsolatedHttpClient, private val sign
             summary(item as? JsonObject ?: malformed())
         }
     }
+
+    // The official /skip page resolves a sticker before selecting its destination.
+    // Use only the validated sticker field, never an arbitrary QR target or URL.
+    internal suspend fun scanSticker(token: String, number: String): LaundryDeviceSummary {
+        val key = PangguaiQrParser.fingerprint(number) ?: malformed()
+        val row = form("goods/scan/v2", mapOf("NQT" to number), token) as? JsonObject ?: malformed()
+        val device = summary(row)
+        if (!PangguaiQrParser.isDeviceId(device.deviceId) ||
+            listOf(device.deviceId, device.name, device.categoryLabel, device.locationLabel)
+                .any { it.contains(number, ignoreCase = true) } ||
+            (device.scanKey != null && device.scanKey != key)) malformed()
+        return device.copy(scanKey = key)
+    }
+
     private fun summary(row: JsonObject, requestedId: String? = null, samples: DeviceCountdowns? = null): LaundryDeviceSummary {
         val id = row.text("goodsId")?.takeIf(String::isNotBlank) ?: requestedId ?: row.text("id")?.takeIf(String::isNotBlank) ?: malformed()
         if (id.startsWith("scan:") || (requestedId != null && requestedId != id)) malformed()
@@ -129,45 +167,56 @@ class QiekjApiClient(private val transport: IsolatedHttpClient, private val sign
             else -> null
         }
         val sampledAt = Clock.System.now().toEpochMilliseconds()
-        val fault = row.deviceFault()
+        val signal = row.deviceSignal()
+        val blocked = signal == DeviceSignal.FAULT || signal == DeviceSignal.RESTING
+        val occupied = signal == DeviceSignal.OCCUPIED
         // A zero remainTime, soldState or an undocumented workStatus code is not proof of vacancy.
         val counter = row.text("remainTime")?.toLongOrNull()?.takeIf { it in 0L..86_400_000L }
-        val measuredMs = samples?.observe(id, counter.takeUnless { fault }, sampledAt)
-        val remainingMs = if (fault) null else DeviceCountdowns.untilEnd(row.text("endUseTimeValue"), sampledAt)
+        val measuredMs = samples?.observe(id, counter.takeUnless { blocked }, sampledAt)
+        val remainingMs = if (blocked) null else DeviceCountdowns.untilEnd(row.text("endUseTimeValue"), sampledAt)
             ?: row.text("remainingSeconds")?.toIntOrNull()?.takeIf { it in 1..86400 }?.let { it * 1_000L }
             ?: row.text("remainingMinutes")?.toIntOrNull()?.takeIf { it in 1..1440 }?.let { it * MINUTE_MS }
             ?: measuredMs
         val minutes = remainingMs?.let { ((it + MINUTE_MS - 1) / MINUTE_MS).toInt() }
-        val conflict = available == true && (minutes != null || (counter ?: 0L) > 0L)
+        val conflict = available == true && (occupied || minutes != null || (counter ?: 0L) > 0L)
         val scanKey = PangguaiQrParser.fingerprint(row.text("NQT") ?: row.text("nqt"))
             ?: row.text("qrCode")?.let(PangguaiQrParser::scanKey)
         return LaundryDeviceSummary(
             deviceId = id, name = row.text("goodsName")?.takeIf(String::isNotBlank)
                 ?: row.text("name")?.takeIf(String::isNotBlank) ?: "胖乖设备 $id",
-            hasFault = fault, hasCountdown = counter?.takeUnless { fault }?.let { it > 0 },
-            available = !fault && available == true && !conflict, remainingMinutes = minutes.takeUnless { conflict },
+            hasFault = signal == DeviceSignal.FAULT, isResting = signal == DeviceSignal.RESTING,
+            isOccupied = occupied && !conflict,
+            hasCountdown = counter?.takeUnless { blocked }?.let { it > 0 },
+            available = !blocked && available == true && !conflict, remainingMinutes = minutes.takeUnless { conflict },
             locationLabel = row.text("location").orEmpty(), categoryLabel = row.text("categoryName").orEmpty(),
-            statusKnown = fault || (!conflict && (available != null || minutes != null)),
+            statusKnown = blocked || (!conflict && (occupied || available != null || minutes != null)),
             lastUpdatedMillis = sampledAt, scanKey = scanKey,
             estimatedEndMillis = remainingMs?.takeUnless { conflict }?.plus(sampledAt),
         )
     }
-    private class DeviceFaultResponse : Exception()
+    private class DeviceStatusResponse(val signal: DeviceSignal) : Exception()
 
     internal suspend fun deviceDetails(token: String, goodsId: String): LaundryDeviceSummary {
         val samples = countdowns.value
         val row = try {
             form("goods/normal/details", mapOf("goodsId" to goodsId), token) as? JsonObject ?: malformed()
-        } catch (_: DeviceFaultResponse) {
+        } catch (result: DeviceStatusResponse) {
             samples.observe(goodsId, null, Clock.System.now().toEpochMilliseconds())
             return LaundryDeviceSummary(goodsId, "胖乖设备 $goodsId", false, null, statusKnown = true,
-                lastUpdatedMillis = Clock.System.now().toEpochMilliseconds(), hasFault = true)
+                lastUpdatedMillis = Clock.System.now().toEpochMilliseconds(),
+                hasFault = result.signal == DeviceSignal.FAULT, isOccupied = result.signal == DeviceSignal.OCCUPIED)
         }
         if (row.isEmpty()) malformed()
         return summary(row, goodsId, samples)
     }
     internal suspend fun deviceIdentifier(token: String, goodsId: String) = (form("goods/normal/details", mapOf("goodsId" to goodsId), token) as? JsonObject)?.text("imei")
-    internal suspend fun skuIds(token: String, goodsId: String) = (form("goods/normal/skus", mapOf("goodsId" to goodsId), token) as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.text("skuId") }
+    internal suspend fun serviceOptions(token: String, device: LaundryDeviceSummary): List<LaundryServiceOption> {
+        val data = form("goods/normal/skus", mapOf("goodsId" to device.deviceId), token)
+        return LaundryServices.parse(data, device.categoryLabel)
+    }
+
+    internal suspend fun quote(token: String, goods: String, mode: WasherItem): String =
+        WasherQuote { path, fields -> form(path, fields, token) }.check(goods, mode)
 }
 
 @Serializable private class Account(val phone: String, val token: String)
@@ -192,6 +241,14 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
     private var offline = false
     private var balanceFailure: DomainError? = null
     private var notice: String? = null
+    private var catalog: LaundryCatalog? = null
+    private var loadingCatalog: LaundryCatalog? = null
+    private var catalogHandoffNotice: String? = null
+    private var handoff: PangguaiHandoff? = null
+        set(value) {
+            field?.revoke()
+            field = value
+        }
     private fun now() = Clock.System.now().toEpochMilliseconds()
     private fun account() = secure.read(namespace, "account")?.let { Json.decodeFromString<Account>(it) }
     private fun devices() = (saved + recent.devices.orEmpty()).distinctBy { it.deviceId }
@@ -228,6 +285,8 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
     }
 
     private fun handleFailure(failure: Exception) {
+        handoff = null
+        catalog = null
         val error = failure.domainError()
         if (error is DomainError.AuthExpired) {
             secure.delete(namespace, "account")
@@ -238,6 +297,10 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
     }
 
     private fun reset() {
+        handoff = null
+        catalog = null
+        loadingCatalog = null
+        catalogHandoffNotice = null
         api.clearSamples()
         plan.value = LaundryReminderPlan(true, emptyList())
         saved = emptyList()
@@ -287,7 +350,117 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
             val timer = timers.firstOrNull { it.deviceId == device.deviceId }
             device.atTime(now).copy(reminder = timer?.ui(now))
         }
-        screen.value = PangguaiUiState.Content(timed, recent.balance, offline, message, refreshing)
+        if (handoff?.expired == true) handoff = null
+        val visible = catalog?.let { page ->
+            val device = timed.firstOrNull { it.deviceId == page.deviceId && !it.isLocalOnly }
+            if (device == null) {
+                catalog = null
+                return@let null
+            }
+            val reminderExists = device.reminder != null && (page.selected?.pickupMinutes ?: 0) > 0
+            page.copy(
+                deviceName = device.name,
+                handoff = handoff?.takeIf { device.scanKey != null && it.scanKey == device.scanKey },
+                canSetPickup = !reminderExists && (page.selected?.pickupMinutes ?: 0) in 1..240,
+                notice = catalogHandoffNotice ?: when {
+                    reminderExists -> "此设备已经有提醒，可关闭后在设备卡片管理。"
+                    device.hasFault || device.isResting || device.isOccupied || device.canFollow -> device.statusText
+                    else -> null
+                },
+            )
+        }
+        screen.value = PangguaiUiState.Content(timed, recent.balance, offline, message, refreshing, handoff, visible)
+    }
+
+    private fun beginCatalog(device: LaundryDeviceSummary) {
+        catalogHandoffNotice = null
+        if (!device.isLocalOnly) catalog = LaundryCatalog(device.deviceId, device.name, loading = true)
+    }
+
+    // Do not hold the repository mutex during a service read. A newer scan,
+    // dismissal, account change or retry invalidates the earlier request by identity.
+    internal suspend fun loadPendingCatalog() {
+        val (page, device, account) = lock.withLock {
+            val page = catalog?.takeIf { it.loading && it !== loadingCatalog } ?: return
+            if (auth.value != PangguaiAuthState.SignedIn) return
+            val device = devices().firstOrNull { !it.isLocalOnly && it.deviceId == page.deviceId } ?: return
+            val current = try { account() ?: authExpired() } catch (failure: Exception) {
+                handleFailure(failure)
+                return
+            }
+            loadingCatalog = page
+            Triple(page, device, current)
+        }
+        try {
+            val result = readForRefresh { api.serviceOptions(account.token, device) }
+            lock.withLock {
+                if (catalog !== page) return
+                val error = when (result.error) {
+                    null -> null
+                    DomainError.Timeout -> "查询超时，请重试。"
+                    DomainError.NetworkUnavailable -> "网络不可用，请检查网络后重试。"
+                    is DomainError.ParseFailure -> "暂时无法读取模式和价格，请在官方页面核对。"
+                    else -> "未能获取模式和价格，请稍后重试。"
+                }
+                catalog = page.copy(loading = false, options = result.value.orEmpty(), errorMessage = error)
+                publish()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            lock.withLock { if (catalog === page) handleFailure(failure) }
+        } finally {
+            withContext(NonCancellable) {
+                lock.withLock {
+                    if (loadingCatalog === page) loadingCatalog = null
+                    if (catalog === page) {
+                        catalog = page.copy(loading = false, errorMessage = "查询已中断，请重试。")
+                        publish()
+                    }
+                }
+            }
+        }
+    }
+
+    internal suspend fun checkSelectedPrice(option: LaundryServiceOption) {
+        val mode = option.quoteItem ?: return
+        val (page, account) = lock.withLock {
+            val current = catalog ?: return
+            if (current.selected !== option || current.checkingPrice || auth.value != PangguaiAuthState.SignedIn) return
+            val account = try { account() ?: authExpired() } catch (failure: Exception) {
+                handleFailure(failure)
+                return
+            }
+            val pending = current.copy(checkingPrice = true, priceNotice = null)
+            catalog = pending
+            publish()
+            pending to account
+        }
+        try {
+            val result = readForRefresh { api.quote(account.token, page.deviceId, mode) }
+            lock.withLock {
+                if (catalog !== page) return
+                val message = result.value ?: when (result.error) {
+                    DomainError.Timeout -> "核价超时，可重新选择模式。"
+                    DomainError.NetworkUnavailable -> "网络不可用，暂时无法核价。"
+                    else -> "暂时无法核价，请在官方页面确认。"
+                }
+                catalog = page.copy(checkingPrice = false, priceNotice = message)
+                publish()
+            }
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                lock.withLock {
+                    if (catalog === page) {
+                        catalog = page.copy(checkingPrice = false, priceNotice = "核价已中断，请重试。")
+                        publish()
+                    }
+                }
+            }
+            throw cancelled
+        } catch (failure: Exception) {
+            lock.withLock { if (catalog === page) handleFailure(failure) }
+        }
     }
 
     // Don't queue periodic work behind an explicit scan or logout. All deadlines use absolute time.
@@ -324,8 +497,51 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
     }
 
     private fun edit(event: PangguaiUiEvent) {
+        if (event is PangguaiUiEvent.HandoffResult) {
+            if (event.handoff !== handoff) return
+            handoff = null
+            val message = if (event.opened) {
+                // The next foreground poll checks for new history. Never infer a purchase or start a timer.
+                lastRefresh = 0L
+                "已请求支付宝打开机身码。请以官方页面为准；未进入设备页时，请用支付宝扫一扫。"
+            } else {
+                "未能打开支付宝，请确认已安装支付宝，或用支付宝扫一扫扫描机身码。"
+            }
+            // A user may leave for Alipay before the price request finishes.
+            if ((screen.value as? PangguaiUiState.Content)?.catalog?.handoff === event.handoff) {
+                catalogHandoffNotice = message
+            }
+            return publish(message)
+        }
+        if (event is PangguaiUiEvent.RemoveSavedDevice || event is PangguaiUiEvent.LinkDevice ||
+            event is PangguaiUiEvent.RenameDevice) handoff = null
         when (event) {
+            is PangguaiUiEvent.OpenCatalog -> {
+                val device = devices().firstOrNull { !it.isLocalOnly && it.deviceId == event.deviceId } ?: return
+                if (catalog?.deviceId == event.deviceId && catalog?.loading == true) return
+                beginCatalog(device)
+                publish()
+            }
+            PangguaiUiEvent.CloseCatalog -> {
+                catalog = null
+                publish()
+            }
+            is PangguaiUiEvent.SelectService -> {
+                val page = catalog ?: return
+                if (page.options.none { it === event.option }) return
+                if (page.selected === event.option && page.checkingPrice) return
+                catalog = page.copy(selected = event.option, checkingPrice = false, priceNotice = null)
+                publish()
+            }
+            is PangguaiUiEvent.StartModeTimer -> {
+                val page = catalog ?: return
+                if (page.selected !== event.option || event.option.pickupMinutes !in 1..240) return
+                if (timers.any { it.deviceId == page.deviceId && it.endMillis > now() }) return
+                catalog = null
+                edit(PangguaiUiEvent.StartReminder(page.deviceId, true, event.option.pickupMinutes))
+            }
             is PangguaiUiEvent.RemoveSavedDevice -> {
+                if (catalog?.deviceId == event.deviceId) catalog = null
                 saveTimers(timers.filterNot { it.deviceId == event.deviceId })
                 saveDevices(saved.filterNot { it.deviceId == event.deviceId })
                 publish("已移除保存的设备及其提醒")
@@ -366,7 +582,7 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
         saveDevices(listOf(device.copy(isSaved = true)) + saved.filterNot { it.deviceId == device.deviceId })
     }
 
-    private fun link(local: LaundryDeviceSummary, target: LaundryDeviceSummary) {
+    private fun link(local: LaundryDeviceSummary, target: LaundryDeviceSummary, scanned: Boolean = false) {
         if (target.scanKey != null && target.scanKey != local.scanKey) return publish("此设备已关联其他二维码，请核对设备。")
         val active = timers.filter { it.endMillis > now() }
         if (active.any { it.deviceId == local.deviceId } && active.any { it.deviceId == target.deviceId }) {
@@ -375,10 +591,14 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
         val linked = target.copy(isSaved = true, scanKey = local.scanKey)
         saveDevices(listOf(linked) + saved.filterNot { it.deviceId == local.deviceId || it.deviceId == target.deviceId })
         saveTimers(active.map { if (it.deviceId == local.deviceId) it.copy(deviceId = target.deviceId, name = target.name) else it })
+        syncTimers()
+        if (scanned) beginCatalog(linked)
         publish(linked.atTime(now()).scanNotice("已关联：${target.name}"))
     }
 
     private suspend fun bindDevice(raw: String) {
+        handoff = null
+        catalog = null
         val account = account() ?: run {
             auth.value = PangguaiAuthState.Error(DomainError.AuthExpired("请先短信登录胖乖账号"))
             return
@@ -387,14 +607,16 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
         if (key != null) {
             val known = saved.firstOrNull { it.scanKey == key }
                 ?: recent.devices.orEmpty().singleOrNull { it.scanKey == key }
-            if (known != null) {
-                pin(known)
-                return publish(known.atTime(now()).scanNotice("已识别：${known.name}"))
-            }
-            // No documented NQT -> goodsId service. A local card never claims a live status.
-            pin(LaundryDeviceSummary(key, "胖乖设备 · ${key.takeLast(6).uppercase()}", false, null,
-                isLocalOnly = true, scanKey = key))
-            return publish("已识别机身码。可命名并手动计时，或关联列表中的同一台在线设备。")
+            val device = known ?: LaundryDeviceSummary(key, "胖乖设备 · ${key.takeLast(6).uppercase()}", false, null,
+                isLocalOnly = true, scanKey = key)
+            val number = PangguaiQrParser.stickerNumber(raw)
+            if (device.isLocalOnly && number != null) return resolveSticker(account, raw, number, device)
+            pin(device)
+            handoff = PangguaiQrParser.alipayHandoff(raw, device.name)
+            beginCatalog(device)
+            val success = if (known == null) "已识别机身码。可命名并手动计时，或关联列表中的同一台在线设备。"
+                else "已识别：${device.name}"
+            return publish(device.atTime(now()).scanNotice(success))
         }
         val id = PangguaiQrParser.extractGoodsId(raw) ?: return publish("未识别到有效的胖乖设备二维码，请扫描机身贴纸。")
         val result = readForRefresh { api.deviceDetails(account.token, id) }
@@ -405,10 +627,54 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
         })
         val previous = saved.firstOrNull { it.deviceId == id }
         val local = saved.firstOrNull { it.isLocalOnly && it.scanKey == device.scanKey }
-        if (local != null) return link(local, device)
+        if (local != null) return link(local, device, scanned = true)
         pin(device.copy(scanKey = device.scanKey ?: previous?.scanKey))
         syncTimers()
+        beginCatalog(device)
         publish(device.scanNotice("已绑定设备：${device.name}"))
+    }
+
+    private suspend fun resolveSticker(account: Account, raw: String, number: String, local: LaundryDeviceSummary) {
+        publish("正在查询机身码对应的设备…", refreshing = true)
+        val key = local.scanKey
+        fun fallback(error: DomainError?) {
+            pin(local)
+            handoff = PangguaiQrParser.alipayHandoff(raw, local.name)
+            val reason = when (error) {
+                DomainError.Timeout -> "查询超时"
+                DomainError.NetworkUnavailable -> "网络不可用"
+                is DomainError.ParseFailure -> "设备信息不完整"
+                else -> "未能查询在线设备"
+            }
+            publish("已识别机身码，$reason。仅保存在本机，可手动计时或重新扫码。")
+        }
+        val result = readForRefresh { api.scanSticker(account.token, number) }
+        val scanned = result.value ?: return fallback(result.error)
+        val previous = devices().firstOrNull { it.deviceId == scanned.deviceId }
+        if (previous?.scanKey != null && previous.scanKey != key) {
+            return publish("该设备已关联其他机身码，请核对设备。")
+        }
+        val details = if (scanned.needsDetails) readForRefresh {
+            api.deviceDetails(account.token, scanned.deviceId)
+        } else null
+        val fresh = details?.value
+        // A scan can return only an ID and a category. Don't permanently pin a
+        // placeholder on a failed detail read; rescanning must be able to retry.
+        if (details?.error != null) return fallback(details.error)
+        if (fresh?.scanKey != null && fresh.scanKey != key) return publish("机身码与设备详情不符，请核对设备。")
+        val status = if (fresh == null || (scanned.statusKnown && !fresh.statusKnown)) scanned else fresh
+        val name = previous?.takeIf { it.isSaved }?.name
+            ?: scanned.name.takeUnless { it == "胖乖设备 ${scanned.deviceId}" }
+            ?: previous?.name ?: status.name
+        val target = status.copy(name = name, scanKey = key,
+            locationLabel = status.locationLabel.ifBlank { scanned.locationLabel },
+            categoryLabel = status.categoryLabel.ifBlank { scanned.categoryLabel })
+        handoff = PangguaiQrParser.alipayHandoff(raw, name)
+        if (local.isSaved) return link(local, target, scanned = true)
+        pin(target)
+        syncTimers()
+        beginCatalog(target)
+        publish(target.scanNotice("已识别：$name"))
     }
 
     private fun syncTimers() {
@@ -441,6 +707,11 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
         val sample = readDevices(account, saved, includeRecent = interactive)
         val balance = readForRefresh { api.balance(account.token) }
         applyRefresh(sample, balance)
+        // The app shell loads history even when the laundry page is closed. That read
+        // must not defer the first foreground status query by a full polling interval.
+        if (!interactive && sample.history.value.orEmpty().any { it.needsDetails && it.deviceId !in sample.details }) {
+            lastRefresh = 0L
+        }
     }
 
     private class DeviceSample(
@@ -452,13 +723,20 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
         val history = readForRefresh { api.devices(account.token) }
         val current = history.value.orEmpty().associateBy { it.deviceId }
         // Never query a local fingerprint. Only use a vendor ID confirmed by the account or scan.
-        val missing = bindings.filterNot { it.isLocalOnly || current[it.deviceId]?.statusKnown == true }
-        val extras = if (includeRecent) current.values.filter { !it.statusKnown }.take(3) else emptyList()
+        val missing = bindings.filterNot { it.isLocalOnly || current[it.deviceId]?.needsDetails == false }
+        val extras = if (includeRecent) current.values.filter { it.needsDetails }.take(3) else emptyList()
         val details = mutableMapOf<String, SyncRead<LaundryDeviceSummary>>()
         for (group in (missing + extras).distinctBy { it.deviceId }.chunked(3)) {
             coroutineScope {
                 group.map { item -> async {
-                    item.deviceId to readForRefresh { api.deviceDetails(account.token, item.deviceId) }
+                    item.deviceId to readForRefresh {
+                        val detail = api.deviceDetails(account.token, item.deviceId)
+                        // A zero/absent timer cannot erase explicit occupancy from this same refresh.
+                        if (current[item.deviceId]?.isOccupied == true && !detail.available &&
+                            !detail.hasFault && !detail.isResting && !detail.canFollow) {
+                            detail.copy(statusKnown = true, isOccupied = true)
+                        } else detail
+                    }
                 } }.awaitAll().forEach { (id, result) -> details[id] = result }
             }
         }

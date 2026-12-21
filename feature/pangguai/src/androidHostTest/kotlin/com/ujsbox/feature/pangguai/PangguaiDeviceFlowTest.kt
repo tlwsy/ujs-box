@@ -12,13 +12,25 @@ import com.ujsbox.core.storage.db.UjsBoxCache
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.client.plugins.cookies.ConstantCookiesStorage
+import io.ktor.http.ContentType
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Url
 import io.ktor.http.parseQueryString
 import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class PangguaiDeviceFlowTest {
-    private val uuid = "abc12345-6789-4abc-8def-0123456789ab"
+    private enum class ScanResult(val envelope: String) {
+        NO_MATCH("""{"code":0,"data":null}"""),
+        MATCH("""{"code":0,"data":{"id":"2345","goodsName":"washer"}}"""),
+        ID_ONLY("""{"code":0,"data":{"id":2345,"categoryName":"洗衣机","shopId":"fixture-shop"}}"""),
+        INVALID_ID("""{"code":0,"data":{"id":"null"}}"""),
+        MISMATCH("""{"code":0,"data":{"id":"2345","NQT":"00000000-0000-0000-0000-000000000000"}}"""),
+        REJECTED("""{"code":1,"data":{"id":"2345","goodsName":"washer","available":true}}"""),
+    }
+
+    private val uuid = "abc12345-6789-4abc-8def-0123456789aB"
     private val shortQr = "https://h5.qiekj.com/skip?NQT=$uuid"
     private val longQr = "https://h5.qiekj.com/skip?Company=test&CommunicateType=1&Ver=1&NQT=$uuid"
     private val goodsQr = "https://h5.qiekj.com/scan?goodsId=2345"
@@ -26,16 +38,32 @@ class PangguaiDeviceFlowTest {
     private val cache = NamespacedCacheStore(driver)
     private val secure = InMemorySecureStorage()
     private var latestUsed = "[]"
+    private val scanPath = "/goods/scan/v2"
+    private var scanResult: ScanResult? = null
     private var detail = """{"goodsId":"2345"}"""
     private var detailEnvelope: String? = null
     private var detailStatus = HttpStatusCode.OK
     private val engine = MockEngine { request ->
+        val path = request.url.encodedPath
+        assertEquals("https://userapi.qiekj.com$path", request.url.toString())
+        assertNoRawQr(request.headers.entries().toString())
         val body = request.body.toByteArray().decodeToString()
-        assertFalse(body.contains(uuid, ignoreCase = true))
-        when (request.url.encodedPath) {
+        if (path != scanPath) assertNoRawQr(body)
+        when (path) {
             "/user/reg" -> respond("""{"code":0,"data":{"token":"fixture-session"}}""")
             "/user/balance" -> respond("""{"code":0,"data":{"tokenCoin":250}}""")
             "/goods/latestUsed" -> respond("""{"code":0,"data":$latestUsed}""")
+            scanPath -> {
+                val result = assertNotNull(scanResult, "Unexpected sticker lookup")
+                assertEquals(HttpMethod.Post, request.method)
+                assertEquals(ContentType.Application.FormUrlEncoded, request.body.contentType?.withoutParameters())
+                assertEquals("fixture-session", request.headers["Authorization"])
+                val fields = parseQueryString(body)
+                assertEquals(setOf("NQT", "token"), fields.names())
+                assertEquals(listOf(uuid), fields.getAll("NQT"))
+                assertEquals(listOf("fixture-session"), fields.getAll("token"))
+                respond(result.envelope)
+            }
             "/goods/normal/details" -> {
                 assertEquals("2345", parseQueryString(body)["goodsId"])
                 respond(detailEnvelope ?: """{"code":0,"data":$detail}""", detailStatus)
@@ -78,6 +106,48 @@ class PangguaiDeviceFlowTest {
         assertTrue(devices.single().available)
     }
 
+    @Test fun restPeriodIsNeitherFaultNorVacancyAndRecoversWhenServiceReopens() = runBlocking {
+        latestUsed = """[{"goodsId":"2345","workStatus":10,"endUseTimeValue":null}]"""
+        detail = """{"soldState":1,"remainTime":0,"deviceErrorCode":5023,"deviceErrorMsg":"休息中，暂不能使用 fixture-private"}"""
+        signIn()
+        // Startup history is not a live reading. Opening the page must fetch details immediately, once.
+        repo.pollIfDue()
+        repo.pollIfDue()
+        assertEquals(1, engine.requestHistory.count { it.url.encodedPath == "/goods/normal/details" })
+        val resting = devices.single()
+        assertTrue(resting.statusKnown)
+        assertFalse(resting.hasFault || resting.available || resting.canFollow)
+        assertNull(resting.remainingMinutes)
+        assertContains(resting.statusText, "休息中")
+        repo.handle(PangguaiUiEvent.BindDeviceByQr(goodsQr))
+        val notice = assertIs<PangguaiUiState.Content>(repo.state.value).inlineNotice.orEmpty()
+        assertContains(notice, "休息中")
+        assertFalse(notice.contains("故障"))
+        assertFalse(cache.read(StorageNamespace.PANGGUAI, "bound_devices").orEmpty().contains("fixture-private"))
+
+        detail = """{"available":true,"remainTime":0,"deviceErrorCode":null,"deviceErrorMsg":null}"""
+        repo.handle(PangguaiUiEvent.Refresh)
+        assertTrue(devices.single().available)
+        assertEquals("空闲", devices.single().statusText)
+    }
+
+    @Test fun serviceHoursDoNotCancelAnExistingCycleOrClaimItEnded() = runBlocking {
+        signIn()
+        detail = """{"available":false,"remainingSeconds":600}"""
+        repo.handle(PangguaiUiEvent.BindDeviceByQr(goodsQr))
+        repo.handle(PangguaiUiEvent.StartReminder("2345", true, 0))
+        val scheduled = repo.reminderPlan.value.alerts
+        assertEquals(2, scheduled.size)
+        detail = """{"available":true,"deviceErrorCode":"5023","deviceErrorMsg":"设备休息中","remainTime":0}"""
+        repo.handle(PangguaiUiEvent.Refresh)
+        assertFalse(devices.single().available)
+        assertEquals(scheduled, repo.reminderPlan.value.alerts)
+        detail = """{"deviceErrorCode":"5023","deviceErrorMsg":"设备故障，休息中"}"""
+        repo.handle(PangguaiUiEvent.Refresh)
+        assertTrue(devices.single().hasFault)
+        assertTrue(repo.reminderPlan.value.alerts.isEmpty())
+    }
+
     @Test fun knownQrSeparatesFaultFromNormalOccupancyAndPreservesQueueReminder() = runBlocking {
         latestUsed = """[{"goodsId":"2345","nqt":"$uuid","available":false,"remainingMinutes":12,"deviceErrorMsg":"设备使用中"}]"""
         signIn()
@@ -98,6 +168,58 @@ class PangguaiDeviceFlowTest {
         assertEquals(2, repo.reminderPlan.value.alerts.size)
     }
 
+    @Test fun occupiedWithoutEtaDoesNotImplyFailureOrInventAnAlarm() = runBlocking {
+        signIn()
+        detail = """{"deviceErrorMsg":"设备正在被他人使用，请稍后再试","deviceErrorCode":123,"remainTime":0}"""
+        repo.handle(PangguaiUiEvent.BindDeviceByQr(goodsQr))
+        val busy = devices.single()
+        assertTrue(busy.statusKnown)
+        assertFalse(busy.hasFault || busy.available || busy.canFollow)
+        assertNull(busy.remainingMinutes)
+        assertEquals("使用中 · 剩余时间未知", busy.statusText)
+        val notice = assertIs<PangguaiUiState.Content>(repo.state.value).inlineNotice.orEmpty()
+        assertContains(notice, "使用中")
+        assertFalse(notice.contains("故障"))
+        repo.handle(PangguaiUiEvent.StartReminder("2345", false, 0))
+        assertTrue(repo.reminderPlan.value.alerts.isEmpty())
+
+        detailEnvelope = """{"code":123,"msg":"设备使用中，fixture-private"}"""
+        repo.handle(PangguaiUiEvent.BindDeviceByQr(goodsQr))
+        assertEquals(busy.statusText, devices.single().statusText)
+        assertFalse(repo.state.value.toString().contains("fixture-private"))
+        repo.handle(PangguaiUiEvent.StartReminder("2345", false, 10))
+        assertTrue(assertNotNull(devices.single().reminder).manual)
+        assertEquals(1, repo.reminderPlan.value.alerts.size)
+    }
+
+    @Test fun historyCanConfirmOccupancyWhileOnlyDetailsSupplyTheEstimate() = runBlocking {
+        latestUsed = """[{"goodsId":"2345","deviceErrorMsg":"设备已被占用"}]"""
+        detail = """{"remainTime":0}"""
+        signIn()
+        repo.pollIfDue()
+        assertEquals("使用中 · 剩余时间未知", devices.single().statusText)
+        detail = """{"available":false,"remainTime":0}"""
+        repo.handle(PangguaiUiEvent.Refresh)
+        assertEquals("使用中 · 剩余时间未知", devices.single().statusText)
+        detail = """{"remainingSeconds":420}"""
+        repo.handle(PangguaiUiEvent.Refresh)
+        assertTrue(devices.single().canFollow)
+        assertEquals(7, devices.single().remainingMinutes)
+
+        latestUsed = """[{"goodsId":"2345","available":true,"deviceErrorMsg":"设备未被占用"}]"""
+        repo.handle(PangguaiUiEvent.Refresh)
+        assertTrue(devices.single().available)
+    }
+
+    @Test fun contradictoryBusyAndFreeSignalsCannotTriggerFollowOrRelease() = runBlocking {
+        signIn()
+        detail = """{"available":true,"deviceErrorMsg":"使用中","remainTime":0}"""
+        repo.handle(PangguaiUiEvent.BindDeviceByQr(goodsQr))
+        val unknown = devices.single()
+        assertFalse(unknown.statusKnown || unknown.available || unknown.canFollow || unknown.hasFault)
+        assertFalse(unknown.statusText.contains("空闲"))
+    }
+
     @Test fun nonIdleScanWarnsAboutPossibleFaultAndRejectsVendorTextLeakage() = runBlocking<Unit> {
         signIn()
         detail = """{"available":false,"deviceErrorCode":null,"deviceErrorMsg":null}"""
@@ -111,30 +233,210 @@ class PangguaiDeviceFlowTest {
         assertIs<PangguaiAuthState.SignedIn>(repo.authState.value)
     }
 
-    private suspend fun scanWithoutNetwork(qr: String) {
+    private fun assertNoRawQr(text: String) {
+        assertFalse(text.contains(uuid, ignoreCase = true))
+        assertFalse(text.contains("h5.qiekj.com", ignoreCase = true))
+    }
+
+    private suspend fun scan(qr: String, lookup: ScanResult?) {
         val before = engine.requestHistory.size
-        repo.handle(PangguaiUiEvent.BindDeviceByQr(qr))
-        assertEquals(before, engine.requestHistory.size)
+        scanResult = lookup
+        try {
+            repo.handle(PangguaiUiEvent.BindDeviceByQr(qr))
+        } finally {
+            scanResult = null
+        }
+        val paths = engine.requestHistory.drop(before).map { it.url.encodedPath }
+        when (lookup) {
+            null -> assertEquals(emptyList(), paths)
+            ScanResult.MATCH, ScanResult.ID_ONLY -> assertEquals(listOf(scanPath, "/goods/normal/details"), paths)
+            else -> assertEquals(listOf(scanPath), paths)
+        }
+        assertNoRawQr(repo.state.value.toString())
+        assertNoRawQr((repo.state.value as? PangguaiUiState.Content)?.handoff?.deviceName.orEmpty())
         // Include any separate scan-to-device mapping, not just the visible snapshot.
         driver.executeQuery(null, "SELECT cache_key, payload FROM module_cache_entry", { rows ->
             while (rows.next().value) {
-                val entry = "${rows.getString(0)} ${rows.getString(1)}"
-                assertFalse(entry.contains(uuid, ignoreCase = true))
-                assertFalse(entry.contains("h5.qiekj.com/skip", ignoreCase = true))
+                assertNoRawQr("${rows.getString(0)} ${rows.getString(1)}")
             }
             QueryResult.Value(Unit)
         }, 0)
     }
 
+    private suspend fun scanWithoutNetwork(qr: String) = scan(qr, lookup = null)
+
+    private suspend fun scanForHandoff(qr: String, lookup: ScanResult = ScanResult.NO_MATCH): PangguaiHandoff {
+        scan(qr, lookup)
+        return assertNotNull(assertIs<PangguaiUiState.Content>(repo.state.value).handoff)
+    }
+
+    @Test fun stickerBindsOnlineWithoutHistoryAndRescansWithoutNetwork() = runBlocking {
+        signIn()
+        assertTrue(devices.isEmpty())
+        detail = """{"goodsId":"2345","goodsName":"washer","available":true}"""
+        val handoff = scanForHandoff(shortQr, ScanResult.MATCH)
+        val bound = devices.single()
+        assertEquals("2345", bound.deviceId)
+        assertEquals("washer", bound.name)
+        assertTrue(bound.isSaved && !bound.isLocalOnly)
+        assertTrue(bound.available)
+        assertTrue(repo.reminderPlan.value.alerts.isEmpty())
+        val launch = Url(assertNotNull(handoff.takeLaunchUri()))
+        assertEquals("alipays", launch.protocol.name)
+        assertEquals(shortQr, launch.parameters["url"])
+
+        scanWithoutNetwork(longQr)
+        assertEquals(bound.deviceId, devices.single().deviceId)
+        val next = assertNotNull(assertIs<PangguaiUiState.Content>(repo.state.value).handoff)
+        assertEquals(longQr, Url(assertNotNull(next.takeLaunchUri())).parameters["url"])
+    }
+
+    @Test fun idOnlyScanJoinsDetailAndCategoryAndDoesNotNeedHistoryAfterRestart() = runBlocking {
+        signIn()
+        detail = """{"goodsId":"2345","goodsName":"北区洗衣房","remainTime":0}"""
+        scan(shortQr, ScanResult.ID_ONLY)
+        assertEquals("北区洗衣房", devices.single().name)
+        assertEquals("洗衣机", devices.single().categoryLabel)
+        assertFalse(devices.single().available)
+        assertFalse(devices.single().canFollow)
+        repo = PangguaiRepository(api, secure, cache)
+        repo.handle(PangguaiUiEvent.Refresh)
+        scanWithoutNetwork(shortQr)
+        val restored = devices.single()
+        assertTrue(restored.isSaved && !restored.isLocalOnly)
+        assertEquals("北区洗衣房", restored.name)
+        assertEquals("洗衣机", restored.categoryLabel)
+    }
+
+    @Test fun invalidMappingOrFailedDetailsKeepRetryableLocalCard() = runBlocking {
+        signIn()
+        scan(shortQr, ScanResult.INVALID_ID)
+        assertTrue(devices.single().isLocalOnly)
+        scan(shortQr, ScanResult.MISMATCH)
+        assertTrue(devices.single().isLocalOnly)
+        detailStatus = HttpStatusCode.ServiceUnavailable
+        scan(shortQr, ScanResult.ID_ONLY)
+        assertTrue(devices.single().isLocalOnly)
+        detailStatus = HttpStatusCode.OK
+        detail = """{"goodsId":"7777","available":true}"""
+        scan(shortQr, ScanResult.ID_ONLY)
+        assertTrue(devices.single().isLocalOnly)
+        detail = """{"goodsId":"2345","goodsName":"washer"}"""
+        scan(shortQr, ScanResult.ID_ONLY)
+        assertEquals("2345", devices.single().deviceId)
+    }
+
+    @Test fun rescanMergesLocalCardIntoOnlineDeviceWithoutChangingManualAlerts() = runBlocking {
+        signIn()
+        scanForHandoff(shortQr)
+        val local = devices.single()
+        assertTrue(local.isSaved && local.isLocalOnly)
+        repo.handle(PangguaiUiEvent.StartReminder(local.deviceId, true, 25))
+        val deadlines = repo.reminderPlan.value.alerts.map { it.fireAtMillis }
+        assertEquals(2, deadlines.size)
+
+        detail = """{"goodsId":"2345","available":false,"remainingMinutes":8}"""
+        scanForHandoff(longQr, ScanResult.MATCH)
+        val merged = devices.single()
+        assertEquals("2345", merged.deviceId)
+        assertTrue(merged.isSaved && !merged.isLocalOnly)
+        val reminder = assertNotNull(merged.reminder)
+        assertTrue(reminder.manual && reminder.isPickup)
+        assertEquals(deadlines, repo.reminderPlan.value.alerts.map { it.fireAtMillis })
+        repo.handle(PangguaiUiEvent.CancelReminder(merged.deviceId))
+        assertTrue(repo.reminderPlan.value.alerts.isEmpty())
+    }
+
+    @Test fun rejectedLookupIgnoresDeviceDataAndKeepsOnlyALocalCard() = runBlocking {
+        signIn()
+        scanForHandoff(longQr, ScanResult.REJECTED)
+        assertIs<PangguaiAuthState.SignedIn>(repo.authState.value)
+        val local = devices.single()
+        assertTrue(local.isSaved && local.isLocalOnly)
+        assertNotEquals("2345", local.deviceId)
+        assertFalse(local.statusKnown || local.available || local.canFollow)
+        assertNull(local.remainingMinutes)
+        assertTrue(repo.reminderPlan.value.alerts.isEmpty())
+    }
+
+    @Test fun rescanRevokesOldHandoffAndIgnoresItsLateResultEvenForTheSameDevice() = runBlocking {
+        signIn()
+        val old = scanForHandoff(shortQr)
+        val current = scanForHandoff(longQr)
+        assertNotSame(old, current)
+        assertNull(old.takeLaunchUri())
+
+        repo.handle(PangguaiUiEvent.HandoffResult(old, opened = false))
+        assertSame(current, assertIs<PangguaiUiState.Content>(repo.state.value).handoff)
+        assertNotNull(current.takeLaunchUri())
+
+        repo = PangguaiRepository(api, secure, cache)
+        repo.handle(PangguaiUiEvent.Refresh)
+        assertTrue(devices.single().isLocalOnly)
+        assertNull(assertIs<PangguaiUiState.Content>(repo.state.value).handoff)
+    }
+
+    @Test fun failedHandoffExplainsHowToOpenAlipayWithoutForcingAPoll() = runBlocking {
+        signIn()
+        val handoff = scanForHandoff(shortQr)
+        val before = engine.requestHistory.size
+        assertNotNull(handoff.takeLaunchUri())
+        repo.handle(PangguaiUiEvent.HandoffResult(handoff, opened = false))
+        val page = assertIs<PangguaiUiState.Content>(repo.state.value)
+        assertNull(page.handoff)
+        assertContains(page.inlineNotice.orEmpty(), "未能打开支付宝")
+        assertContains(page.inlineNotice.orEmpty(), "安装支付宝")
+        assertContains(page.inlineNotice.orEmpty(), "扫一扫")
+        repo.pollIfDue()
+        assertEquals(before, engine.requestHistory.size)
+    }
+
+    @Test fun acceptedHandoffOnlyReadsHistoryOnNextForegroundPollAndNeverStartsAReminder() = runBlocking {
+        signIn()
+        val handoff = scanForHandoff(longQr)
+        val scanned = assertIs<PangguaiUiState.Content>(repo.state.value)
+        val before = engine.requestHistory.size
+        assertNotNull(handoff.takeLaunchUri())
+        repo.handle(PangguaiUiEvent.HandoffResult(handoff, opened = true))
+        val accepted = assertIs<PangguaiUiState.Content>(repo.state.value)
+        assertNull(accepted.handoff)
+        val notice = accepted.inlineNotice.orEmpty()
+        assertContains(notice, "以官方页面为准")
+        assertFalse(notice.contains("支付成功") || notice.contains("付款成功"))
+        assertEquals(scanned.balanceText, accepted.balanceText)
+        assertEquals(scanned.devices, accepted.devices)
+        assertTrue(repo.reminderPlan.value.alerts.isEmpty())
+        assertEquals(before, engine.requestHistory.size)
+
+        latestUsed = """[{"goodsId":"2345","nqt":"$uuid","available":false,"remainingMinutes":15}]"""
+        repo.pollIfDue()
+        assertEquals("2345", devices.single().deviceId)
+        assertTrue(devices.single().canFollow)
+        assertNull(devices.single().reminder)
+        assertTrue(repo.reminderPlan.value.alerts.isEmpty())
+        repo.pollIfDue()
+        assertEquals(listOf("/goods/latestUsed"), engine.requestHistory.drop(before).map { it.url.encodedPath })
+    }
+
+    @Test fun signOutRevokesAnUnusedHandoffAndIgnoresLateResults() = runBlocking {
+        signIn()
+        val handoff = scanForHandoff(shortQr)
+        repo.handle(PangguaiUiEvent.SignOut)
+        assertNull(handoff.takeLaunchUri())
+        repo.handle(PangguaiUiEvent.HandoffResult(handoff, opened = true))
+        assertEquals(PangguaiAuthState.SignedOut, repo.authState.value)
+        assertEquals(PangguaiUiState.Empty, repo.state.value)
+    }
+
     @Test fun bothSkipFormsShareOneLocalIdentityAndPersistRename() = runBlocking {
         signIn()
-        scanWithoutNetwork(shortQr)
+        scanForHandoff(shortQr)
         val local = devices.single()
         assertTrue(local.isSaved && local.isLocalOnly)
         assertTrue(local.deviceId.isNotBlank())
         assertFalse(local.deviceId.contains(uuid, ignoreCase = true))
 
-        scanWithoutNetwork(longQr)
+        scanForHandoff(longQr)
         assertEquals(local.deviceId, devices.single().deviceId)
         repo.handle(PangguaiUiEvent.RenameDevice(local.deviceId, "North washer"))
         repo = PangguaiRepository(api, secure, cache)
@@ -149,7 +451,7 @@ class PangguaiDeviceFlowTest {
         latestUsed = """[{"goodsId":"1234"},{"goodsId":"2345"}]"""
         signIn()
         val target = devices.single { it.deviceId == "2345" }
-        scanWithoutNetwork(longQr)
+        scanForHandoff(longQr)
         val local = devices.single { it.isSaved }
         assertTrue(local.isLocalOnly)
         repo.handle(PangguaiUiEvent.LinkDevice(local.deviceId, target.deviceId))
@@ -167,11 +469,18 @@ class PangguaiDeviceFlowTest {
         assertMerged()
     }
 
-    @Test fun lookalikeHostCannotBindEitherKindOfQr() = runBlocking {
+    @Test fun invalidStickerAndLookalikeHostsCannotBindOrSendRequests() = runBlocking {
         signIn()
-        for (qr in listOf(shortQr, goodsQr)) {
-            scanWithoutNetwork(qr.replace("qiekj.com", "qiekj.com.invalid"))
+        for (qr in listOf(
+            shortQr.replace("qiekj.com", "qiekj.com.invalid"),
+            goodsQr.replace("qiekj.com", "qiekj.com.invalid"),
+            shortQr.replace(uuid, "not-a-uuid"),
+            "$shortQr&NQT=$uuid",
+            "$shortQr&goodsId=2345",
+        )) {
+            scanWithoutNetwork(qr)
             assertTrue(devices.isEmpty())
+            assertNull(assertIs<PangguaiUiState.Content>(repo.state.value).handoff)
         }
     }
 
@@ -222,7 +531,7 @@ class PangguaiDeviceFlowTest {
 
     @Test fun reminderPlanSurvivesRestartAndClearsOnCancelRemoveAndLogout() = runBlocking {
         signIn()
-        scanWithoutNetwork(shortQr)
+        scanForHandoff(shortQr)
         val id = devices.single().deviceId
         val pickup = PangguaiUiEvent.StartReminder(id, true, 25)
         repo.handle(pickup)
@@ -245,7 +554,7 @@ class PangguaiDeviceFlowTest {
         repo.handle(PangguaiUiEvent.RemoveSavedDevice(id))
         assertTrue(repo.reminderPlan.value.alerts.isEmpty())
         assertTrue(devices.isEmpty())
-        scanWithoutNetwork(shortQr)
+        scanForHandoff(shortQr)
         repo.handle(pickup)
         repo.handle(PangguaiUiEvent.SignOut)
         assertEquals(LaundryReminderPlan(true, emptyList()), repo.reminderPlan.value)
@@ -276,7 +585,7 @@ class PangguaiDeviceFlowTest {
 
     @Test fun onlineMatchAfterLocalScanTransfersTheManualDeadlineButDoesNotGuessFromNames() = runBlocking {
         signIn()
-        scanWithoutNetwork(shortQr)
+        scanForHandoff(shortQr)
         val id = devices.single().deviceId
         repo.handle(PangguaiUiEvent.RenameDevice(id, "washer"))
         repo.handle(PangguaiUiEvent.StartReminder(id, true, 25))

@@ -13,6 +13,7 @@ struct PangguaiDeviceRow: View {
     @State private var confirmRemoval = false
 
     let device: LaundryDeviceSummary
+    let signedIn: Bool
     let edit: () -> Void
     let setReminder: () -> Void
 
@@ -37,23 +38,34 @@ struct PangguaiDeviceRow: View {
             if device.canFollow, let minutes = device.remainingMinutes {
                 Text("预计剩余 \(minutes.intValue) 分钟").font(.title3.bold()).monospacedDigit()
             }
-            Label(device.canFollow ? "使用中" : device.statusText, systemImage: statusSymbol)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(statusColor)
-                .monospacedDigit()
-
             actionLayout {
-                if device.isLocalOnly {
-                    Button(action: edit) {
-                        Text("命名与关联").frame(minHeight: UjsTouchTarget.minimum)
-                    }
-                } else if device.lastUpdatedMillis > 0 {
+                Label(device.canFollow ? "使用中" : device.statusText, systemImage: statusSymbol)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(statusColor)
+                    .monospacedDigit()
+                if !device.isLocalOnly, device.lastUpdatedMillis > 0 {
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                     let date = Date(timeIntervalSince1970: Double(device.lastUpdatedMillis) / 1_000)
                     let time = date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .numeric, time: .shortened)
                     Text("\(time) 更新")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
+                }
+            }
+
+            actionLayout {
+                if device.isLocalOnly {
+                    Button(action: edit) {
+                        Text("命名与关联").frame(minHeight: UjsTouchTarget.minimum)
+                    }
+                } else if signedIn {
+                    Button {
+                        session.pangguaiViewModel.onEvent(event: PangguaiUiEventOpenCatalog(deviceId: device.deviceId))
+                    } label: {
+                        Text("模式与价格").frame(minHeight: UjsTouchTarget.minimum)
+                    }
+                    .accessibilityLabel("\(device.name)的模式与价格")
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 Button(action: setReminder) {
