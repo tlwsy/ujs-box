@@ -86,4 +86,21 @@ class WasherPaymentTest {
         repeat(2) { assertEquals(WasherPaymentHint.UNCERTAIN, request.launchOnce(sdk)) }
         assertEquals(1, calls)
     }
+
+    @Test fun platformBridgeCallbacksAreSingleShot() = runBlocking {
+        val authority = WasherPlatformBridge.createOrderAuthority { callback ->
+            callback.complete("32.198000", "119.512000")
+            callback.complete("0.0", "0.0")
+        }
+        val permit = assertNotNull(authority.authorize("d", "m", "s", "4.00", 1L))
+        assertEquals("32.198000", permit.latitude)
+        assertEquals("119.512000", permit.longitude)
+
+        val request = assertNotNull(parse(order()))
+        val cashier = WasherPlatformBridge.createCashier { _, callback ->
+            callback.complete("9000")
+            callback.complete("6001")
+        }
+        assertEquals(WasherPaymentHint.SUCCESS, cashier.present(request))
+    }
 }

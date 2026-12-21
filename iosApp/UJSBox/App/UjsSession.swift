@@ -50,7 +50,10 @@ final class UjsSession {
     init() {
         let dependencies = PlatformDependencies(
             database: DatabaseDriverFactory(),
-            network: NetworkPlatformContext()
+            network: NetworkPlatformContext(),
+            laundrySigner: QiekjRequestSigner.companion.defaultClient(),
+            laundryOrderAuthority: PangguaiLocationAuthorizer.makeAuthority(),
+            laundryPhoneBrand: "Apple"
         )
         let appContainer = AppContainer(platformDependencies: dependencies)
         self.container = appContainer
@@ -73,6 +76,10 @@ final class UjsSession {
 
     func handleDeepLink(_ url: URL) {
         guard url.scheme?.lowercased() == "ujsbox", let host = url.host?.lowercased() else { return }
+        if host == "safepay" {
+            PangguaiAlipayBridge.shared.handleOpenURL(url)
+            return
+        }
         switch host {
         case "today": open(.today)
         case "academic", "schedule": open(.academic)

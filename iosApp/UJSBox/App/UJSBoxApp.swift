@@ -14,7 +14,9 @@ struct UJSBoxApp: App {
                 }
         }
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .background {
+            if newPhase == .active {
+                PangguaiAlipayBridge.shared.handleSceneDidBecomeActive()
+            } else if newPhase == .background {
                 // Keep shared container intact for active sessions; Phase 3 will persist snapshots.
             }
         }

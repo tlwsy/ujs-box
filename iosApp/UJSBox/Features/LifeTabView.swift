@@ -967,7 +967,7 @@ private struct PangguaiSection: View {
     let tab: UjsSession.AppTab
 
     private enum Sheet: Hashable, Identifiable {
-        case login, device(String), reminder(String), catalog
+        case login, device(String), reminder(String), catalog, payment
         var id: Self { self }
     }
 
@@ -992,20 +992,29 @@ private struct PangguaiSection: View {
         return content.catalog
     }
 
+    private var payment: WasherCheckout? {
+        guard let uiState, case .content(let content) = onEnum(of: uiState) else { return nil }
+        return content.payment
+    }
+
     // The scanner delivers its result before the full-screen dismissal finishes.
     private var scannerActive: Bool { showQrScanner || waitingForScannerDismiss }
 
     private var presentedSheet: Sheet? {
         guard !scannerActive else { return nil }
         if let sheet { return sheet }
-        guard session.selectedTab == tab, session.visibleService == .laundry, catalog != nil else { return nil }
-        return .catalog
+        guard session.selectedTab == tab, session.visibleService == .laundry else { return nil }
+        if payment != nil { return .payment }
+        if catalog != nil { return .catalog }
+        return nil
     }
 
     private var sheetBinding: Binding<Sheet?> {
         Binding(get: { presentedSheet }, set: { destination in
             guard destination == nil else { return }
-            if presentedSheet == .catalog {
+            if presentedSheet == .payment, let payment {
+                viewModel.onEvent(event: PangguaiUiEventDismissCheckout(checkout: payment))
+            } else if presentedSheet == .catalog {
                 viewModel.onEvent(event: PangguaiUiEventCloseCatalog.shared)
             } else {
                 sheet = nil
@@ -1072,10 +1081,16 @@ private struct PangguaiSection: View {
             else { dashboard.laundrySheets.remove(tab) }
         }
         .onDisappear {
-            if !scannerActive, presentedSheet != .catalog { dashboard.laundrySheets.remove(tab) }
+            if !scannerActive, presentedSheet != .catalog, presentedSheet != .payment { dashboard.laundrySheets.remove(tab) }
         }
         .sheet(item: sheetBinding) { destination in
             switch destination {
+            case .payment:
+                if let payment {
+                    PangguaiCheckoutView(checkout: payment) { event in
+                        viewModel.onEvent(event: event)
+                    }
+                }
             case .catalog:
                 if let catalog {
                     PangguaiCatalogView(catalog: catalog, openInAlipay: openInAlipay)
@@ -1137,6 +1152,29 @@ private struct PangguaiSection: View {
 
     private func deviceList(_ content: PangguaiUiStateContent) -> some View {
         List {
+            if let pending = content.pendingPayment {
+                Section {
+                    HStack(spacing: UjsSpacing.md) {
+                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                            Text("有待支付订单")
+                                .font(.headline)
+                                .foregroundStyle(UjsSemanticColors.warningTint)
+                            Text("\(pending.priceText) · \(pending.deviceName)")
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Button {
+                            viewModel.onEvent(event: PangguaiUiEventOpenPayment.shared)
+                        } label: {
+                            Text("去处理").frame(minHeight: UjsTouchTarget.minimum)
+                        }
+                        .ujsGlassButton()
+                    }
+                }
+            }
+
             Section {
                 HStack(spacing: UjsSpacing.sm) {
                     Button { showQrScanner = true } label: {

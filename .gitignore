@@ -19,6 +19,7 @@ Thumbs.db
 # iOS generated project & build artifacts
 iosApp/*.xcodeproj/
 iosApp/DerivedData/
+iosApp/Vendor/AlipaySDK/
 DerivedData/
 
 # Signing secrets & credentials (never commit)
