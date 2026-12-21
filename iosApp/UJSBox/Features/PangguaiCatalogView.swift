@@ -19,7 +19,7 @@ struct PangguaiCatalogView: View {
                             .font(.headline)
                             .monospacedDigit()
                             .foregroundStyle(.primary)
-                        Text("选择模式只核价，不下单。价格以官方为准。")
+                        Text("点选模式查看实时价格")
                             .font(.footnote)
                     }
                     .textCase(nil)
@@ -37,7 +37,7 @@ struct PangguaiCatalogView: View {
                             .font(.subheadline)
                     }
                 } footer: {
-                    Text("本页选择不会同步，请在支付宝重新确认设备、模式和金额。")
+                    Text("跳转支付宝后请选择模式并付款。")
                 }
 
                 if catalog.canSetPickup, let option = catalog.selected {
@@ -45,7 +45,7 @@ struct PangguaiCatalogView: View {
                         ModeTimerButton(deviceName: catalog.deviceName, option: option)
                             .id(ObjectIdentifier(option))
                     } footer: {
-                        Text("本机从点击确认开始计时。预计取衣提醒不是订单回执。")
+                        Text("设置后将在预计结束前 3 分钟提醒取衣。")
                     }
                 }
             }
@@ -161,13 +161,13 @@ private struct ModeTimerButton: View {
                     .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
             }
             .buttonStyle(.borderless)
-            .alert("已自行启动洗衣？", isPresented: $confirmStart) {
-                Button("已启动，开始计时") {
+            .alert("开启取衣提醒？", isPresented: $confirmStart) {
+                Button("开始计时") {
                     session.pangguaiViewModel.onEvent(event: PangguaiUiEventStartModeTimer(option: option))
                 }
                 Button("取消", role: .cancel) { }
             } message: {
-                Text("请确认「\(deviceName)」已按「\(option.title)」启动。点击后开始本地计时（\(option.durationText)），不代表订单已确认。")
+                Text("将按「\(option.title)」（\(option.durationText)）开始倒计时，结束前 3 分钟提醒你取衣。")
             }
             if let permissionIssue {
                 PangguaiNotificationNotice(issue: permissionIssue) { requestingPermission = true }

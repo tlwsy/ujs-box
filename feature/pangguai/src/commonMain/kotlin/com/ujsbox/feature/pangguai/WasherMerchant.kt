@@ -6,11 +6,12 @@ import kotlin.time.Clock
 
 /**
  * A trusted, locally provisioned integration, not a switch in remote config.
- * The provider must obtain a fresh, consented location and the vendor's authorization
+ * The provider obtains a fresh, consented location (and optional pre-signed risk proof)
  * for this particular purchase. It never receives login credentials or payment data.
  */
 interface WasherOrderAuthority {
-    val alipayAppId: String
+    /** Optional 16-digit Alipay merchant app_id lock. Null allows any valid 16-digit merchant app_id. */
+    val alipayAppId: String? get() = null
     suspend fun authorize(
         deviceId: String, machineId: String, modeId: String, amount: String, timestampMillis: Long,
     ): WasherOrderPermit?
@@ -18,14 +19,16 @@ interface WasherOrderAuthority {
 
 /** Supplied by the authorized integration. Not serializable; never log or cache. */
 class WasherOrderPermit(
-    internal val latitude: String, internal val longitude: String, internal val proof: String,
+    internal val latitude: String,
+    internal val longitude: String,
+    internal val proof: String? = null,
 ) {
     internal fun valid(): Boolean {
         fun coordinate(value: String, limit: Double): Boolean =
             value.matches(Regex("-?[0-9]{1,3}(?:[.][0-9]{1,15})?")) &&
                 value.toDoubleOrNull()?.let { it in -limit..limit } == true
-        return coordinate(latitude, 90.0) && coordinate(longitude, 180.0) &&
-            proof.length in 1..1024 && proof.all { it.code in 33..126 }
+        val proofOk = proof == null || (proof.length in 1..1024 && proof.all { it.code in 33..126 })
+        return coordinate(latitude, 90.0) && coordinate(longitude, 180.0) && proofOk
     }
 }
 
@@ -34,7 +37,12 @@ internal class ApprovedWash(val purchase: WasherPurchase, val time: Long, val pe
 }
 
 @Serializable
-internal class WasherReceipt(val id: String, val number: String)
+internal class WasherReceipt(
+    val id: String,
+    val number: String,
+    val thirdChannel: String? = null,
+    val outVoucherId: String? = null,
+)
 
 internal enum class WasherStatus { UNPAID, CLOSED, PAID, REFUNDING, REFUNDED, UNKNOWN }
 
@@ -59,15 +67,23 @@ internal class WasherMerchant(
             approval) as? JsonObject ?: return null
         val id = result.text("orderId")?.takeIf(PangguaiQrParser::isDeviceId) ?: return null
         val number = result.text("tradeNo")?.takeIf(PangguaiQrParser::isDeviceId) ?: return null
-        return WasherReceipt(id, number)
+        return WasherReceipt(id, number, wash.thirdChannel, wash.outVoucherId)
     }
 
     private fun paymentFields(receipt: WasherReceipt) = mapOf("orderNo" to receipt.number, "payType" to "13")
 
-    suspend fun prepare(receipt: WasherReceipt, amount: String): WasherAlipayRequest? {
-        val result = post("pay/unify/prePay", paymentFields(receipt) + ("againFlag" to "0"), null)
-            as? JsonObject ?: return null
-        return WasherAlipayRequest.fromMerchant(result.text("prepayParam") ?: return null, appId, receipt.number, amount)
+    suspend fun prepare(receipt: WasherReceipt, amount: String, again: Boolean = false): WasherAlipayRequest.ValidationResult {
+        val fields = buildMap {
+            putAll(paymentFields(receipt))
+            put("againFlag", if (again) "1" else "0")
+            receipt.thirdChannel?.takeIf(String::isNotBlank)?.let { put("thirdChannel", it) }
+            receipt.outVoucherId?.takeIf(String::isNotBlank)?.let { put("outVoucherId", it) }
+        }
+        val result = post("pay/unify/prePay", fields, null) as? JsonObject
+            ?: return WasherAlipayRequest.ValidationResult(null, "PREPAY_NOT_OBJECT")
+        val raw = result.text("prepayParam")?.takeIf(String::isNotBlank)
+            ?: return WasherAlipayRequest.ValidationResult(null, "PREPAY_PARAM_MISSING")
+        return WasherAlipayRequest.validate(raw, appId, receipt.number, amount)
     }
 
     suspend fun query(receipt: WasherReceipt): WasherStatus {
@@ -86,5 +102,14 @@ internal class WasherMerchant(
             // A conflicting machine state is not proof that this payment succeeded.
             else -> WasherStatus.UNKNOWN
         }
+    }
+
+    suspend fun sync(receipt: WasherReceipt) {
+        post("order/sync", paymentFields(receipt), null)
+    }
+
+    suspend fun cancel(receipt: WasherReceipt): Boolean {
+        val result = post("order/cancel", mapOf("orderId" to receipt.id), null)
+        return result is JsonPrimitive && result.isString
     }
 }

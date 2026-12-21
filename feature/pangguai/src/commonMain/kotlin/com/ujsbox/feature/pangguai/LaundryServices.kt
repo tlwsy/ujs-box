@@ -21,7 +21,7 @@ internal object LaundryServices {
     fun parse(data: JsonElement?, category: String): List<LaundryServiceOption> {
         if (data == null || data == JsonNull) return emptyList()
         val rows = data as? JsonArray ?: throw IllegalArgumentException("Invalid device catalog")
-        val laundry = category.contains("洗衣机")
+        val laundry = category.contains("洗衣机") || category.contains("洗鞋机")
         val dryer = category.contains("吹风机")
         var malformed = false
         val services = buildList {

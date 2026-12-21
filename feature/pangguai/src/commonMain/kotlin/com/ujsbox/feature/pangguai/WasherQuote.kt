@@ -21,8 +21,14 @@ internal class WasherItem private constructor(val id: String, val amount: String
 /** The only allowed purchase is one full-price, non-Bluetooth, prepaid wash.
  * Keep both serialized fields from the validated preview, never rebuild them in the UI. */
 internal class WasherPurchase(
-    val deviceId: String, val machineId: String, val mode: WasherItem,
-    val items: String, val exclusions: String,
+    val deviceId: String,
+    val machineId: String,
+    val categoryCode: String,
+    val mode: WasherItem,
+    val items: String,
+    val exclusions: String,
+    val thirdChannel: String? = null,
+    val outVoucherId: String? = null,
 )
 
 internal class QuoteResult(val message: String, val purchase: WasherPurchase? = null)
@@ -67,15 +73,16 @@ internal class WasherQuote(
         if (!PangguaiQrParser.isDeviceId(goods)) return QuoteResult("设备编号无效，请重新扫码。")
         val device = read("goods/normal/details", mapOf("goodsId" to goods)) as? JsonObject
             ?: return QuoteResult("暂时无法核对设备，请稍后重试。")
-        if (device.field("goodsId") != goods || device.field("categoryCode") != "00" ||
-            device.field("payment") != "before" || device.field("isBluetooth") !in listOf("0", "false")) {
-            return QuoteResult("此设备暂不支持核价，请在官方页面确认。")
+        val categoryCode = device.field("categoryCode")
+        if (device.field("goodsId") != goods || categoryCode !in setOf("00", "01") ||
+            device.field("payment") != "before" || device.field("isBluetooth") !in listOf("0", "false", null)) {
+            return QuoteResult("此设备暂不支持在线下单，请用支付宝扫码。")
         }
         if (!device.optional("deviceErrorCode", "", "0", "0000") || !device.optional("deviceErrorMsg", "") ||
             !device.optional("available", "true", "1") ||
             DeviceCountdowns.untilEnd(device.field("endUseTimeValue"), Clock.System.now().toEpochMilliseconds()) != null ||
             listOf("remainTime", "remainingSeconds", "remainingMinutes").any { !device.optional(it, "0") }) {
-            return QuoteResult("设备暂不可用，请先核对实时状态。")
+            return QuoteResult("设备当前不可用，请刷新状态后再试。")
         }
         val usable = read("appoint/checkMachineCanUse", mapOf("skuId" to mode.id)) as? JsonPrimitive
         if (usable == null || usable.isString || usable.booleanOrNull == null) return QuoteResult("暂时无法确认模式可用性。")
@@ -112,13 +119,13 @@ internal class WasherQuote(
             item.field("amount") != "1" || !item.optional("num", "1") || !item.optional("soldType", "1")) {
             return QuoteResult("报价项目与所选模式不符，请重新扫码。")
         }
-        if (!quote.optional("tradeType", "0") || !noSelectedBenefits(quote, exclusion)) {
-            return QuoteResult("报价包含其他订单类型或优惠，请在官方页面核对。")
+        if (!quote.optional("tradeType", "0", "1") || !noSelectedBenefits(quote, exclusion)) {
+            return QuoteResult("该模式含特殊优惠或套餐，请用支付宝扫码启动。")
         }
         val amount = WasherItem.yuan(quote.field("realPrice")) ?: return QuoteResult("实付金额待确认。")
-        if (amount != mode.amount) return QuoteResult("报价已变为 ¥$amount，请在官方页面核对。")
-        if (amount == "0.00") return QuoteResult("服务报价 ¥0.00，请在官方页面确认是否启动。")
-        val price = "服务报价 ¥$amount"
+        if (amount != mode.amount) return QuoteResult("价格已变动为 ¥$amount，请刷新后确认。")
+        if (amount == "0.00") return QuoteResult("免费模式（¥0.00），请用支付宝扫码启动。")
+        val price = "实付 ¥$amount"
         val imei = device.field("imei")?.takeIf(PangguaiQrParser::isDeviceId)
         if (org == null || imei == null) return QuoteResult("$price，支付方式待确认。")
         val channels = read("payChannelRoute/prePay", mapOf(
@@ -126,13 +133,29 @@ internal class WasherQuote(
             "hitAd" to "0", "useTicket" to "0", "combineOrderStatus" to "false",
             "confirmSelectedStatus" to "false",
         )) as? JsonArray ?: return QuoteResult("$price，支付方式待确认。")
-        val alipay = channels.filterIsInstance<JsonObject>().any { channel ->
-            channel.field("method") == "13" && channel.field("autoPayState") in listOf("0", "false") &&
-                channel.optional("disabled", "false", "0") && channel.optional("thirdChannel", "") &&
-                channel.optional("outVoucherId", "")
+        val alipayRoutes = channels.filterIsInstance<JsonObject>().filter { channel ->
+            channel.field("method") == "13" &&
+                channel.optional("autoPayState", "0", "false") &&
+                channel.optional("disabled", "false", "0")
         }
-        if (!alipay) return QuoteResult("$price · 未确认支付宝单次支付渠道。")
-        return QuoteResult("$price · 支持支付宝单次支付，尚未下单。",
-            WasherPurchase(goods, imei, mode, fields.getValue("items"), fields.getValue("forbiddenPromotions")))
+        val chosen = alipayRoutes.firstOrNull {
+            it.optional("thirdChannel", "") && it.optional("outVoucherId", "")
+        } ?: alipayRoutes.firstOrNull()
+            ?: return QuoteResult("$price · 暂无法用支付宝直接付款")
+        val thirdChannel = chosen.field("thirdChannel")?.takeIf(String::isNotBlank)
+        val outVoucherId = chosen.field("outVoucherId")?.takeIf(String::isNotBlank)
+        return QuoteResult(
+            "$price · 支持支付宝付款",
+            WasherPurchase(
+                deviceId = goods,
+                machineId = imei,
+                categoryCode = categoryCode!!,
+                mode = mode,
+                items = fields.getValue("items"),
+                exclusions = fields.getValue("forbiddenPromotions"),
+                thirdChannel = thirdChannel,
+                outVoucherId = outVoucherId,
+            ),
+        )
     }
 }

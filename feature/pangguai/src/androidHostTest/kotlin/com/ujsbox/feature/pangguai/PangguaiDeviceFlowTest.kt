@@ -401,7 +401,7 @@ class PangguaiDeviceFlowTest {
         val accepted = assertIs<PangguaiUiState.Content>(repo.state.value)
         assertNull(accepted.handoff)
         val notice = accepted.inlineNotice.orEmpty()
-        assertContains(notice, "以官方页面为准")
+        assertContains(notice, "已尝试打开支付宝")
         assertFalse(notice.contains("支付成功") || notice.contains("付款成功"))
         assertEquals(scanned.balanceText, accepted.balanceText)
         assertEquals(scanned.devices, accepted.devices)
@@ -612,7 +612,7 @@ class PangguaiDeviceFlowTest {
         assertFalse(unknown.statusKnown)
         assertFalse(unknown.available)
         assertFalse(unknown.canFollow)
-        assertContains(unknown.statusText, "暂无倒计时")
+        assertContains(unknown.statusText, "当前未运行")
         repo.handle(PangguaiUiEvent.StartReminder("2345", true, 0))
         assertTrue(repo.reminderPlan.value.alerts.isEmpty())
         val end = System.currentTimeMillis() + 12 * MINUTE_MS

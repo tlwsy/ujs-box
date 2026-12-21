@@ -15,6 +15,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -83,12 +84,14 @@ private fun malformed(): Nothing = throw RequestFailure(DomainError.ParseFailure
 class QiekjApiClient(
     private val transport: IsolatedHttpClient, private val signer: QiekjRequestSigner?,
     private val authority: WasherOrderAuthority? = null,
+    private val phoneBrand: String = "Android",
 ) {
     init { require(transport.namespace == NetworkNamespace.PANGGUAI) }
-    // qiekj-android uses a dedicated channel for token reads. A provisioned client
-    // keeps the signed light-life protocol for its entire session, including retries.
-    private val version = if (signer == null) "1.59.3" else "1.60.3"
-    private val apiChannel = if (signer == null) "channel" else "android_app"
+    // Unprovisioned client keeps the unsigned read-only channel. Provisioned client uses
+    // the 1.144.0 android_app wire protocol verified against official app traffic.
+    private val version = if (signer == null) "1.59.3" else QiekjRequestSigner.PROTOCOL_VERSION
+    private val apiChannel = if (signer == null) "channel" else QiekjRequestSigner.PROTOCOL_CHANNEL
+    private val sanitizedBrand = phoneBrand.filter { it.code in 32..126 }.ifBlank { "Android" }
     private val countdowns = MutableStateFlow(DeviceCountdowns())
     internal fun clearSamples() { countdowns.value = DeviceCountdowns() }
 
@@ -97,33 +100,59 @@ class QiekjApiClient(
     ): JsonElement? {
         val channel = if (token == null) LOGIN_CHANNEL else apiChannel
         val timestamp = (approval?.time ?: Clock.System.now().toEpochMilliseconds()).toString()
+        val authHeader = token.orEmpty()
         val response = transport.client.submitForm("https://userapi.qiekj.com/$path", parameters {
             fields.forEach { (key, value) -> append(key, value) }; if (token != null) append("token", token)
         }) {
             header("Version", version)
             header("channel", channel)
-            header("phoneBrand", "Android")
+            header("phoneBrand", sanitizedBrand)
             header("timestamp", timestamp)
+            if (signer != null) {
+                header("deviceId", "")
+                header("Authorization", authHeader)
+                header(
+                    "User-Agent",
+                    "QEUser/$version (com.qiekj.user; build:${QiekjRequestSigner.PROTOCOL_BUILD}; Android; userChannel:$channel) OkHttp/4.12.0",
+                )
+                header("sign", signer.sign(channel, timestamp, authHeader, version, "/$path"))
+            }
             if (approval != null) {
                 check(path == "trade/create" && signer != null && token != null && approval.fresh())
+                val proof = approval.permit.proof ?: signer.riskSign(
+                    channel = channel,
+                    timestamp = timestamp,
+                    token = token,
+                    version = version,
+                    path = "/$path",
+                    imei = approval.purchase.machineId,
+                    categoryCode = approval.purchase.categoryCode,
+                    latitude = approval.permit.latitude,
+                    longitude = approval.permit.longitude,
+                )
                 header("imei", approval.purchase.machineId)
-                header("categoryCode", "00")
+                header("categoryCode", approval.purchase.categoryCode)
                 header("lat", approval.permit.latitude)
                 header("lng", approval.permit.longitude)
                 header("orderRiskTimestamp", timestamp)
-                header("orderRiskSign", approval.permit.proof)
+                header("orderRiskSign", proof)
             }
             if (token != null) {
                 header("token", token)
-                header("Authorization", token)
-                if (signer != null) header("sign", signer.sign(channel, timestamp, token, version, "/$path"))
+                if (signer == null) header("Authorization", token)
             }
         }
-        if (token != null && response.status.value in setOf(401, 403)) authExpired()
+        if (token != null && response.status.value == 401) authExpired()
+        if (response.status.value == 403) {
+            if (path == "trade/create") throw OrderRejected(403, "请求被平台拒绝（403）")
+            if (path == "order/cancel") throw CancelOrderRejected(403, "请求被平台拒绝（403）")
+            throw RequestFailure(DomainError.HttpFailure(403, "洗衣服务拒绝了此次请求（403）"))
+        }
         if (!response.status.isSuccess()) throw RequestFailure(DomainError.HttpFailure(response.status.value, "洗衣服务请求失败"))
         val root = Json.parseToJsonElement(response.bodyAsText()) as? JsonObject ?: malformed()
         val code = root.text("code")?.toIntOrNull()
-        if (token != null && (code == 401 || code == 403 || listOfNotNull(root.text("msg"), root.text("message")).any(::indicatesExpired))) {
+        val serverMsg = listOfNotNull(root.text("msg"), root.text("message")).firstOrNull(String::isNotBlank)?.trim()?.take(120)
+        if (token != null && (code == 401 || listOfNotNull(root.text("msg"), root.text("message")).any(::indicatesExpired))) {
             authExpired()
         }
         if (code == null) malformed()
@@ -133,12 +162,22 @@ class QiekjApiClient(
                 if (messages.any(::reportsFault)) throw DeviceStatusResponse(DeviceSignal.FAULT)
                 if (messages.any(::reportsOccupancy)) throw DeviceStatusResponse(DeviceSignal.OCCUPIED)
             }
+            if (path == "trade/create") {
+                val safeDetail = serverMsg?.takeIf { it.none(Char::isISOControl) }?.let { "$it（错误码 $code）" } ?: "错误码 $code"
+                throw OrderRejected(code, safeDetail)
+            }
+            if (path == "order/cancel") {
+                val safeDetail = serverMsg?.takeIf { it.none(Char::isISOControl) }?.let { "$it（错误码 $code）" } ?: "错误码 $code"
+                throw CancelOrderRejected(code, safeDetail)
+            }
+            if (path == "goods/normal/skus" && code == 2128) {
+                throw RequestFailure(DomainError.Unknown("此设备存在未支付订单，请先在原应用或订单状态中处理"))
+            }
             val message = when (path) {
                 "common/sms/sendCode" -> "验证码发送失败，请检查手机号或稍后重试"
                 "user/reg" -> "短信登录失败，请检查手机号和验证码"
                 else -> "洗衣服务未接受请求"
             }
-            if (path == "trade/create") throw OrderRejected()
             throw RequestFailure(DomainError.Unknown(message))
         }
         return root["data"]?.takeUnless { it == JsonNull || (it is JsonPrimitive && it.content.isBlank()) }
@@ -233,7 +272,8 @@ class QiekjApiClient(
     internal suspend fun quote(token: String, goods: String, mode: WasherItem): QuoteResult =
         WasherQuote { path, fields -> form(path, fields, token) }.check(goods, mode)
 
-    internal val ordersEnabled = signer != null && authority?.alipayAppId?.matches(Regex("[0-9]{16}")) == true
+    internal val ordersEnabled = signer != null && authority != null &&
+        (authority.alipayAppId == null || authority.alipayAppId!!.matches(Regex("[0-9]{16}")))
 
     internal fun merchant(token: String): WasherMerchant? {
         if (!ordersEnabled || authority == null) return null
@@ -246,7 +286,12 @@ class QiekjApiClient(
 @Serializable private data class Snapshot(val devices: List<LaundryDeviceSummary>?, val balance: String?)
 private class SyncRead<T>(val value: T?, val error: DomainError? = null)
 
-class PangguaiRepository(private val api: QiekjApiClient, private val secure: SecureStorage, private val cache: NamespacedCacheStore) {
+class PangguaiRepository(
+    private val api: QiekjApiClient,
+    private val secure: SecureStorage,
+    private val cache: NamespacedCacheStore,
+    private val orderPollDelayMillis: Long = 1_500L,
+) {
     private val lock = Mutex()
     private val auth = MutableStateFlow<PangguaiAuthState>(PangguaiAuthState.SignedOut)
     val authState = auth.asStateFlow()
@@ -263,12 +308,19 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
     private var offline = false
     private var balanceFailure: DomainError? = null
     private var notice: String? = null
-    private val orders = WasherOrders(secure, lock, { publish() }) { failure ->
-        if (failure.domainError() is DomainError.AuthExpired) {
-            handleFailure(failure)
-            true
-        } else false
-    }
+    private val orders = WasherOrders(
+        secure = secure,
+        lock = lock,
+        publish = { publish() },
+        handleSessionFailure = { failure ->
+            if (failure.domainError() is DomainError.AuthExpired) {
+                handleFailure(failure)
+                true
+            } else false
+        },
+        onOrderPaid = ::syncAfterPayment,
+        pollDelayMillis = orderPollDelayMillis,
+    )
     private var simulation: SimulatedWasherOrder? = null
     private var catalog: LaundryCatalog? = null
         set(value) {
@@ -287,7 +339,11 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
     private fun devices() = (saved + recent.devices.orEmpty()).distinctBy { it.deviceId }
 
     internal suspend fun handle(event: PangguaiUiEvent, active: () -> Boolean = { true }) {
-        if (event is PangguaiUiEvent.PayWithAlipay || (event is PangguaiUiEvent.CheckPayment && !event.checkout.simulated)) {
+        if (event is PangguaiUiEvent.PayWithAlipay ||
+            event is PangguaiUiEvent.ResumePayment ||
+            event is PangguaiUiEvent.CancelPayment ||
+            (event is PangguaiUiEvent.CheckPayment && !event.checkout.simulated)
+        ) {
             val work = lock.withLock {
                 if (!active() || auth.value != PangguaiAuthState.SignedIn || orders.busy) return
                 try {
@@ -303,6 +359,8 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
                             }
                         }
                         is PangguaiUiEvent.CheckPayment -> orders.recheck(event.checkout, merchant, sessionActive)
+                        is PangguaiUiEvent.ResumePayment -> orders.resume(event.checkout, event.cashier, merchant, sessionActive)
+                        is PangguaiUiEvent.CancelPayment -> orders.cancel(event.checkout, merchant, sessionActive)
                     } ?: return
                     revision++
                     catalog = null
@@ -320,6 +378,50 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
             return
         }
         handleLocal(event)
+    }
+
+    private suspend fun syncAfterPayment(deviceId: String, pickupMinutes: Int): Boolean {
+        val account = lock.withLock {
+            if (auth.value != PangguaiAuthState.SignedIn) return false
+            try { account() } catch (_: Exception) { null }
+        } ?: return false
+        var latest: LaundryDeviceSummary? = null
+        repeat(2) { attempt ->
+            val sample = readForRefresh { api.deviceDetails(account.token, deviceId) }
+            val detail = sample.value
+            if (detail != null) {
+                latest = detail
+                if (detail.canFollow) return@repeat
+            }
+            if (attempt == 0 && orderPollDelayMillis > 0L) delay(orderPollDelayMillis)
+        }
+        return lock.withLock {
+            if (auth.value != PangguaiAuthState.SignedIn) return@withLock false
+            val existing = devices().firstOrNull { it.deviceId == deviceId }
+            val fresh = latest
+            val target = when {
+                fresh != null && existing != null -> fresh.copy(
+                    isSaved = true,
+                    name = existing.name,
+                    scanKey = existing.scanKey ?: fresh.scanKey,
+                    locationLabel = fresh.locationLabel.ifBlank { existing.locationLabel },
+                    categoryLabel = fresh.categoryLabel.ifBlank { existing.categoryLabel },
+                )
+                fresh != null -> fresh.copy(isSaved = true)
+                existing != null -> existing
+                else -> return@withLock false
+            }
+            pin(target)
+            val now = now()
+            val timer = LaundryTimer.startAutoAfterPayment(target, pickupMinutes, now)
+            if (timer != null) {
+                val others = timers.filter { it.endMillis > now && it.deviceId != target.deviceId }
+                if (others.size < 20) saveTimers(others + timer, now)
+            }
+            lastRefresh = 0L
+            publish()
+            timer != null
+        }
     }
 
     private fun canOrder(page: LaundryCatalog): Boolean {
@@ -447,7 +549,7 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
                 handoff = handoff?.takeIf { device.scanKey != null && it.scanKey == device.scanKey },
                 canSetPickup = !reminderExists && (page.selected?.pickupMinutes ?: 0) in 1..240,
                 notice = catalogHandoffNotice ?: when {
-                    reminderExists -> "此设备已经有提醒，可关闭后在设备卡片管理。"
+                    reminderExists -> "该设备已设置提醒，可在设备卡片中管理。"
                     device.hasFault || device.isResting || device.isOccupied || device.canFollow -> device.statusText
                     else -> null
                 },
@@ -628,7 +730,7 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
             val message = if (event.opened) {
                 // The next foreground poll checks for new history. Never infer a purchase or start a timer.
                 lastRefresh = 0L
-                "已请求支付宝打开机身码。请以官方页面为准；未进入设备页时，请用支付宝扫一扫。"
+                "已尝试打开支付宝，如未进入设备页请用支付宝「扫一扫」。"
             } else {
                 "未能打开支付宝，请确认已安装支付宝，或用支付宝扫一扫扫描机身码。"
             }

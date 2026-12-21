@@ -172,8 +172,8 @@ internal fun PangguaiReminderDialog(
                     )
                 }
                 Text(
-                    if (showExactSettings) "Android 系统可能推迟后台提醒。允许“闹钟和提醒”可提高准时性。"
-                    else "提醒时间以设备预估或手动输入为准，系统省电时通知可能延迟。",
+                    if (showExactSettings) "开启「闹钟和提醒」权限可让提醒更准时。"
+                    else "系统省电策略可能导致通知略有延迟。",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -184,10 +184,10 @@ internal fun PangguaiReminderDialog(
                             try {
                                 context.startActivity(alarms.exactAlarmSettings())
                             } catch (_: RuntimeException) {
-                                exactSettingsError = "无法打开设置。可在系统设置中搜索“闹钟和提醒”，或继续使用普通提醒。"
+                                exactSettingsError = "无法打开设置，可在系统设置中开启「闹钟和提醒」。"
                             }
                         },
-                    ) { Text("设置准时提醒（可选）") }
+                    ) { Text("开启准时提醒") }
                 }
                 exactSettingsError?.let { message ->
                     Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

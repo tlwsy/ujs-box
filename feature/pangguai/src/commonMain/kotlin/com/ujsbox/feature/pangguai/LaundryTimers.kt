@@ -35,6 +35,7 @@ internal data class LaundryTimer(
     val advanceMillis: Long,
     val key: String,
     val released: Boolean = false,
+    val awaitingStartUntilMillis: Long = 0L,
 ) {
     companion object {
         fun start(device: LaundryDeviceSummary, isPickup: Boolean, minutes: Int, now: Long): LaundryTimer? {
@@ -50,6 +51,27 @@ internal data class LaundryTimer(
             )
         }
 
+        /** Starts an automatic post-payment countdown that reconciles against live telemetry once running. */
+        fun startAutoAfterPayment(device: LaundryDeviceSummary, fallbackMinutes: Int, now: Long): LaundryTimer? {
+            val fresh = device.atTime(now)
+            val liveEnd = if (fresh.canFollow) device.estimatedEnd()?.takeIf { it > now } else null
+            if (liveEnd != null) {
+                return LaundryTimer(
+                    device.deviceId, device.name.take(48), isPickup = true, manual = false, endMillis = liveEnd,
+                    advanceMillis = advanceTime(liveEnd, now),
+                    key = sha256("${device.deviceId}:$now:paid:$liveEnd").take(24),
+                )
+            }
+            if (fallbackMinutes !in 1..240) return null
+            val end = now + fallbackMinutes * MINUTE_MS
+            return LaundryTimer(
+                device.deviceId, device.name.take(48), isPickup = true, manual = false, endMillis = end,
+                advanceMillis = advanceTime(end, now),
+                key = sha256("${device.deviceId}:$now:paid:$end").take(24),
+                awaitingStartUntilMillis = now + 2 * MINUTE_MS,
+            )
+        }
+
         private fun advanceTime(end: Long, now: Long) = (end - ADVANCE_MS).coerceAtLeast(now + SOON_MS)
 
     }
@@ -59,14 +81,18 @@ internal data class LaundryTimer(
         val fresh = device.atTime(now)
         if (!fresh.statusKnown || fresh.isStale) return this
         if (fresh.available) {
+            // Immediately after payment the washer may still report available until cloud/device sync finishes.
+            if (now < awaitingStartUntilMillis) return this
             // A fresh transition to free is not an order receipt. Do not send a second advance alert.
-            return copy(endMillis = now + SOON_MS, released = true)
+            return copy(endMillis = now + SOON_MS, released = true, awaitingStartUntilMillis = 0L)
         }
         val newEnd = device.estimatedEnd() ?: return this
         // Minute-rounded observations jitter. Don't keep moving alarms on every poll.
-        if (abs(newEnd - endMillis) < MINUTE_MS || newEnd <= now) return this
+        if (abs(newEnd - endMillis) < MINUTE_MS || newEnd <= now) {
+            return if (awaitingStartUntilMillis > 0L) copy(awaitingStartUntilMillis = 0L) else this
+        }
         val lead = if (advanceMillis > now) advanceTime(newEnd, now) else advanceMillis
-        return copy(endMillis = newEnd, advanceMillis = lead)
+        return copy(endMillis = newEnd, advanceMillis = lead, awaitingStartUntilMillis = 0L)
     }
 
     fun ui(now: Long): LaundryTimerUi? {

@@ -37,17 +37,17 @@ data class LaundryDeviceSummary(val deviceId: String, val name: String, val avai
 ) {
     val canFollow: Boolean get() = statusKnown && !hasFault && !isResting && !available && !isLocalOnly && !isStale && (remainingMinutes ?: 0) > 0
     val statusText: String get() = when {
-        isLocalOnly -> "仅本机识别 · 未关联在线设备"
-        isStale -> "状态待更新"
-        hasFault -> "设备故障 · 暂不可用"
-        isResting -> "休息中 · 暂不可用"
-        !statusKnown && hasCountdown == false -> "暂无倒计时 · 状态待确认"
-        !statusKnown && hasCountdown == true -> "检测到计时 · 剩余时间待确认"
-        !statusKnown -> "状态未知"
+        isLocalOnly -> "本地设备"
+        isStale -> "状态待刷新"
+        hasFault -> "设备故障"
+        isResting -> "休息中"
+        !statusKnown && hasCountdown == false -> "当前未运行"
+        !statusKnown && hasCountdown == true -> "运行中 · 时间同步中"
+        !statusKnown -> "状态待确认"
         available -> "空闲"
         canFollow -> "使用中 · 预计剩余 $remainingMinutes 分钟"
         isOccupied -> "使用中 · 剩余时间未知"
-        else -> "暂不可用 · 剩余时间未知"
+        else -> "暂不可用"
     }
 }
 
@@ -82,6 +82,8 @@ class WasherCheckout internal constructor(
     val deviceName: String, val modeName: String, val priceText: String, val durationText: String,
     val stage: WasherCheckoutStage, val simulated: Boolean, val message: String,
     val canCheck: Boolean = true,
+    val canResume: Boolean = false,
+    val canCancel: Boolean = false,
 )
 
 enum class WasherSimulationResult { SUCCESS, CANCEL, PENDING }
@@ -126,6 +128,8 @@ sealed interface PangguaiUiEvent {
     data object CloseCatalog : PangguaiUiEvent
     class SelectService(val option: LaundryServiceOption) : PangguaiUiEvent
     class PayWithAlipay(val option: LaundryServiceOption, val cashier: WasherCashier) : PangguaiUiEvent
+    class ResumePayment(val checkout: WasherCheckout, val cashier: WasherCashier) : PangguaiUiEvent
+    class CancelPayment(val checkout: WasherCheckout) : PangguaiUiEvent
     data object OpenPayment : PangguaiUiEvent
     class SimulatePayment(val option: LaundryServiceOption) : PangguaiUiEvent
     class SimulationResult(val checkout: WasherCheckout, val result: WasherSimulationResult) : PangguaiUiEvent
@@ -197,7 +201,8 @@ class PangguaiViewModel(private val entry: PangguaiModuleEntry, private val repo
         screen.value = when (event) {
             is PangguaiUiEvent.SendSmsCode, is PangguaiUiEvent.VerifySmsLogin, PangguaiUiEvent.SignOut -> PangguaiUiState.Empty
             is PangguaiUiEvent.SimulatePayment, is PangguaiUiEvent.SimulationResult, is PangguaiUiEvent.CheckPayment,
-            is PangguaiUiEvent.PayWithAlipay, PangguaiUiEvent.OpenPayment,
+            is PangguaiUiEvent.PayWithAlipay, is PangguaiUiEvent.ResumePayment, is PangguaiUiEvent.CancelPayment,
+            PangguaiUiEvent.OpenPayment,
             is PangguaiUiEvent.DismissCheckout, is PangguaiUiEvent.OpenCatalog, PangguaiUiEvent.CloseCatalog,
             is PangguaiUiEvent.SelectService, is PangguaiUiEvent.StartModeTimer,
             is PangguaiUiEvent.BindDeviceByQr, is PangguaiUiEvent.HandoffResult, is PangguaiUiEvent.RemoveSavedDevice, is PangguaiUiEvent.RenameDevice,

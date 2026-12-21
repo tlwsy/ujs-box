@@ -1,5 +1,7 @@
 package com.ujsbox.app.ui
 
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,6 +30,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import com.ujsbox.app.BuildConfig
+import com.ujsbox.app.PangguaiAlipay
 import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
@@ -83,9 +86,21 @@ internal fun PangguaiCheckoutSheet(checkout: WasherCheckout, onEvent: (PangguaiU
                 .padding(horizontal = UjsSpacing.lg).padding(bottom = UjsSpacing.xxl),
             verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
         ) {
+            val stageTitle = if (checkout.simulated) {
+                PANGGUAI_SIMULATION_LABEL
+            } else when (stage) {
+                WasherCheckoutStage.PREPARING -> "正在下单"
+                WasherCheckoutStage.CASHIER -> "正在打开支付宝"
+                WasherCheckoutStage.CHECKING -> "正在确认结果"
+                WasherCheckoutStage.PAID -> "付款成功"
+                WasherCheckoutStage.PENDING -> "订单待支付"
+                WasherCheckoutStage.CANCELLED -> "订单已关闭"
+                WasherCheckoutStage.FAILED -> "下单未成功"
+            }
             Text(
-                if (checkout.simulated) PANGGUAI_SIMULATION_LABEL else "付款状态",
-                style = type.titleMedium, color = colors.primary,
+                stageTitle,
+                style = type.titleMedium,
+                color = if (stage == WasherCheckoutStage.FAILED) colors.error else colors.primary,
             )
             Text(checkout.priceText, style = type.headlineLarge.tabularNumbers())
             Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
@@ -121,15 +136,41 @@ internal fun PangguaiCheckoutSheet(checkout: WasherCheckout, onEvent: (PangguaiU
                         ) { Text("模拟处理中") }
                     }
                 }
-                stage == WasherCheckoutStage.PENDING && checkout.canCheck -> {
-                    Button(
-                        onClick = { onEvent(PangguaiUiEvent.CheckPayment(checkout)) },
-                        modifier = button, shape = UjsRadius.capsuleShape,
-                    ) { Text(if (checkout.simulated) "查询模拟结果" else "查询原订单") }
+                stage == WasherCheckoutStage.PENDING && (checkout.canCheck || checkout.canResume || checkout.canCancel) -> {
+                    val activity = LocalActivity.current as? ComponentActivity
+                    if (!checkout.simulated && checkout.canResume && activity != null) {
+                        Button(
+                            onClick = {
+                                PangguaiAlipay.cashier(activity)?.let { cashier ->
+                                    onEvent(PangguaiUiEvent.ResumePayment(checkout, cashier))
+                                }
+                            },
+                            modifier = button, shape = UjsRadius.capsuleShape,
+                        ) { Text("继续付款") }
+                    }
+                    if (checkout.canCheck) {
+                        if (!checkout.simulated && checkout.canResume && activity != null) {
+                            FilledTonalButton(
+                                onClick = { onEvent(PangguaiUiEvent.CheckPayment(checkout)) },
+                                modifier = button, shape = UjsRadius.capsuleShape,
+                            ) { Text("刷新状态") }
+                        } else {
+                            Button(
+                                onClick = { onEvent(PangguaiUiEvent.CheckPayment(checkout)) },
+                                modifier = button, shape = UjsRadius.capsuleShape,
+                            ) { Text(if (checkout.simulated) "查询模拟结果" else "刷新状态") }
+                        }
+                    }
+                    if (!checkout.simulated && checkout.canCancel) {
+                        TextButton(
+                            onClick = { onEvent(PangguaiUiEvent.CancelPayment(checkout)) },
+                            modifier = button,
+                        ) { Text("取消订单", color = colors.error) }
+                    }
                     TextButton(onClick = dismiss, modifier = button) { Text(closeLabel) }
                 }
                 else -> Button(onClick = dismiss, modifier = button, shape = UjsRadius.capsuleShape) {
-                    Text(if (checkout.simulated && stage == WasherCheckoutStage.PAID) "完成" else closeLabel)
+                    Text(if (stage == WasherCheckoutStage.PAID) "完成" else closeLabel)
                 }
             }
         }

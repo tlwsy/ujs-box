@@ -21,7 +21,7 @@ internal object PangguaiAlipay {
 
     // The shared layer may still be preparing the order when the host is recreated.
     fun cashier(activity: ComponentActivity): WasherCashier? {
-        if (!activity.canPresent()) return null
+        if (activity.isFinishing || activity.isDestroyed) return null
         val host = WeakReference(activity)
         return WasherCashier { request ->
             val current = host.get() ?: return@WasherCashier WasherPaymentHint.UNCERTAIN
@@ -30,7 +30,7 @@ internal object PangguaiAlipay {
     }
 
     private fun ComponentActivity.canPresent() =
-        !isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        !isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
     suspend fun present(activity: ComponentActivity, request: WasherAlipayRequest): WasherPaymentHint {
         if (!inFlight.tryLock()) return WasherPaymentHint.UNCERTAIN

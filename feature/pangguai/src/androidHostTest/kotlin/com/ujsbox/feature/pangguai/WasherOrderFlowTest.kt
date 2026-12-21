@@ -21,10 +21,13 @@ class WasherOrderFlowTest {
     private val prepay = "/pay/unify/prePay"
     private val status = "/order/pay_status"
     private val detail = "/order/detail"
-    private val paidFlow = listOf("authorize", create, prepay, "cashier", "launch", status)
+    private val sync = "/order/sync"
+    private val cancel = "/order/cancel"
+    private val paidFlow = listOf("authorize", create, prepay, "cashier", "launch", status, sync)
     // Record attempts before responding, including requests that time out. Never retain payloads here.
     private val calls = ConcurrentLinkedQueue<String>()
     private var authorized = true
+    private var useSharedRiskSign = false
     private var createTimeout = false
     private var onCreate: suspend () -> Unit = {}
     private var rejectCreate = false
@@ -34,6 +37,9 @@ class WasherOrderFlowTest {
     private var prepayAmount = "4.00"
     private var paid = true
     private var orderStatus = 0
+    private var postPayRemainingSeconds: Int? = null
+    private var cancelResponse: () -> String = { """{"code":0,"data":"ok"}""" }
+    private var expectedAgainFlag = "0"
     private var sdkResult: suspend () -> String = { "9000" }
     private val authority = object : WasherOrderAuthority {
         override val alipayAppId = "1111111111111111"
@@ -43,7 +49,9 @@ class WasherOrderFlowTest {
             calls.add("authorize")
             assertEquals(listOf("2345", "fixture-imei", "1", "4.00"), listOf(deviceId, machineId, modeId, amount))
             assertTrue(timestampMillis > 0)
-            return if (authorized) WasherOrderPermit("1.0", "1.0", "fixture-proof") else null
+            return if (!authorized) null
+            else if (useSharedRiskSign) WasherOrderPermit("32.198000", "119.512000")
+            else WasherOrderPermit("1.0", "1.0", "fixture-proof")
         }
     }
 
@@ -67,9 +75,28 @@ class WasherOrderFlowTest {
     private val http = HttpClient(MockEngine { request ->
         val path = request.url.encodedPath
         assertEquals(HttpMethod.Post, request.method)
-        assertTrue(request.headers["orderRiskSign"] == if (path == create) "fixture-proof" else null)
+        if (path == create) {
+            if (useSharedRiskSign) {
+                val expected = QiekjRequestSigner("fixture").riskSign(
+                    channel = QiekjRequestSigner.PROTOCOL_CHANNEL,
+                    timestamp = request.headers["orderRiskTimestamp"]!!,
+                    token = "session-fixture-a",
+                    version = QiekjRequestSigner.PROTOCOL_VERSION,
+                    path = create,
+                    imei = "fixture-imei",
+                    categoryCode = "00",
+                    latitude = "32.198000",
+                    longitude = "119.512000",
+                )
+                assertEquals(expected, request.headers["orderRiskSign"])
+            } else {
+                assertEquals("fixture-proof", request.headers["orderRiskSign"])
+            }
+        } else {
+            assertNull(request.headers["orderRiskSign"])
+        }
         val fields = parseQueryString(request.body.toByteArray().decodeToString())
-        if (path in listOf(create, prepay, status, detail)) {
+        if (path in listOf(create, prepay, status, detail, sync, cancel)) {
             calls.add(path)
             assertTrue(request.headers["Authorization"] == "session-fixture-a")
         }
@@ -78,8 +105,16 @@ class WasherOrderFlowTest {
             "/user/balance" -> """{"tokenCoin":250}"""
             "/goods/latestUsed" -> """[{"goodsId":"2345","goodsName":"washer","categoryName":"洗衣机","available":true}]"""
             "/goods/normal/skus" -> """[{"skuId":"1","name":"标准洗","price":"4.00","unit":35,"scanAvailable":true,"stockState":1}]"""
-            "/goods/normal/details" -> """{"goodsId":"2345","categoryCode":"00","payment":"before","isBluetooth":0,
-                "orgId":"1234","imei":"fixture-imei","available":true,"remainTime":0}"""
+            "/goods/normal/details" -> {
+                val rem = postPayRemainingSeconds
+                if (rem != null && sync in calls) {
+                    """{"goodsId":"2345","categoryCode":"00","payment":"before","isBluetooth":0,
+                        "orgId":"1234","imei":"fixture-imei","available":false,"remainingSeconds":$rem}"""
+                } else {
+                    """{"goodsId":"2345","categoryCode":"00","payment":"before","isBluetooth":0,
+                        "orgId":"1234","imei":"fixture-imei","available":true,"remainTime":0}"""
+                }
+            }
             "/appoint/checkMachineCanUse" -> "true"
             "/trade/preview/v4" -> """{"items":[{"goodsId":"2345","skuId":"1","amount":"1"}],"realPrice":"4.00"$previewExtras}"""
             "/payChannelRoute/prePay" -> """[{"method":"13","autoPayState":0}]"""
@@ -93,18 +128,26 @@ class WasherOrderFlowTest {
                 if (createTimeout) throw HttpRequestTimeoutException(request)
                 """{"orderId":"O1","tradeNo":"T1"}"""
             }
-            prepay, status -> {
+            prepay, status, sync -> {
                 assertTrue(fields.getAll("orderNo") == listOf("T1"))
                 assertEquals("13", fields["payType"])
-                if (path == prepay) {
-                    assertEquals("0", fields["againFlag"])
-                    beforePrepareResponse()
-                    """{"prepayParam":"${fixtureOrder()}"}"""
-                } else paid.toString()
+                when (path) {
+                    prepay -> {
+                        assertEquals(expectedAgainFlag, fields["againFlag"])
+                        beforePrepareResponse()
+                        """{"prepayParam":"${fixtureOrder()}"}"""
+                    }
+                    sync -> "true"
+                    else -> paid.toString()
+                }
             }
             detail -> {
                 assertTrue(fields.getAll("orderId") == listOf("O1"))
                 """{"id":"${if (wrongOrder) "O2" else "O1"}","orderStatus":$orderStatus}"""
+            }
+            cancel -> {
+                assertTrue(fields.getAll("orderId") == listOf("O1"))
+                return@MockEngine respond(cancelResponse())
             }
             else -> fail("Unexpected mock route")
         }
@@ -115,7 +158,7 @@ class WasherOrderFlowTest {
     private val cache = NamespacedCacheStore(driver)
     private fun repository(provider: WasherOrderAuthority? = authority): PangguaiRepository {
         val transport = IsolatedHttpClient(NetworkNamespace.PANGGUAI, http, ConstantCookiesStorage())
-        return PangguaiRepository(QiekjApiClient(transport, QiekjRequestSigner("fixture"), provider), secure, cache)
+        return PangguaiRepository(QiekjApiClient(transport, QiekjRequestSigner("fixture"), provider), secure, cache, orderPollDelayMillis = 0L)
     }
     private var repo = repository()
     private val content get() = assertIs<PangguaiUiState.Content>(repo.state.value)
@@ -168,16 +211,20 @@ class WasherOrderFlowTest {
 
     @Test fun sdkSuccessRemainsPendingAndRestartChecksOnlyOriginalOrder() = runBlocking<Unit> {
         paid = false
+        val pendingAfterFourPolls = listOf("authorize", create, prepay, "cashier", "launch",
+            status, detail, status, detail, status, detail, status, detail)
         pay(open())
         assertEquals(WasherCheckoutStage.PENDING, checkout.stage)
-        assertEquals(paidFlow + detail, calls.toList())
+        assertTrue(checkout.canResume)
+        assertTrue(checkout.canCancel)
+        assertEquals(pendingAfterFourPolls, calls.toList())
         repo.handle(PangguaiUiEvent.DismissCheckout(checkout))
         assertNull(content.payment)
         assertEquals(WasherCheckoutStage.PENDING, content.pendingPayment?.stage)
         repo.handle(PangguaiUiEvent.OpenPayment)
         repo.handle(PangguaiUiEvent.CheckPayment(checkout))
         assertEquals(WasherCheckoutStage.PENDING, checkout.stage)
-        assertEquals(paidFlow + detail + status + detail, calls.toList())
+        assertEquals(pendingAfterFourPolls + status + detail, calls.toList())
         repo.handle(PangguaiUiEvent.DismissCheckout(checkout))
 
         repo = repository()
@@ -191,12 +238,13 @@ class WasherOrderFlowTest {
         paid = true
         repo.handle(PangguaiUiEvent.CheckPayment(restored))
         assertEquals(WasherCheckoutStage.PAID, checkout.stage)
-        assertEquals(paidFlow + detail + status + detail + status, calls.toList())
+        assertEquals(pendingAfterFourPolls + status + detail + status + sync, calls.toList())
     }
 
     @Test fun sdkCancellationIsPendingUntilMerchantClosesOrder() = runBlocking<Unit> {
         sdkResult = { "6001" }
         paid = false
+        val afterCancel = listOf("authorize", create, prepay, "cashier", "launch", status, detail)
         pay(open())
         assertEquals(WasherCheckoutStage.PENDING, checkout.stage)
         orderStatus = 1
@@ -205,7 +253,7 @@ class WasherOrderFlowTest {
         repo.handle(PangguaiUiEvent.DismissCheckout(checkout))
         assertNull(content.payment)
         assertNull(content.pendingPayment)
-        assertEquals(paidFlow + detail + status + detail, calls.toList())
+        assertEquals(afterCancel + status + detail, calls.toList())
     }
 
     @Test fun createTimeoutWithoutReceiptCannotRetryOrLaunch() = runBlocking<Unit> {
@@ -257,7 +305,8 @@ class WasherOrderFlowTest {
         assertNull(content.pendingPayment)
         repo.handle(PangguaiUiEvent.VerifySmsLogin("fixture-a", "fixture-code"))
         assertEquals(WasherCheckoutStage.PENDING, content.pendingPayment?.stage)
-        assertEquals(paidFlow + detail, calls.toList())
+        assertEquals(listOf("authorize", create, prepay, "cashier", "launch",
+            status, detail, status, detail, status, detail, status, detail), calls.toList())
     }
 
     @Test fun signOutDuringCreateKeepsLateReceiptOnlyForOriginalAccount() = runBlocking<Unit> {
@@ -287,7 +336,7 @@ class WasherOrderFlowTest {
         repo.handle(PangguaiUiEvent.OpenPayment)
         repo.handle(PangguaiUiEvent.CheckPayment(checkout))
         assertEquals(WasherCheckoutStage.PAID, checkout.stage)
-        assertEquals(listOf("authorize", create, status), calls.toList())
+        assertEquals(listOf("authorize", create, status, sync), calls.toList())
     }
 
     @Test fun maintenanceBeforeCashierCannotLaunchOrDiscardCreatedOrder() = runBlocking<Unit> {
@@ -312,9 +361,10 @@ class WasherOrderFlowTest {
         paid = false
         wrongOrder = true
         orderStatus = 1
+        sdkResult = { "6001" }
         pay(open())
         assertEquals(WasherCheckoutStage.PENDING, checkout.stage)
-        assertEquals(paidFlow + detail, calls.toList())
+        assertEquals(listOf("authorize", create, prepay, "cashier", "launch", status, detail), calls.toList())
     }
 
     @Test fun nonstandardTradesOrSelectedBenefitsStopBeforeAuthorization() = runBlocking<Unit> {
@@ -354,10 +404,46 @@ class WasherOrderFlowTest {
 
     @Test fun appWithoutMerchantConfigurationCanStillShowUnfinishedOrder() = runBlocking<Unit> {
         paid = false
+        sdkResult = { "6001" }
         pay(open())
         repo = repository(null)
         repo.handle(PangguaiUiEvent.Refresh)
         assertFalse(assertNotNull(content.pendingPayment).canCheck)
-        assertEquals(paidFlow + detail, calls.toList())
+        assertEquals(listOf("authorize", create, prepay, "cashier", "launch", status, detail), calls.toList())
+    }
+
+    @Test fun sharedRiskSigningSyncsDeviceAndStartsAutoLaundryCountdown() = runBlocking<Unit> {
+        useSharedRiskSign = true
+        postPayRemainingSeconds = 1800
+        pay(open())
+        assertEquals(WasherCheckoutStage.PAID, checkout.stage)
+        assertEquals(paidFlow, calls.toList())
+        val device = content.devices.single { it.deviceId == "2345" }
+        val reminder = assertNotNull(device.reminder)
+        assertTrue(reminder.isPickup)
+        assertFalse(reminder.manual)
+        assertEquals(2, repo.reminderPlan.value.alerts.size)
+    }
+
+    @Test fun unpaidOrderCanResumeWithAgainFlagOrBeCancelledCleanly() = runBlocking<Unit> {
+        sdkResult = { "6001" }
+        paid = false
+        pay(open())
+        assertEquals(WasherCheckoutStage.PENDING, checkout.stage)
+        assertTrue(checkout.canResume)
+        assertTrue(checkout.canCancel)
+
+        expectedAgainFlag = "1"
+        repo.handle(PangguaiUiEvent.ResumePayment(checkout, cashier))
+        assertEquals(WasherCheckoutStage.PENDING, checkout.stage)
+
+        repo.handle(PangguaiUiEvent.CancelPayment(checkout))
+        assertEquals(WasherCheckoutStage.CANCELLED, checkout.stage)
+        repo.handle(PangguaiUiEvent.DismissCheckout(checkout))
+        assertNull(content.payment)
+        assertNull(content.pendingPayment)
+        assertEquals(1, calls.count { it == create })
+        assertEquals(2, calls.count { it == prepay })
+        assertEquals(1, calls.count { it == cancel })
     }
 }

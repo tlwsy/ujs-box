@@ -18,6 +18,13 @@ class WasherPaymentTest {
 
     private fun parse(raw: String) = WasherAlipayRequest.fromMerchant(raw, "test-app", "test-trade", "4.00")
 
+    @Test fun acceptsStandardSinglePaymentFieldsAndOptionalAppIdLock() {
+        val raw = order(extra = ""","disable_pay_channels":"credit_group","extend_params":{"sys_service_provider_id":"2088"}""")
+            .replace("app_id=test-app", "app_id=2021001234567890")
+        assertNotNull(WasherAlipayRequest.fromMerchant(raw, null, "test-trade", "4.00"))
+        assertNull(WasherAlipayRequest.fromMerchant(raw.replace("2021001234567890", "not-16-digits"), null, "test-trade", "4.00"))
+    }
+
     @Test fun rejectsWrongMerchantAmountOrderAndContract() {
         for (bad in listOf(
             order("0"), order("4.01"), order("-4"), order("4.001"), order(product = "OTHER"),

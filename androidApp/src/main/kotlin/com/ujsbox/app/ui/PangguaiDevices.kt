@@ -91,7 +91,7 @@ internal fun PangguaiDeviceList(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
-                    Text("付款待确认，请勿重复下单", style = MaterialTheme.typography.titleSmall)
+                    Text("有待支付订单", style = MaterialTheme.typography.titleSmall)
                     Text(
                         "${pending.priceText} · ${pending.deviceName}",
                         style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
@@ -101,7 +101,7 @@ internal fun PangguaiDeviceList(
                 TextButton(
                     onClick = { onEvent(PangguaiUiEvent.OpenPayment) },
                     modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
-                ) { Text("查看原订单") }
+                ) { Text("去处理") }
             }
         }
     }
@@ -157,14 +157,10 @@ internal fun PangguaiDeviceList(
                     }
                     if (signedIn && content.catalog == null) content.handoff?.let { handoff ->
                         Text(handoff.deviceName, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "跳转功能试用中。请在支付宝核对设备和金额。若未直达，请改用支付宝「扫一扫」。",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                         PangguaiHandoffButton(handoff, onEvent)
                     }
                     if (devices.isEmpty() || devices.any { it.isLocalOnly }) {
-                        Text("扫描洗衣机或吹风机机身码。没有在线状态时，可先命名，再关联同一台在线设备。",
+                        Text("扫描洗衣机或吹风机机身二维码即可添加设备。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -173,7 +169,7 @@ internal fun PangguaiDeviceList(
         if (content.isOfflineCached || !content.inlineNotice.isNullOrBlank()) {
             item(key = "pangguai-notice") {
                 val message = listOfNotNull(
-                    if (content.isOfflineCached) "部分信息来自缓存" else null,
+                    if (content.isOfflineCached) "当前显示缓存数据" else null,
                     content.inlineNotice?.takeIf(String::isNotBlank),
                 ).joinToString(" · ")
                 Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = UjsRadius.smallShape) {
@@ -224,8 +220,8 @@ internal fun PangguaiDeviceList(
         DeviceAction.Remove -> AlertDialog(
             onDismissRequest = dismiss,
             shape = UjsRadius.cardShape,
-            title = { Text("移除保存的设备？") },
-            text = { Text("将移除「${device.name}」及其提醒。最近使用记录不受影响。") },
+            title = { Text("移除设备？") },
+            text = { Text("将移除「${device.name}」及它的提醒。") },
             confirmButton = {
                 TextButton(onClick = { submit(PangguaiUiEvent.RemoveSavedDevice(device.deviceId)) }) {
                     Text("移除", color = MaterialTheme.colorScheme.error)

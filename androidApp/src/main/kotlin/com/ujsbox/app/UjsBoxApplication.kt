@@ -1,8 +1,10 @@
 package com.ujsbox.app
 
 import android.app.Application
+import android.os.Build
 import com.ujsbox.core.network.NetworkPlatformContext
 import com.ujsbox.core.storage.DatabaseDriverFactory
+import com.ujsbox.feature.pangguai.QiekjRequestSigner
 import com.ujsbox.shared.AppContainer
 import com.ujsbox.shared.PlatformDependencies
 import okhttp3.OkHttpClient
@@ -21,6 +23,9 @@ class UjsBoxApplication : Application() {
             PlatformDependencies(
                 database = DatabaseDriverFactory(applicationContext),
                 network = NetworkPlatformContext(applicationContext),
+                laundrySigner = QiekjRequestSigner.defaultClient(),
+                laundryOrderAuthority = AndroidWasherOrderAuthority(applicationContext),
+                laundryPhoneBrand = Build.MANUFACTURER.orEmpty().ifBlank { "Android" },
             )
         )
     }

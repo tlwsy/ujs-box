@@ -43,39 +43,70 @@ class WasherAlipayRequest private constructor(raw: String) {
     }
     override fun toString() = "WasherAlipayRequest([redacted])"
 
+    internal class ValidationResult(val request: WasherAlipayRequest?, val reason: String? = null)
+
     internal companion object {
         // Shape and binding checks only. Signature verification belongs to Alipay.
-        fun fromMerchant(raw: String, appId: String, tradeNo: String, amount: String): WasherAlipayRequest? {
-            if (raw.length !in 1..32768 || raw.any(Char::isISOControl) ||
-                appId.isBlank() || tradeNo.isBlank() || amount == "0.00" || WasherItem.yuan(amount) != amount) return null
+        fun fromMerchant(raw: String, appId: String?, tradeNo: String, amount: String): WasherAlipayRequest? =
+            validate(raw, appId, tradeNo, amount).request
+
+        fun validate(raw: String, appId: String?, tradeNo: String, amount: String): ValidationResult {
+            if (raw.length !in 1..32768 || raw.any(Char::isISOControl)) return ValidationResult(null, "RAW_SHAPE")
+            if (tradeNo.isBlank() || amount == "0.00" || WasherItem.yuan(amount) != amount) return ValidationResult(null, "EXPECTED_AMOUNT")
+            if (appId != null && appId.isBlank()) return ValidationResult(null, "EXPECTED_APP_ID")
             val fields = mutableMapOf<String, String>()
             try {
                 for (entry in raw.split('&')) {
-                    if ('=' !in entry) return null
+                    if ('=' !in entry) return ValidationResult(null, "QUERY_ENTRY")
                     val key = entry.substringBefore('=').decodeURLQueryComponent()
-                    if (key in fields || key !in allowed) return null
+                    if (key.isBlank() || key in fields) return ValidationResult(null, "DUPLICATE_KEY")
+                    if (key in forbiddenContractKeys) return ValidationResult(null, "CONTRACT_FIELD")
                     fields[key] = entry.substringAfter('=').decodeURLQueryComponent(plusIsSpace = true)
                 }
-                if (fields["app_id"] != appId || fields["method"] != "alipay.trade.app.pay" ||
-                    fields["sign_type"] != "RSA2" || fields["sign"].isNullOrBlank()) return null
-                val biz = Json.parseToJsonElement(fields["biz_content"] ?: return null) as? JsonObject ?: return null
+                val actualAppId = fields["app_id"] ?: return ValidationResult(null, "MISSING_APP_ID")
+                if (appId != null) {
+                    if (actualAppId != appId) return ValidationResult(null, "APP_ID_MISMATCH")
+                } else if (!actualAppId.matches(Regex("[0-9]{10,32}"))) {
+                    return ValidationResult(null, "APP_ID_FORMAT")
+                }
+                if (fields["method"] != "alipay.trade.app.pay") return ValidationResult(null, "METHOD_INVALID")
+                if (fields["sign_type"] !in setOf("RSA2", "RSA") || fields["sign"].isNullOrBlank()) {
+                    return ValidationResult(null, "SIGN_INVALID")
+                }
+                val biz = Json.parseToJsonElement(fields["biz_content"] ?: return ValidationResult(null, "MISSING_BIZ")) as? JsonObject
+                    ?: return ValidationResult(null, "BIZ_OBJECT")
                 // Permit only a single app purchase, never agreements, instalments or automatic deductions.
-                if (biz.keys.any { it !in singlePurchase } || biz.values.any { it !is JsonPrimitive }) return null
-                if (biz["out_trade_no"]?.jsonPrimitive?.contentOrNull != tradeNo ||
-                    WasherItem.yuan(biz["total_amount"]?.jsonPrimitive?.contentOrNull) != amount ||
-                    biz["product_code"]?.jsonPrimitive?.contentOrNull !in listOf(null, "QUICK_MSECURITY_PAY")) return null
-                return WasherAlipayRequest(raw)
+                if (containsForbiddenContract(biz)) return ValidationResult(null, "CONTRACT_BIZ")
+                val rawProduct = biz["product_code"]?.takeUnless { it == JsonNull }
+                if (rawProduct != null && (rawProduct !is JsonPrimitive || !rawProduct.isString)) {
+                    return ValidationResult(null, "PRODUCT_TYPE")
+                }
+                val product = rawProduct?.contentOrNull.orEmpty()
+                if (product.isNotEmpty() && product != "QUICK_MSECURITY_PAY") return ValidationResult(null, "PRODUCT_CODE")
+                val outTradeNo = biz["out_trade_no"]?.jsonPrimitive?.contentOrNull
+                if (outTradeNo.isNullOrBlank()) return ValidationResult(null, "MISSING_OUT_TRADE_NO")
+                if (appId != null && outTradeNo != tradeNo) return ValidationResult(null, "OUT_TRADE_NO_MISMATCH")
+                if (WasherItem.yuan(biz["total_amount"]?.jsonPrimitive?.contentOrNull) != amount) {
+                    return ValidationResult(null, "AMOUNT_MISMATCH")
+                }
+                return ValidationResult(WasherAlipayRequest(raw))
             } catch (_: URLDecodeException) {
-                return null
+                return ValidationResult(null, "URL_DECODE")
             } catch (_: IllegalArgumentException) {
-                return null
+                return ValidationResult(null, "JSON_PARSE")
             }
         }
 
-        private val allowed = setOf("app_id", "method", "sign_type", "sign", "timestamp", "version", "charset",
-            "biz_content", "format", "notify_url", "alipay_sdk", "app_cert_sn", "alipay_root_cert_sn")
-        private val singlePurchase = setOf("out_trade_no", "total_amount", "product_code", "subject", "body",
-            "seller_id", "timeout_express", "time_expire", "passback_params", "goods_type", "store_id", "merchant_order_no")
+        private fun containsForbiddenContract(element: JsonElement): Boolean = when (element) {
+            is JsonObject -> element.entries.any { (k, v) -> k in forbiddenContractKeys || containsForbiddenContract(v) }
+            is JsonArray -> element.any(::containsForbiddenContract)
+            else -> false
+        }
+
+        private val forbiddenContractKeys = setOf(
+            "agreement_sign_params", "agreement_no", "period_rule_params",
+            "sign_scene", "personal_product_code", "sign_params", "access_params",
+        )
     }
 }
 

@@ -2,8 +2,40 @@ package com.ujsbox.feature.pangguai
 
 class QiekjRequestSigner(private val secret: String) {
     init { require(secret.isNotBlank()) }
-    fun sign(channel: String, timestamp: String, token: String, version: String, path: String): String =
-        sha256("appSecret=$secret&channel=$channel&timestamp=$timestamp&token=$token&version=$version$path")
+
+    fun sign(channel: String, timestamp: String, token: String, version: String, path: String): String {
+        require(path.startsWith('/') && !path.contains('?'))
+        return sha256("appSecret=$secret&channel=$channel&timestamp=$timestamp&token=$token&version=$version&$path")
+    }
+
+    fun riskSign(
+        channel: String,
+        timestamp: String,
+        token: String,
+        version: String,
+        path: String,
+        imei: String,
+        categoryCode: String,
+        latitude: String,
+        longitude: String,
+    ): String {
+        require(path.startsWith('/') && !path.contains('?'))
+        return sha256(
+            "appSecret=$secret&categoryCode=$categoryCode&channel=$channel" +
+                "&imei=$imei&lat=$latitude&lng=$longitude" +
+                "&timestamp=$timestamp&token=$token&version=$version&$path"
+        )
+    }
+
+    companion object {
+        const val PROTOCOL_VERSION = "1.144.0"
+        const val PROTOCOL_BUILD = "294"
+        const val PROTOCOL_CHANNEL = "android_app"
+        // Public client-side wire constant for Android protocol compatibility; never an account credential.
+        private const val DEFAULT_CLIENT_SECRET = "nFU9pbG8YQoAe1kFh+E7eyrdlSLglwEJeA0wwHB1j5o="
+
+        fun defaultClient(): QiekjRequestSigner = QiekjRequestSigner(DEFAULT_CLIENT_SECRET)
+    }
 }
 internal fun sha256(input: String): String {
     val bytes = input.encodeToByteArray()

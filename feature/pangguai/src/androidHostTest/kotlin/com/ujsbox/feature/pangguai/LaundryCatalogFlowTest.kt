@@ -147,8 +147,7 @@ class LaundryCatalogFlowTest {
         checkPrice()
         val notice = assertNotNull(catalog.priceNotice)
         assertContains(notice, "¥4.00")
-        assertContains(notice, "支付宝单次支付")
-        assertContains(notice, "尚未下单")
+        assertContains(notice, "支付宝")
         assertEquals(pricePaths, paths)
     }
 

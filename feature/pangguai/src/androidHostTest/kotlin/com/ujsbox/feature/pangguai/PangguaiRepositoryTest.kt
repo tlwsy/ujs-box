@@ -155,8 +155,18 @@ class PangguaiRepositoryTest {
     }
 
     @Test fun signingVector() {
-        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",sha256("abc"))
-        assertEquals("7fe4757ca31acc39c5726a4844468808a050fbfd45d1bc89fa5bef662663e399",QiekjRequestSigner("fixture").sign("channel","123","session","1","/path"))
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", sha256("abc"))
+        assertEquals(
+            "a1114633c7431c9dd85b46077bff831dffe57a798bff9e0e8b95803d98cb76d1",
+            QiekjRequestSigner.defaultClient().sign("android_app", "1700000000000", "test-token", "1.144.0", "/goods/normal/details"),
+        )
+        assertEquals(
+            "304612052b2b8b47831abf7cda1d1e6e4d2ec550a05f1bfcb6dd8879ce312d84",
+            QiekjRequestSigner.defaultClient().riskSign(
+                "android_app", "1700000000000", "test-token", "1.144.0", "/trade/create",
+                "123456789", "WASH", "30.2", "120.1",
+            ),
+        )
     }
     @Test fun parsesDeviceQrAndSticker() {
         for (key in listOf("goodsId", "goods_id", "deviceId", "equipmentId", "id"))
@@ -175,7 +185,9 @@ class PangguaiRepositoryTest {
         val http = HttpClient(MockEngine { request ->
             when (request.url.encodedPath) {
                 "/user/reg" -> {
-                    for (key in listOf("token", "Authorization", "sign")) assertNull(request.headers[key])
+                    assertNull(request.headers["token"])
+                    assertEquals("", request.headers["Authorization"])
+                    assertNotNull(request.headers["sign"])
                     respond("""{"code":0,"data":{"token":"fixture"}}""")
                 }
                 "/goods/latestUsed" -> respond("""{"code":0,"data":[{"goodsId":"2345"},{"goodsId":"1234","goodsName":"最近"}]}""")
@@ -211,11 +223,15 @@ class PangguaiRepositoryTest {
             assertEquals(devices, content().devices); assertEquals("1.23", content().balanceText)
             repo.handle(PangguaiUiEvent.RemoveSavedDevice("1234"))
             assertEquals(listOf("2345", "1234"), content().devices.map { it.deviceId }); assertEquals("最近", content().devices.last().name)
-            for ((httpStatus, body) in listOf(HttpStatusCode.Unauthorized to "", HttpStatusCode.OK to """{"code":403}""",
+            for ((httpStatus, body) in listOf(HttpStatusCode.Unauthorized to "", HttpStatusCode.OK to """{"code":401}""",
                 HttpStatusCode.OK to """{"code":1,"msg":"未登陆"}""", HttpStatusCode.OK to """{"code":1,"message":"token expired"}""")) {
                 repo.handle(login); status = httpStatus; detail = body; repo.handle(bind)
                 assertEquals("登录已过期，请重新短信登录", assertIs<DomainError.AuthExpired>(assertIs<PangguaiUiState.Error>(repo.state.value).error).userMessage)
             }
+            // HTTP 403 must not wipe the login session.
+            repo.handle(login); status = HttpStatusCode.Forbidden; detail = ""; repo.handle(bind)
+            assertIs<PangguaiAuthState.SignedIn>(repo.authState.value)
+            assertNotNull(secure.read(StorageNamespace.PANGGUAI, "account"))
             status = HttpStatusCode.OK; detail = """{"code":0,"data":{"id":"1234"}}"""
             repo.handle(login); repo.handle(bind); assertEquals("胖乖设备 1234", content().devices.first().name)
             repo.handle(PangguaiUiEvent.SignOut); assertNull(cache.read(StorageNamespace.PANGGUAI, "bound_devices"))
@@ -234,7 +250,7 @@ class PangguaiRepositoryTest {
                 "/user/reg" -> """{"token":"test-token"}"""
                 else -> {
                     assertEquals("test-token",req.headers["Authorization"]); assertEquals("test-token",req.headers["token"])
-                    assertEquals(signer.sign("android_app",req.headers["timestamp"]!!,"test-token","1.60.3",path), req.headers["sign"])
+                    assertEquals(signer.sign("android_app",req.headers["timestamp"]!!,"test-token",QiekjRequestSigner.PROTOCOL_VERSION,path), req.headers["sign"])
                     when(path) {
                         "/user/balance" -> """{"tokenCoin":"123"}"""
                         "/goods/latestUsed" -> if (empty) "\"\"" else """[{"goodsId":10,"goodsName":"洗衣机"}]"""

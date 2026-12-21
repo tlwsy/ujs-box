@@ -1106,7 +1106,7 @@ private struct PangguaiSection: View {
         .fullScreenCover(isPresented: $showQrScanner, onDismiss: { waitingForScannerDismiss = false }) {
             UjsQrScannerSheetView(
                 title: "添加胖乖生活设备",
-                hint: "请对准设备机身上的胖乖生活二维码。每次识别一台，可重复扫码添加多台设备。"
+                hint: "对准机身二维码即可识别添加设备。"
             ) { rawContent in
                 guard showQrScanner else { return }
                 viewModel.onEvent(event: PangguaiUiEventBindDeviceByQr(qrContent: rawContent))
@@ -1161,7 +1161,7 @@ private struct PangguaiSection: View {
                 if signedIn, content.catalog == nil, let handoff = content.handoff {
                     VStack(alignment: .leading, spacing: UjsSpacing.sm) {
                         Text(handoff.deviceName).font(.headline)
-                        Text("跳转功能试用中。请在支付宝核对设备和金额。若未直达，请改用支付宝「扫一扫」。")
+                        Text("点击可直接跳转支付宝打开该设备。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         Button { openInAlipay(handoff) } label: {
@@ -1175,7 +1175,7 @@ private struct PangguaiSection: View {
                 if content.isOfflineCached || !(content.inlineNotice ?? "").isEmpty {
                     VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                         if content.isOfflineCached {
-                            Label("正在显示缓存，设备状态可能已变化", systemImage: "wifi.slash")
+                            Label("当前显示缓存数据", systemImage: "wifi.slash")
                                 .foregroundStyle(UjsSemanticColors.warningTint)
                         }
                         if let notice = content.inlineNotice, !notice.isEmpty {
