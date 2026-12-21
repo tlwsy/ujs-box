@@ -23,16 +23,22 @@ class PlatformDependencies(
     val waterGateway: WaterGateway?,
     val busEndpoint: BusRealtimeEndpointConfig? = null,
     val laundrySigner: QiekjRequestSigner? = null,
-    val settlementPort: WaterSettlementPort? = null
+    val settlementPort: WaterSettlementPort? = null,
+    val laundryOrderAuthority: WasherOrderAuthority? = null,
 ) {
     constructor(cache: NamespacedCacheStore, secureStorage: SecureStorage, networkSignalProvider: PlatformNetworkSignalProvider,
         bleClient: BleClient, waterGateway: WaterGateway?) : this(cache, secureStorage, networkSignalProvider, bleClient,
         waterGateway, null, null, null)
 
     /** Production bootstrap for both native shells. */
-    constructor(database: DatabaseDriverFactory, network: NetworkPlatformContext) : this(
+    constructor(database: DatabaseDriverFactory, network: NetworkPlatformContext) :
+        this(database, network, null, null)
+
+    constructor(database: DatabaseDriverFactory, network: NetworkPlatformContext,
+        laundrySigner: QiekjRequestSigner?, laundryOrderAuthority: WasherOrderAuthority?) : this(
         NamespacedCacheStore(database.createDriver()), database.createSecureStorage(),
-        createNetworkSignalProvider(network), createPlatformBleClient(network), null
+        createNetworkSignalProvider(network), createPlatformBleClient(network), null,
+        laundrySigner = laundrySigner, laundryOrderAuthority = laundryOrderAuthority,
     )
 }
 internal expect fun createPlatformBleClient(network: NetworkPlatformContext): BleClient
@@ -96,7 +102,8 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val quzhiAccounts = QuzhiAccountRepository(quzhiCloud, platformDependencies.secureStorage, platformDependencies.cache)
     private val gateway = platformDependencies.waterGateway ?: QuzhiWaterGateway(quzhiCloud, quzhiAccounts, platformDependencies.cache,
         platformDependencies.settlementPort?.let { WaterSettlementOutbox(platformDependencies.cache, it) })
-    private val laundryRepository = PangguaiRepository(QiekjApiClient(clients.getValue(NetworkNamespace.PANGGUAI), platformDependencies.laundrySigner),
+    private val laundryRepository = PangguaiRepository(QiekjApiClient(clients.getValue(NetworkNamespace.PANGGUAI),
+        platformDependencies.laundrySigner, platformDependencies.laundryOrderAuthority),
         platformDependencies.secureStorage, platformDependencies.cache)
     private val busRepository = DefaultBusRepository(clients.getValue(NetworkNamespace.BUS), platformDependencies.cache, platformDependencies.busEndpoint, diagnosticLogStore)
     private val waterController = WaterSessionController(platformDependencies.cache, water,

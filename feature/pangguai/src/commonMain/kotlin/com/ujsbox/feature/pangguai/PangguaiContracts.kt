@@ -58,7 +58,10 @@ class LaundryServiceOption internal constructor(
     val title: String, val durationText: String, val priceText: String, val detailText: String,
     internal val pickupMinutes: Int = 0,
     internal val quoteItem: WasherItem? = null,
-)
+) {
+    val supportsSinglePayment: Boolean get() = quoteItem != null && quoteItem.amount != "0.00"
+    val canSimulatePayment: Boolean get() = supportsSinglePayment
+}
 
 data class LaundryCatalog(
     val deviceId: String, val deviceName: String, val loading: Boolean,
@@ -68,7 +71,20 @@ data class LaundryCatalog(
     val canSetPickup: Boolean = false,
     val checkingPrice: Boolean = false,
     val priceNotice: String? = null,
+    val checkout: WasherCheckout? = null,
+    val directPaymentAvailable: Boolean = false,
 )
+
+enum class WasherCheckoutStage { PREPARING, CASHIER, CHECKING, PENDING, PAID, CANCELLED, FAILED }
+
+/** An immutable view of a single attempt. Never exposes merchant order strings. */
+class WasherCheckout internal constructor(
+    val deviceName: String, val modeName: String, val priceText: String, val durationText: String,
+    val stage: WasherCheckoutStage, val simulated: Boolean, val message: String,
+    val canCheck: Boolean = true,
+)
+
+enum class WasherSimulationResult { SUCCESS, CANCEL, PENDING }
 
 data class LaundryAlert(
     val key: String, val fireAtMillis: Long, val title: String, val body: String,
@@ -89,6 +105,8 @@ sealed interface PangguaiUiState {
         val isOfflineCached: Boolean = false, val inlineNotice: String? = null,
         val isRefreshing: Boolean = false, val handoff: PangguaiHandoff? = null,
         val catalog: LaundryCatalog? = null,
+        val payment: WasherCheckout? = null,
+        val pendingPayment: WasherCheckout? = null,
     ) : PangguaiUiState
 }
 enum class PangguaiPreset { LOADING, EMPTY, ERROR, MAINTENANCE, CONTENT }
@@ -107,6 +125,12 @@ sealed interface PangguaiUiEvent {
     data class OpenCatalog(val deviceId: String) : PangguaiUiEvent
     data object CloseCatalog : PangguaiUiEvent
     class SelectService(val option: LaundryServiceOption) : PangguaiUiEvent
+    class PayWithAlipay(val option: LaundryServiceOption, val cashier: WasherCashier) : PangguaiUiEvent
+    data object OpenPayment : PangguaiUiEvent
+    class SimulatePayment(val option: LaundryServiceOption) : PangguaiUiEvent
+    class SimulationResult(val checkout: WasherCheckout, val result: WasherSimulationResult) : PangguaiUiEvent
+    class CheckPayment(val checkout: WasherCheckout) : PangguaiUiEvent
+    class DismissCheckout(val checkout: WasherCheckout) : PangguaiUiEvent
     class StartModeTimer(val option: LaundryServiceOption) : PangguaiUiEvent
     data class RemoveSavedDevice(val deviceId: String) : PangguaiUiEvent
     data class RenameDevice(val deviceId: String, val name: String) : PangguaiUiEvent
@@ -160,7 +184,7 @@ class PangguaiViewModel(private val entry: PangguaiModuleEntry, private val repo
         if (repository != null && event !is PangguaiUiEvent.DebugSetState) {
             if (event == PangguaiUiEvent.SignOut || entry.availability.value == ModuleAvailability.Active) {
                 viewModelScope.launch(Dispatchers.Default) {
-                    repository.handle(event)
+                    repository.handle(event) { entry.availability.value == ModuleAvailability.Active }
                     if ((event is PangguaiUiEvent.OpenCatalog || event is PangguaiUiEvent.BindDeviceByQr) &&
                         entry.availability.value == ModuleAvailability.Active) repository.loadPendingCatalog()
                     if (event is PangguaiUiEvent.SelectService && entry.availability.value == ModuleAvailability.Active) {
@@ -172,7 +196,10 @@ class PangguaiViewModel(private val entry: PangguaiModuleEntry, private val repo
         }
         screen.value = when (event) {
             is PangguaiUiEvent.SendSmsCode, is PangguaiUiEvent.VerifySmsLogin, PangguaiUiEvent.SignOut -> PangguaiUiState.Empty
-            is PangguaiUiEvent.OpenCatalog, PangguaiUiEvent.CloseCatalog, is PangguaiUiEvent.SelectService, is PangguaiUiEvent.StartModeTimer,
+            is PangguaiUiEvent.SimulatePayment, is PangguaiUiEvent.SimulationResult, is PangguaiUiEvent.CheckPayment,
+            is PangguaiUiEvent.PayWithAlipay, PangguaiUiEvent.OpenPayment,
+            is PangguaiUiEvent.DismissCheckout, is PangguaiUiEvent.OpenCatalog, PangguaiUiEvent.CloseCatalog,
+            is PangguaiUiEvent.SelectService, is PangguaiUiEvent.StartModeTimer,
             is PangguaiUiEvent.BindDeviceByQr, is PangguaiUiEvent.HandoffResult, is PangguaiUiEvent.RemoveSavedDevice, is PangguaiUiEvent.RenameDevice,
             is PangguaiUiEvent.LinkDevice, is PangguaiUiEvent.StartReminder, is PangguaiUiEvent.CancelReminder -> screen.value
             PangguaiUiEvent.Refresh -> PangguaiUiState.Empty

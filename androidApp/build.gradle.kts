@@ -38,6 +38,7 @@ dependencies {
     implementation(libs.glance.material3)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.activity.compose)
+    implementation(libs.alipay)
     implementation(libs.maplibre.android)
     implementation(libs.okhttp)
     implementation(libs.camerax.core)

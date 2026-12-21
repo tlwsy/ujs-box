@@ -203,6 +203,118 @@ class LaundryCatalogFlowTest {
         assertEquals(pricePaths, paths)
     }
 
+    private suspend fun handleOffline(event: PangguaiUiEvent) {
+        val before = paths
+        repo.handle(event)
+        assertEquals(before, paths)
+        assertTrue(repo.reminderPlan.value.alerts.isEmpty())
+        val page = repo.state.value
+        if (page is PangguaiUiState.Content) assertTrue(page.devices.none { it.reminder != null })
+    }
+
+    private fun assertSimulatedCheckout(option: LaundryServiceOption, stage: WasherCheckoutStage): WasherCheckout {
+        val checkout = assertNotNull(catalog.checkout)
+        assertEquals(stage, checkout.stage)
+        assertTrue(checkout.simulated)
+        assertEquals(catalog.deviceName, checkout.deviceName)
+        assertEquals(option.title, checkout.modeName)
+        assertEquals(option.priceText, checkout.priceText)
+        return checkout
+    }
+
+    private suspend fun startSimulation(option: LaundryServiceOption): WasherCheckout {
+        assertTrue(option.canSimulatePayment)
+        handleOffline(PangguaiUiEvent.SimulatePayment(option))
+        return assertSimulatedCheckout(option, WasherCheckoutStage.CASHIER)
+    }
+
+    @Test fun simulatedPaymentOpensOneCashierAndCanBePaidAndDismissed() = runBlocking {
+        open()
+        val option = loadOption()
+        val cashier = startSimulation(option)
+        handleOffline(PangguaiUiEvent.SimulatePayment(option))
+        assertSame(cashier, catalog.checkout)
+
+        handleOffline(PangguaiUiEvent.SimulationResult(cashier, WasherSimulationResult.SUCCESS))
+        val paid = assertSimulatedCheckout(option, WasherCheckoutStage.PAID)
+        handleOffline(PangguaiUiEvent.DismissCheckout(paid))
+        assertNull(catalog.checkout)
+        assertEquals(listOf(skuPath), paths)
+    }
+
+    @Test fun lateSuccessFromCancelledCashierCannotPayAnotherAttemptForTheSameMode() = runBlocking {
+        open()
+        val option = loadOption()
+        val first = startSimulation(option)
+        handleOffline(PangguaiUiEvent.SimulationResult(first, WasherSimulationResult.CANCEL))
+        val cancelled = assertSimulatedCheckout(option, WasherCheckoutStage.CANCELLED)
+        handleOffline(PangguaiUiEvent.DismissCheckout(cancelled))
+        assertNull(catalog.checkout)
+
+        val current = startSimulation(option)
+        assertNotSame(first, current)
+        handleOffline(PangguaiUiEvent.SimulationResult(first, WasherSimulationResult.SUCCESS))
+        assertSame(current, catalog.checkout)
+        handleOffline(PangguaiUiEvent.SimulationResult(current, WasherSimulationResult.SUCCESS))
+        assertSimulatedCheckout(option, WasherCheckoutStage.PAID)
+        assertEquals(listOf(skuPath), paths)
+    }
+
+    @Test fun pendingSimulationIsPaidByRecheckingThatCheckoutOffline() = runBlocking {
+        open()
+        val option = loadOption()
+        val cashier = startSimulation(option)
+        handleOffline(PangguaiUiEvent.SimulationResult(cashier, WasherSimulationResult.PENDING))
+        val pending = assertSimulatedCheckout(option, WasherCheckoutStage.PENDING)
+        handleOffline(PangguaiUiEvent.SimulatePayment(option))
+        assertSame(pending, catalog.checkout)
+
+        handleOffline(PangguaiUiEvent.CheckPayment(pending))
+        val paid = assertSimulatedCheckout(option, WasherCheckoutStage.PAID)
+        handleOffline(PangguaiUiEvent.DismissCheckout(paid))
+        assertNull(catalog.checkout)
+        assertEquals(listOf(skuPath), paths)
+    }
+
+    @Test fun signOutInvalidatesSimulationAndPendingRecheck() = runBlocking {
+        open()
+        val option = loadOption()
+        val cashier = startSimulation(option)
+        handleOffline(PangguaiUiEvent.SimulationResult(cashier, WasherSimulationResult.PENDING))
+        val pending = assertSimulatedCheckout(option, WasherCheckoutStage.PENDING)
+        repo.handle(PangguaiUiEvent.SignOut)
+
+        handleOffline(PangguaiUiEvent.CheckPayment(pending))
+        handleOffline(PangguaiUiEvent.SimulationResult(cashier, WasherSimulationResult.SUCCESS))
+        handleOffline(PangguaiUiEvent.SimulatePayment(option))
+        assertEquals(PangguaiAuthState.SignedOut, repo.authState.value)
+        assertEquals(PangguaiUiState.Empty, repo.state.value)
+        assertEquals(listOf(skuPath), paths)
+    }
+
+    @Test fun zeroPriceCannotStartSimulation() = runBlocking {
+        skuResponse = { success.replace("4.00", "0.00") }
+        open()
+        val option = loadOption()
+        assertEquals("¥0.00", option.priceText)
+        assertFalse(option.canSimulatePayment)
+        handleOffline(PangguaiUiEvent.SimulatePayment(option))
+        assertNull(catalog.checkout)
+        assertEquals(listOf(skuPath), paths)
+    }
+
+    @Test fun identicalReloadedSkuCannotBeSimulatedWithTheOldOption() = runBlocking {
+        open()
+        val old = loadOption()
+        repo.handle(PangguaiUiEvent.CloseCatalog)
+        open()
+        val current = loadOption()
+        handleOffline(PangguaiUiEvent.SimulatePayment(old))
+        assertNull(catalog.checkout)
+        startSimulation(current)
+        assertEquals(listOf(skuPath, skuPath), paths)
+    }
+
     @Test fun onlyExplicitTimerStartSchedulesManualPickupWithoutOrdering() = runBlocking {
         open()
         assertNull(catalog.handoff)

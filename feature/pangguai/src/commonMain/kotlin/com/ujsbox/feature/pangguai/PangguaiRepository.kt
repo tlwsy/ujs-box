@@ -80,7 +80,10 @@ private fun indicatesExpired(message: String): Boolean =
     listOf("未登录", "未登陆", "请先登录").any(message::contains) || (message.contains("token", true) &&
         (message.contains("expired", true) || message.contains("过期")))
 private fun malformed(): Nothing = throw RequestFailure(DomainError.ParseFailure("洗衣服务响应缺少所需字段"))
-class QiekjApiClient(private val transport: IsolatedHttpClient, private val signer: QiekjRequestSigner?) {
+class QiekjApiClient(
+    private val transport: IsolatedHttpClient, private val signer: QiekjRequestSigner?,
+    private val authority: WasherOrderAuthority? = null,
+) {
     init { require(transport.namespace == NetworkNamespace.PANGGUAI) }
     // qiekj-android uses a dedicated channel for token reads. A provisioned client
     // keeps the signed light-life protocol for its entire session, including retries.
@@ -89,9 +92,11 @@ class QiekjApiClient(private val transport: IsolatedHttpClient, private val sign
     private val countdowns = MutableStateFlow(DeviceCountdowns())
     internal fun clearSamples() { countdowns.value = DeviceCountdowns() }
 
-    private suspend fun form(path: String, fields: Map<String, String>, token: String? = null): JsonElement? {
+    private suspend fun form(
+        path: String, fields: Map<String, String>, token: String? = null, approval: ApprovedWash? = null,
+    ): JsonElement? {
         val channel = if (token == null) LOGIN_CHANNEL else apiChannel
-        val timestamp = Clock.System.now().toEpochMilliseconds().toString()
+        val timestamp = (approval?.time ?: Clock.System.now().toEpochMilliseconds()).toString()
         val response = transport.client.submitForm("https://userapi.qiekj.com/$path", parameters {
             fields.forEach { (key, value) -> append(key, value) }; if (token != null) append("token", token)
         }) {
@@ -99,6 +104,15 @@ class QiekjApiClient(private val transport: IsolatedHttpClient, private val sign
             header("channel", channel)
             header("phoneBrand", "Android")
             header("timestamp", timestamp)
+            if (approval != null) {
+                check(path == "trade/create" && signer != null && token != null && approval.fresh())
+                header("imei", approval.purchase.machineId)
+                header("categoryCode", "00")
+                header("lat", approval.permit.latitude)
+                header("lng", approval.permit.longitude)
+                header("orderRiskTimestamp", timestamp)
+                header("orderRiskSign", approval.permit.proof)
+            }
             if (token != null) {
                 header("token", token)
                 header("Authorization", token)
@@ -124,6 +138,7 @@ class QiekjApiClient(private val transport: IsolatedHttpClient, private val sign
                 "user/reg" -> "短信登录失败，请检查手机号和验证码"
                 else -> "洗衣服务未接受请求"
             }
+            if (path == "trade/create") throw OrderRejected()
             throw RequestFailure(DomainError.Unknown(message))
         }
         return root["data"]?.takeUnless { it == JsonNull || (it is JsonPrimitive && it.content.isBlank()) }
@@ -215,8 +230,15 @@ class QiekjApiClient(private val transport: IsolatedHttpClient, private val sign
         return LaundryServices.parse(data, device.categoryLabel)
     }
 
-    internal suspend fun quote(token: String, goods: String, mode: WasherItem): String =
+    internal suspend fun quote(token: String, goods: String, mode: WasherItem): QuoteResult =
         WasherQuote { path, fields -> form(path, fields, token) }.check(goods, mode)
+
+    internal val ordersEnabled = signer != null && authority?.alipayAppId?.matches(Regex("[0-9]{16}")) == true
+
+    internal fun merchant(token: String): WasherMerchant? {
+        if (!ordersEnabled || authority == null) return null
+        return WasherMerchant(authority) { path, fields, approval -> form(path, fields, token, approval) }
+    }
 }
 
 @Serializable private class Account(val phone: String, val token: String)
@@ -241,7 +263,18 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
     private var offline = false
     private var balanceFailure: DomainError? = null
     private var notice: String? = null
+    private val orders = WasherOrders(secure, lock, { publish() }) { failure ->
+        if (failure.domainError() is DomainError.AuthExpired) {
+            handleFailure(failure)
+            true
+        } else false
+    }
+    private var simulation: SimulatedWasherOrder? = null
     private var catalog: LaundryCatalog? = null
+        set(value) {
+            if (value?.checkout == null) simulation = null
+            field = value
+        }
     private var loadingCatalog: LaundryCatalog? = null
     private var catalogHandoffNotice: String? = null
     private var handoff: PangguaiHandoff? = null
@@ -253,12 +286,60 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
     private fun account() = secure.read(namespace, "account")?.let { Json.decodeFromString<Account>(it) }
     private fun devices() = (saved + recent.devices.orEmpty()).distinctBy { it.deviceId }
 
-    internal suspend fun handle(event: PangguaiUiEvent) = lock.withLock {
+    internal suspend fun handle(event: PangguaiUiEvent, active: () -> Boolean = { true }) {
+        if (event is PangguaiUiEvent.PayWithAlipay || (event is PangguaiUiEvent.CheckPayment && !event.checkout.simulated)) {
+            val work = lock.withLock {
+                if (!active() || auth.value != PangguaiAuthState.SignedIn || orders.busy) return
+                try {
+                    val account = account() ?: authExpired()
+                    val merchant = api.merchant(account.token) ?: return publish("暂不支持直接付款，请在胖乖生活核对。")
+                    val sessionActive = { active() && auth.value == PangguaiAuthState.SignedIn }
+                    val action = when (event) {
+                        is PangguaiUiEvent.PayWithAlipay -> {
+                            val page = catalog ?: return
+                            if (!canOrder(page)) return
+                            orders.start(account.phone, page, event, merchant, sessionActive) { mode ->
+                                api.quote(account.token, page.deviceId, mode)
+                            }
+                        }
+                        is PangguaiUiEvent.CheckPayment -> orders.recheck(event.checkout, merchant, sessionActive)
+                    } ?: return
+                    revision++
+                    catalog = null
+                    handoff = null
+                    publish()
+                    action
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    handleFailure(failure)
+                    return
+                }
+            }
+            work()
+            return
+        }
+        handleLocal(event)
+    }
+
+    private fun canOrder(page: LaundryCatalog): Boolean {
+        if (!api.ordersEnabled || !orders.clearToOrder || page.loading || page.checkout != null) return false
+        val device = devices().firstOrNull { it.deviceId == page.deviceId && !it.isLocalOnly } ?: return false
+        return !device.isStale && !device.hasFault && !device.isResting && !device.isOccupied &&
+            device.hasCountdown != true && device.remainingMinutes == null &&
+            (!device.statusKnown || device.available)
+    }
+
+    private suspend fun handleLocal(event: PangguaiUiEvent) = lock.withLock {
         revision++
         try {
+            if (orders.visible != null && event !is PangguaiUiEvent.DismissCheckout &&
+                event != PangguaiUiEvent.SignOut && event !is PangguaiUiEvent.VerifySmsLogin &&
+                event != PangguaiUiEvent.Refresh) return@withLock
             when (event) {
                 PangguaiUiEvent.SignOut -> {
-                    secure.clear(namespace)
+                    // A pending merchant order outlives the login. Never let logout cause a duplicate.
+                    secure.delete(namespace, "account")
                     reset()
                     auth.value = PangguaiAuthState.SignedOut
                 }
@@ -297,6 +378,7 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
     }
 
     private fun reset() {
+        orders.reset()
         handoff = null
         catalog = null
         loadingCatalog = null
@@ -315,8 +397,9 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
         cache.clear(namespace)
     }
 
-    private fun restore() {
+    private fun restore(account: Account) {
         if (restored) return
+        orders.restore(account.phone, api.ordersEnabled)
         saved = cache.read(namespace, "bound_devices")?.let { Json.decodeFromString<List<LaundryDeviceSummary>>(it) }
             .orEmpty().map { it.copy(isSaved = true, isStale = !it.isLocalOnly) }
         val snapshot = cache.read(namespace, "snapshot")?.let { Json.decodeFromString<Snapshot>(it) }
@@ -360,6 +443,7 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
             val reminderExists = device.reminder != null && (page.selected?.pickupMinutes ?: 0) > 0
             page.copy(
                 deviceName = device.name,
+                directPaymentAvailable = canOrder(page),
                 handoff = handoff?.takeIf { device.scanKey != null && it.scanKey == device.scanKey },
                 canSetPickup = !reminderExists && (page.selected?.pickupMinutes ?: 0) in 1..240,
                 notice = catalogHandoffNotice ?: when {
@@ -369,7 +453,8 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
                 },
             )
         }
-        screen.value = PangguaiUiState.Content(timed, recent.balance, offline, message, refreshing, handoff, visible)
+        screen.value = PangguaiUiState.Content(timed, recent.balance, offline, message, refreshing, handoff, visible,
+            payment = orders.visible, pendingPayment = orders.hidden)
     }
 
     private fun beginCatalog(device: LaundryDeviceSummary) {
@@ -440,7 +525,7 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
             val result = readForRefresh { api.quote(account.token, page.deviceId, mode) }
             lock.withLock {
                 if (catalog !== page) return
-                val message = result.value ?: when (result.error) {
+                val message = result.value?.message ?: when (result.error) {
                     DomainError.Timeout -> "核价超时，可重新选择模式。"
                     DomainError.NetworkUnavailable -> "网络不可用，暂时无法核价。"
                     else -> "暂时无法核价，请在官方页面确认。"
@@ -497,6 +582,46 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
     }
 
     private fun edit(event: PangguaiUiEvent) {
+        if (event == PangguaiUiEvent.OpenPayment) {
+            if (orders.hidden == null) return
+            handoff = null
+            catalog = null
+            orders.open()
+            return publish()
+        }
+        if (event is PangguaiUiEvent.DismissCheckout && !event.checkout.simulated) {
+            orders.dismiss(event.checkout)
+            return publish()
+        }
+        val page = catalog
+        if (page != null && event is PangguaiUiEvent.SimulatePayment) {
+            val order = SimulatedWasherOrder.create(page, event.option) ?: return
+            simulation = order
+            // Do not leave a live device handoff underneath a simulated transaction.
+            handoff = null
+            catalogHandoffNotice = null
+            catalog = page.copy(checkout = order.current, selected = null, checkingPrice = false, priceNotice = null)
+            return publish()
+        }
+        if (page?.checkout != null) {
+            val order = simulation ?: return
+            when (event) {
+                is PangguaiUiEvent.SimulationResult -> order.answer(event.checkout, event.result)
+                is PangguaiUiEvent.CheckPayment -> order.recheck(event.checkout)
+                is PangguaiUiEvent.DismissCheckout -> {
+                    if (event.checkout !== order.current) return
+                    catalog = page.copy(checkout = null)
+                    return publish()
+                }
+                PangguaiUiEvent.CloseCatalog -> {
+                    catalog = null
+                    return publish()
+                }
+                else -> return
+            }
+            catalog = page.copy(checkout = order.current)
+            return publish()
+        }
         if (event is PangguaiUiEvent.HandoffResult) {
             if (event.handoff !== handoff) return
             handoff = null
@@ -700,7 +825,7 @@ class PangguaiRepository(private val api: QiekjApiClient, private val secure: Se
 
     private suspend fun refresh(account: Account) {
         auth.value = PangguaiAuthState.SignedIn
-        restore()
+        restore(account)
         val interactive = screen.value is PangguaiUiState.Content
         if (!interactive && devices().isEmpty()) screen.value = PangguaiUiState.Loading
         else publish(refreshing = true)

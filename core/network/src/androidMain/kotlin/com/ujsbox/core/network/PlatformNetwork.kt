@@ -8,9 +8,32 @@ import io.ktor.serialization.kotlinx.json.json
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import okhttp3.RequestBody
+import okio.BufferedSink
 
-internal actual fun platformClient(cookies: CookiesStorage, disableRedirects: Boolean): HttpClient = HttpClient(OkHttp) {
+// A retryable HTTP response can trigger a follow-up even if connection recovery is disabled.
+private class OneShotBody(private val source: RequestBody) : RequestBody() {
+    override fun isOneShot() = true
+    override fun contentType() = source.contentType()
+    override fun contentLength() = source.contentLength()
+    override fun writeTo(sink: BufferedSink) = source.writeTo(sink)
+}
+
+internal actual fun platformClient(cookies: CookiesStorage, disableRedirects: Boolean, disableReplay: Boolean): HttpClient = HttpClient(OkHttp) {
     followRedirects = !disableRedirects
+    if (disableReplay) engine {
+        config {
+            retryOnConnectionFailure(false)
+            followRedirects(false)
+            followSslRedirects(false)
+            addInterceptor { chain ->
+                val request = chain.request()
+                val body = request.body
+                if (body == null || body.isOneShot()) chain.proceed(request)
+                else chain.proceed(request.newBuilder().method(request.method, OneShotBody(body)).build())
+            }
+        }
+    }
     install(io.ktor.client.plugins.HttpTimeout) {
         connectTimeoutMillis = 8_000
         requestTimeoutMillis = 15_000

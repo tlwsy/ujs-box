@@ -12,9 +12,11 @@ class HttpClientFactory {
     fun createClient(namespace: NetworkNamespace, cookiesStorage: CookiesStorage? = null): IsolatedHttpClient {
         val isPublicConfig = namespace == NetworkNamespace.REMOTE_CONFIG
         val cookies = if (isPublicConfig) NoConfigCookies() else cookiesStorage ?: AcceptAllCookiesStorage()
-        return IsolatedHttpClient(namespace, platformClient(cookies, isPublicConfig || namespace in setOf(
-            NetworkNamespace.SCHOOL_AUTH, NetworkNamespace.VOLUNTEER, NetworkNamespace.MAIL
-        )), cookies)
+        val disableRedirects = isPublicConfig || namespace in setOf(
+            NetworkNamespace.SCHOOL_AUTH, NetworkNamespace.VOLUNTEER, NetworkNamespace.MAIL, NetworkNamespace.PANGGUAI
+        )
+        return IsolatedHttpClient(namespace, platformClient(cookies, disableRedirects,
+            disableReplay = namespace == NetworkNamespace.PANGGUAI), cookies)
     }
 }
 private class NoConfigCookies : CookiesStorage {
@@ -22,7 +24,7 @@ private class NoConfigCookies : CookiesStorage {
     override suspend fun addCookie(requestUrl: Url, cookie: Cookie) = Unit
     override fun close() = Unit
 }
-internal expect fun platformClient(cookies: CookiesStorage, disableRedirects: Boolean): HttpClient
+internal expect fun platformClient(cookies: CookiesStorage, disableRedirects: Boolean, disableReplay: Boolean): HttpClient
 data class NetworkSignal(val hasActiveVpnTransport: Boolean, val hasSystemProxy: Boolean, val isMetered: Boolean)
 interface PlatformNetworkSignalProvider { fun currentSignal(): NetworkSignal }
 expect class NetworkPlatformContext

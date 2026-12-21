@@ -11,7 +11,7 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import platform.CFNetwork.CFNetworkCopySystemProxySettings
 import platform.Foundation.*
 
-internal actual fun platformClient(cookies: CookiesStorage, disableRedirects: Boolean): HttpClient = HttpClient(Darwin) {
+internal actual fun platformClient(cookies: CookiesStorage, disableRedirects: Boolean, disableReplay: Boolean): HttpClient = HttpClient(Darwin) {
     followRedirects = !disableRedirects
     install(io.ktor.client.plugins.HttpTimeout) {
         connectTimeoutMillis = 8_000

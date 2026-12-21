@@ -43,7 +43,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import com.ujsbox.app.R
 import com.ujsbox.app.PangguaiAlarms
 import com.ujsbox.app.design.UjsEmptyStateView
@@ -73,6 +77,34 @@ internal fun PangguaiDeviceList(
 ) {
     var selection by rememberSaveable { mutableStateOf<String?>(null) }
     var action by rememberSaveable { mutableStateOf<DeviceAction?>(null) }
+
+    // Keep recovery visible even when the list is scrolled or the order sheet is closed.
+    content.pendingPayment?.let { pending ->
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
+            color = MaterialTheme.colorScheme.tertiaryContainer,
+            shape = UjsRadius.cardShape,
+        ) {
+            Row(
+                Modifier.padding(start = UjsSpacing.md, end = UjsSpacing.xs, top = UjsSpacing.sm, bottom = UjsSpacing.sm),
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
+                    Text("付款待确认，请勿重复下单", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "${pending.priceText} · ${pending.deviceName}",
+                        style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(
+                    onClick = { onEvent(PangguaiUiEvent.OpenPayment) },
+                    modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
+                ) { Text("查看原订单") }
+            }
+        }
+    }
 
     // Keep device identity stable across countdown ticks; reminders remain first.
     val devices = content.devices.sortedBy { device ->
@@ -164,6 +196,12 @@ internal fun PangguaiDeviceList(
                 action = it
             }
         }
+    }
+
+    // A real order can outlive the catalog that created it.
+    content.payment?.let { payment ->
+        PangguaiCheckoutSheet(payment, onEvent)
+        return
     }
 
     // Scans can open a catalog without a local card selection.
