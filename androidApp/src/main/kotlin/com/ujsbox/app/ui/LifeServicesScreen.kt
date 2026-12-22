@@ -65,6 +65,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.R
+import com.ujsbox.app.PangguaiAlarms
 import com.ujsbox.app.UjsBoxApplication
 import com.ujsbox.app.design.LocalUjsSemanticColors
 import com.ujsbox.app.design.UjsEmptyStateView
@@ -1299,7 +1300,12 @@ private fun ActiveWaterSessionCard(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PangguaiLaundryPane(viewModel: PangguaiViewModel, scanOnEntry: Boolean, onScanConsumed: () -> Unit) {
+internal fun PangguaiLaundryPane(
+    viewModel: PangguaiViewModel,
+    scanOnEntry: Boolean,
+    reminderAlarms: PangguaiAlarms? = null,
+    onScanConsumed: () -> Unit,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     var showSmsLoginSheet by remember { mutableStateOf(false) }
@@ -1384,7 +1390,7 @@ internal fun PangguaiLaundryPane(viewModel: PangguaiViewModel, scanOnEntry: Bool
         is PangguaiUiState.Maintenance -> UjsMaintenanceStateView(notice = current.notice)
 
         is PangguaiUiState.Content -> Column {
-            val alarms = (LocalContext.current.applicationContext as UjsBoxApplication).pangguaiAlarms
+            val alarms = reminderAlarms ?: (LocalContext.current.applicationContext as UjsBoxApplication).pangguaiAlarms
             PangguaiAlertStatus(alarms, hasReminder = current.devices.any { it.reminder != null }) {
                 alarms.retry(viewModel.reminderPlan.value)
             }

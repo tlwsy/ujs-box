@@ -470,6 +470,7 @@ class Phase3SchoolRepositoryTest {
                         state.activeTab == AcademicTab.GRADES &&
                         !state.gradesState.isLoading &&
                         !state.gradesState.isRefreshing &&
+                        !state.gradesState.isOfflineCached &&
                         state.grades.isNotEmpty()
                 })
             }

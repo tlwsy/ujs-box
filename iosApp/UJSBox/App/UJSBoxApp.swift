@@ -3,17 +3,37 @@ import SwiftUI
 @main
 struct UJSBoxApp: App {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var session = UjsSession()
+    @State private var session: UjsSession?
+
+    init() {
+        #if DEBUG && targetEnvironment(simulator)
+        let environment = ProcessInfo.processInfo.environment
+        if environment["UJSBOX_UI_TEST"] == "1" {
+            _session = State(initialValue: UjsSession.uiTestSession())
+            return
+        }
+        if environment["XCTestConfigurationFilePath"] != nil {
+            _session = State(initialValue: nil)
+            return
+        }
+        #endif
+        _session = State(initialValue: UjsSession())
+    }
 
     var body: some Scene {
         WindowGroup {
-            RootTabView()
-                .environment(session)
-                .onOpenURL { url in
-                    session.handleDeepLink(url)
-                }
+            if let session {
+                RootTabView()
+                    .environment(session)
+                    .onOpenURL { url in
+                        session.handleDeepLink(url)
+                    }
+            } else {
+                Color.clear
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
+            guard session != nil else { return }
             if newPhase == .active {
                 PangguaiAlipayBridge.shared.handleSceneDidBecomeActive()
             } else if newPhase == .background {

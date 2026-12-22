@@ -47,31 +47,38 @@ final class UjsSession {
     let busViewModel: BusViewModel
     @ObservationIgnored private var notificationDelegate: UjsNotificationCenterDelegate?
 
-    init() {
-        let dependencies = PlatformDependencies(
+    convenience init() {
+        self.init(dependencies: PlatformDependencies(
             database: DatabaseDriverFactory(),
             network: NetworkPlatformContext(),
             laundrySigner: QiekjRequestSigner.companion.defaultClient(),
             laundryOrderAuthority: PangguaiLocationAuthorizer.makeAuthority(),
             laundryPhoneBrand: "Apple"
-        )
+        ))
+    }
+
+    private init(dependencies: PlatformDependencies, useFixtures: Bool = false) {
         let appContainer = AppContainer(platformDependencies: dependencies)
         self.container = appContainer
         self.campusAuthViewModel = appContainer.makeCampusAuthViewModel()
-        self.academicViewModel = appContainer.makeAcademicViewModel()
+        self.academicViewModel = useFixtures ? AcademicViewModel() : appContainer.makeAcademicViewModel()
         self.portalViewModel = appContainer.makePortalViewModel()
         self.campusHubViewModel = appContainer.makeCampusHubViewModel()
         self.volunteerViewModel = appContainer.makeVolunteerViewModel()
         self.mailViewModel = appContainer.makeMailViewModel()
-        self.pangguaiViewModel = appContainer.makePangguaiViewModel()
+        self.pangguaiViewModel = useFixtures
+            ? PangguaiViewModel(entry: PangguaiModuleEntry(config: appContainer.remoteConfigStore))
+            : appContainer.makePangguaiViewModel()
         self.quzhiViewModel = appContainer.makeQuzhiViewModel()
         self.busViewModel = appContainer.makeBusViewModel()
 
-        let delegate = UjsNotificationCenterDelegate { [weak self] url in
-            self?.handleDeepLink(url)
+        if !useFixtures {
+            let delegate = UjsNotificationCenterDelegate { [weak self] url in
+                self?.handleDeepLink(url)
+            }
+            self.notificationDelegate = delegate
+            UNUserNotificationCenter.current().delegate = delegate
         }
-        self.notificationDelegate = delegate
-        UNUserNotificationCenter.current().delegate = delegate
     }
 
     func handleDeepLink(_ url: URL) {
@@ -108,3 +115,27 @@ final class UjsSession {
         container.close()
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+private final class TestNetworkSignalProvider: PlatformNetworkSignalProvider {
+    func currentSignal() -> NetworkSignal {
+        NetworkSignal(hasActiveVpnTransport: false, hasSystemProxy: false, isMetered: false)
+    }
+}
+
+extension UjsSession {
+    static func uiTestSession() -> UjsSession {
+        // Repository startup refreshes must never overwrite the two preview models.
+        let session = UjsSession(dependencies: PlatformDependencies(
+            cache: NamespacedCacheStore(driver: DatabaseDriverFactory().createDriver()),
+            secureStorage: InMemorySecureStorage(),
+            networkSignalProvider: TestNetworkSignalProvider(),
+            bleClient: StubBleClient(initial: BleStateReady.shared),
+            waterGateway: nil
+        ), useFixtures: true)
+        session.academicViewModel.onEvent(event: AcademicUiEventDebugSetState(preset: .content))
+        session.pangguaiViewModel.onEvent(event: PangguaiUiEventDebugSetState(preset: .content))
+        return session
+    }
+}
+#endif

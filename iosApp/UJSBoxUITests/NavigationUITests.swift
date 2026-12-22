@@ -1,0 +1,48 @@
+import XCTest
+
+@MainActor
+final class NavigationUITests: XCTestCase {
+    private func openTab(_ name: String) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["UJSBOX_UI_TEST"] = "1"
+        app.launch()
+        let tab = app.tabBars.buttons[name]
+        XCTAssertTrue(tab.waitForExistence(timeout: 15))
+        tab.tap()
+        return app
+    }
+
+    func testToday() {
+        let app = openTab("今日")
+        XCTAssertTrue(app.buttons["登录校内账号"].waitForExistence(timeout: 10))
+    }
+
+    func testAcademicTimetableAndGrades() {
+        let app = openTab("课表")
+        let picker = app.segmentedControls
+        XCTAssertTrue(picker.buttons["成绩"].waitForExistence(timeout: 10))
+        picker.buttons["成绩"].tap()
+        XCTAssertTrue(app.staticTexts["成绩概览"].waitForExistence(timeout: 10))
+        picker.buttons["课表"].tap()
+        XCTAssertTrue(app.buttons["上一周"].waitForExistence(timeout: 10))
+    }
+
+    func testServicesAndLaundryReminder() {
+        let app = openTab("服务")
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 10))
+        let laundry = app.buttons["胖乖洗衣"].firstMatch
+        XCTAssertTrue(laundry.waitForExistence(timeout: 10))
+        laundry.tap()
+        XCTAssertTrue(app.buttons["设置提醒"].waitForExistence(timeout: 10))
+        app.buttons["设置提醒"].tap()
+        XCTAssertTrue(app.navigationBars["设备提醒"].waitForExistence(timeout: 10))
+        app.buttons["关闭"].tap()
+        XCTAssertTrue(app.buttons["扫码添加"].waitForExistence(timeout: 10))
+    }
+
+    func testMe() {
+        let app = openTab("我的")
+        XCTAssertTrue(app.buttons["今日首页卡片管理"].waitForExistence(timeout: 10))
+    }
+}

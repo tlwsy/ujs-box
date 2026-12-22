@@ -55,6 +55,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: UJSBox/UJSBox.entitlements
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_USER_SCRIPT_SANDBOXING: NO
+        ENABLE_DEBUG_DYLIB: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         FRAMEWORK_SEARCH_PATHS:
@@ -87,13 +88,53 @@ targets:
         APPLICATION_EXTENSION_API_ONLY: YES
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) UJSBOX_WIDGET_EXTENSION
 
+  UJSBoxTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: UJSBoxTests
+        excludes:
+          - Snapshots
+    dependencies:
+      - target: UJSBox
+        link: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ujsbox.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/UJSBox.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/UJSBox
+        BUNDLE_LOADER: $(TEST_HOST)
+        FRAMEWORK_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/../shared-umbrella/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)
+        OTHER_SWIFT_FLAGS: $(inherited) -Xfrontend -disable-autolink-framework -Xfrontend UJSBoxShared -Xfrontend -disable-autolink-framework -Xfrontend AlipaySDK
+
+  UJSBoxUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UJSBoxUITests]
+    dependencies:
+      - target: UJSBox
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ujsbox.app.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: UJSBox
+
 schemes:
   UJSBox:
     build:
       targets:
         UJSBox: all
         UJSBoxWidgets: all
+        UJSBoxTests: [test]
+        UJSBoxUITests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - UJSBoxTests
+        - UJSBoxUITests
     archive:
       config: Release

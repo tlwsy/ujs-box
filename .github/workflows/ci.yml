@@ -5,6 +5,12 @@ on:
     branches: [ main, master ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      record_ios_snapshots:
+        description: "Record iOS UI snapshot baselines and upload them as an artifact"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -58,15 +64,17 @@ jobs:
             "$SDK_MANAGER" "platforms;android-37" "build-tools;36.0.0" > /dev/null 2>&1 || true
           fi
 
-      - name: Verify boundaries, run shared tests, and assemble Android Debug APK
-        run: ./gradlew verifyModuleBoundaries testAndroidHostTest :androidApp:assembleDebug --build-cache --stacktrace
+      - name: Verify boundaries, run shared & Android UI tests, and assemble Android Debug APK
+        run: ./gradlew verifyModuleBoundaries testAndroidHostTest :androidApp:testDebugUnitTest :androidApp:assembleDebug --build-cache --stacktrace
 
-      - name: Upload test failure reports
+      - name: Upload test failure reports and UI screenshots
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: UJSBox-HostTest-Reports
-          path: "**/build/test-results/**/*.xml"
+          name: UJSBox-Android-Test-Failures
+          path: |
+            **/build/test-results/**/*.xml
+            androidApp/build/reports/ui-snapshots/**
           if-no-files-found: ignore
           retention-days: 7
 
@@ -150,6 +158,62 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGN_ENTITLEMENTS="" \
             build
+
+      - name: Run iOS UI smoke & snapshot tests on Simulator
+        env:
+          TEST_RUNNER_UJSBOX_RECORD_SNAPSHOTS: ${{ inputs.record_ios_snapshots && '1' || '0' }}
+          TEST_RUNNER_UJSBOX_SNAPSHOT_ARTIFACTS_DIR: ${{ runner.temp }}/ios-ui-snapshots
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/ios-ui-snapshots"
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)['devices']
+          candidates = []
+          for runtime, devs in data.items():
+              if 'iOS' not in runtime:
+                  continue
+              for d in devs:
+                  if d.get('isAvailable') and 'iPhone' in d.get('name', ''):
+                      candidates.append((runtime, d['name'], d['udid']))
+          candidates.sort(reverse=True)
+          print(candidates[0][2] if candidates else '')
+          ")
+          if [ -z "$SIM_UDID" ]; then
+            echo "No available iPhone Simulator found" >&2
+            exit 1
+          fi
+          echo "Using iOS Simulator UDID: $SIM_UDID"
+          xcodebuild \
+            -project iosApp/UJSBox.xcodeproj \
+            -scheme UJSBox \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -configuration Debug \
+            -derivedDataPath "$RUNNER_TEMP/ios-sim" \
+            -resultBundlePath "$RUNNER_TEMP/UJSBox-iOS-Tests.xcresult" \
+            ONLY_ACTIVE_ARCH=YES \
+            -parallel-testing-enabled NO \
+            test
+
+      - name: Upload iOS UI test failure screenshots and logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: UJSBox-iOS-UI-Test-Failures
+          path: |
+            ${{ runner.temp }}/ios-ui-snapshots/**
+            ${{ runner.temp }}/UJSBox-iOS-Tests.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload recorded iOS snapshot baselines
+        if: ${{ inputs.record_ios_snapshots }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: UJSBox-iOS-Snapshot-Baselines
+          path: ${{ runner.temp }}/ios-ui-snapshots/*.png
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Package unsigned IPA
         run: |
