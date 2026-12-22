@@ -1,0 +1,24 @@
+name: Bug 报告
+description: 报告一个可复现的问题
+title: "[Bug] "
+labels: ["bug", "triage"]
+body:
+  - type: textarea
+    id: what
+    attributes: {label: 发生了什么, description: 期望行为与实际行为}
+    validations: {required: true}
+  - type: textarea
+    id: repro
+    attributes: {label: 复现步骤, placeholder: "1. 打开…\n2. 点击…\n3. 看到…"}
+    validations: {required: true}
+  - type: dropdown
+    id: platform
+    attributes: {label: 平台, options: [Android, iOS, 双端]}
+    validations: {required: true}
+  - type: input
+    id: version
+    attributes: {label: App 版本 / 系统版本}
+    validations: {required: true}
+  - type: textarea
+    id: screenshots
+    attributes: {label: 截图（请打码订单号、设备编号、宿舍位置等隐私信息）}
