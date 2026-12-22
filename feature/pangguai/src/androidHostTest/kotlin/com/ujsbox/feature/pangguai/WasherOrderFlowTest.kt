@@ -38,6 +38,11 @@ class WasherOrderFlowTest {
     private var paid = true
     private var orderStatus = 0
     private var postPayRemainingSeconds: Int? = null
+    private var historyCategory = "洗衣机"
+    private var detailCode = "00"
+    private var modeName = "标准洗"
+    private var minutes = 35
+    private val catalogReads = ConcurrentLinkedQueue<String>()
     private var cancelResponse: () -> String = { """{"code":0,"data":"ok"}""" }
     private var expectedAgainFlag = "0"
     private var sdkResult: suspend () -> String = { "9000" }
@@ -103,15 +108,19 @@ class WasherOrderFlowTest {
         val data = when (path) {
             "/user/reg" -> """{"token":"session-${fields["phone"]}"}"""
             "/user/balance" -> """{"tokenCoin":250}"""
-            "/goods/latestUsed" -> """[{"goodsId":"2345","goodsName":"washer","categoryName":"洗衣机","available":true}]"""
-            "/goods/normal/skus" -> """[{"skuId":"1","name":"标准洗","price":"4.00","unit":35,"scanAvailable":true,"stockState":1}]"""
+            "/goods/latestUsed" -> """[{"goodsId":"2345","goodsName":"washer","categoryName":"$historyCategory","available":true}]"""
+            "/goods/normal/skus" -> {
+                catalogReads.add(path)
+                """[{"skuId":"1","name":"$modeName","price":"4.00","unit":$minutes,"scanAvailable":true,"stockState":1}]"""
+            }
             "/goods/normal/details" -> {
+                catalogReads.add(path)
                 val rem = postPayRemainingSeconds
                 if (rem != null && sync in calls) {
-                    """{"goodsId":"2345","categoryCode":"00","payment":"before","isBluetooth":0,
+                    """{"goodsId":"2345","payment":"before","isBluetooth":0,
                         "orgId":"1234","imei":"fixture-imei","available":false,"remainingSeconds":$rem}"""
                 } else {
-                    """{"goodsId":"2345","categoryCode":"00","payment":"before","isBluetooth":0,
+                    """{"goodsId":"2345","categoryCode":"$detailCode","payment":"before","isBluetooth":0,
                         "orgId":"1234","imei":"fixture-imei","available":true,"remainTime":0}"""
                 }
             }
@@ -121,7 +130,7 @@ class WasherOrderFlowTest {
             create -> {
                 assertEquals(setOf("items", "promotions", "token"), fields.names())
                 assertEquals("fixture-imei", request.headers["imei"])
-                assertEquals("00", request.headers["categoryCode"])
+                assertEquals(detailCode, request.headers["categoryCode"])
                 assertEquals(request.headers["timestamp"], request.headers["orderRiskTimestamp"])
                 onCreate()
                 if (rejectCreate) return@MockEngine respond("""{"code":41,"msg":"fixture rejection"}""")
@@ -185,6 +194,56 @@ class WasherOrderFlowTest {
 
     private suspend fun pay(option: LaundryServiceOption) {
         repo.handle(PangguaiUiEvent.PayWithAlipay(option, cashier))
+    }
+
+    @Test fun missingWasherNameResolvesFromDetailsBeforeCheckout() = runBlocking {
+        verifyCategoryRecovery("", "00", "洗衣机")
+    }
+
+    @Test fun nonstandardShoeWasherNameResolvesFromDetailsBeforeCheckout() = runBlocking {
+        verifyCategoryRecovery("滚筒", "01", "滚筒")
+    }
+
+    private suspend fun verifyCategoryRecovery(label: String, code: String, expectedLabel: String) {
+        historyCategory = label
+        detailCode = code
+        modeName = "大物洗 60min"
+        minutes = 60
+        postPayRemainingSeconds = 1800
+        val details = "/goods/normal/details"
+        val skus = "/goods/normal/skus"
+        val first = open()
+        assertEquals(listOf(details, skus), catalogReads.toList())
+        assertEquals("大物洗", first.title)
+        assertEquals("约 60 分钟", first.durationText)
+        assertEquals("1", assertNotNull(first.quoteItem).id)
+        assertEquals(code, content.devices.single().categoryCode)
+        assertEquals(expectedLabel, content.devices.single().categoryLabel)
+        assertFalse(content.devices.single().isSaved)
+        // A new repository and a sparse history refresh still have the resolved metadata.
+        repo = repository()
+        repo.handle(PangguaiUiEvent.Refresh)
+        val option = loadOption(available = true)
+        assertEquals(listOf(details, skus, skus), catalogReads.toList())
+        repo.handle(PangguaiUiEvent.SelectService(option))
+        assertTrue(assertNotNull(content.catalog).canSetPickup)
+        repo.checkSelectedPrice(option)
+        assertEquals("实付 ¥4.00 · 支持支付宝付款", content.catalog?.priceNotice)
+        assertTrue(calls.isEmpty())
+        pay(option)
+        assertEquals(paidFlow, calls.toList())
+        assertEquals(WasherCheckoutStage.PAID, checkout.stage)
+        assertTrue(content.devices.single().isSaved)
+        assertEquals(code, content.devices.single().categoryCode)
+    }
+
+    @Test fun changedCategoryAtCheckoutStillRequiresFreshWasherProof() = runBlocking {
+        historyCategory = ""
+        val option = open()
+        detailCode = "02"
+        pay(option)
+        assertTrue(calls.isEmpty())
+        assertEquals(WasherCheckoutStage.FAILED, checkout.stage)
     }
 
     @Test fun concurrentTapsDeliverOnceAndOnlyMerchantConfirmationSettles() = runBlocking<Unit> {

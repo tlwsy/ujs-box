@@ -15,6 +15,19 @@ internal class PangguaiAccount(val phone: String, val token: String)
 @Serializable
 internal data class PangguaiSnapshot(val devices: List<LaundryDeviceSummary>?, val balance: String?)
 
+// Status and category can arrive in separate responses for the same device.
+internal fun LaundryDeviceSummary.withCategoryFallback(previous: LaundryDeviceSummary?): LaundryDeviceSummary {
+    if (previous == null) return this
+    val code = categoryCode?.takeIf { it.isNotBlank() } ?: previous.categoryCode
+    val label = when {
+        categoryLabel.isBlank() -> previous.categoryLabel
+        categoryLabel == WasherCategory.fromCode(code)?.label && previous.categoryLabel.isNotBlank() &&
+            (previous.categoryCode == null || previous.categoryCode == code) -> previous.categoryLabel
+        else -> categoryLabel
+    }
+    return if (label == categoryLabel && code == categoryCode) this else copy(categoryLabel = label, categoryCode = code)
+}
+
 /**
  * Persistence boundary for Pangguai account credentials, bound devices, cached snapshot,
  * and countdown reminder timers within [StorageNamespace.PANGGUAI].
@@ -34,6 +47,7 @@ internal interface PangguaiDeviceStore {
 
     fun saveDevices(list: List<LaundryDeviceSummary>)
     fun pin(device: LaundryDeviceSummary)
+    fun rememberCategory(device: LaundryDeviceSummary, detail: LaundryDeviceSummary)
     fun saveSnapshot(snapshot: PangguaiSnapshot, persist: Boolean)
     fun saveTimers(list: List<LaundryTimer>, now: Long): LaundryReminderPlan?
     fun syncTimers(now: Long): LaundryReminderPlan?
@@ -117,7 +131,23 @@ internal class DefaultPangguaiDeviceStore(
     }
 
     override fun pin(device: LaundryDeviceSummary) {
-        saveDevices(listOf(device.copy(isSaved = true)) + saved.filterNot { it.deviceId == device.deviceId })
+        val pinned = device.withCategoryFallback(devices().firstOrNull { it.deviceId == device.deviceId })
+        saveDevices(listOf(pinned.copy(isSaved = true)) + saved.filterNot { it.deviceId == device.deviceId })
+    }
+
+    override fun rememberCategory(device: LaundryDeviceSummary, detail: LaundryDeviceSummary) {
+        // A poll can replace this row during catalog loading. Never pin it, revive stale
+        // availability, or overwrite a newer sample with the catalog response.
+        if (devices().none { it === device } || detail.deviceId != device.deviceId) return
+        val category = detail.withCategoryFallback(device)
+        if (category.categoryCode == device.categoryCode && category.categoryLabel == device.categoryLabel) return
+        fun update(row: LaundryDeviceSummary) = if (row.deviceId != device.deviceId) row else
+            row.copy(categoryCode = category.categoryCode, categoryLabel = category.categoryLabel)
+        saveDevices(saved.map(::update))
+        val history = recent.devices ?: return
+        if (history.any { it.deviceId == device.deviceId }) {
+            saveSnapshot(recent.copy(devices = history.map(::update)), persist = true)
+        }
     }
 
     override fun saveSnapshot(snapshot: PangguaiSnapshot, persist: Boolean) {
@@ -155,28 +185,29 @@ internal class DefaultPangguaiDeviceStore(
         balanceFailed: Boolean,
         now: Long,
     ): PangguaiDeviceStore.RefreshMergeResult {
+        val previous = devices().associateBy { it.deviceId }
         val current = history.value.orEmpty().associateBy { it.deviceId }
         val updated = saved.map { device ->
             if (device.isLocalOnly) return@map device
-            val fresh = details[device.deviceId]?.value ?: current[device.deviceId]
+            val item = current[device.deviceId]
+            val fresh = details[device.deviceId]?.value?.withCategoryFallback(item) ?: item
             if (fresh == null) device.copy(isStale = true)
-            else fresh.copy(
+            else fresh.withCategoryFallback(device).copy(
                 isSaved = true,
                 name = device.name,
                 scanKey = device.scanKey ?: fresh.scanKey,
                 locationLabel = fresh.locationLabel.ifBlank { device.locationLabel },
-                categoryLabel = fresh.categoryLabel.ifBlank { device.categoryLabel },
             )
         }
         val fallback = if (history.error != null) recent.devices?.map { it.copy(isStale = true) } else null
         val observed = history.value?.map { item ->
-            val detail = details[item.deviceId]?.value ?: return@map item
-            detail.copy(
+            val detail = details[item.deviceId]?.value
+            val fresh = detail?.copy(
                 name = item.name,
                 scanKey = item.scanKey ?: detail.scanKey,
-                categoryLabel = detail.categoryLabel.ifBlank { item.categoryLabel },
                 locationLabel = detail.locationLabel.ifBlank { item.locationLabel },
-            )
+            )?.withCategoryFallback(item) ?: item
+            fresh.withCategoryFallback(previous[item.deviceId])
         }
         // A scan may precede the first online record. Join only on an unambiguous vendor
         // fingerprint, never by display name, room, category, list position or sticker number.
@@ -185,7 +216,7 @@ internal class DefaultPangguaiDeviceStore(
             if (!local.isLocalOnly || local.scanKey == null) return@map local
             val target = observed?.singleOrNull { it.scanKey == local.scanKey } ?: return@map local
             if (updated.any { it.deviceId == target.deviceId }) return@map local
-            target.copy(isSaved = true).also { resolved[local.deviceId] = it }
+            target.withCategoryFallback(local).copy(isSaved = true).also { resolved[local.deviceId] = it }
         }
         saveDevices(merged)
         var latestPlan: LaundryReminderPlan? = null
@@ -220,7 +251,8 @@ internal class DefaultPangguaiDeviceStore(
         if (active.any { it.deviceId == local.deviceId } && active.any { it.deviceId == target.deviceId }) {
             return PangguaiDeviceStore.LinkResult.Rejected("两台设备都设置了提醒，请先取消其中一个。")
         }
-        val linked = target.copy(isSaved = true, scanKey = local.scanKey)
+        val linked = target.withCategoryFallback(devices().firstOrNull { it.deviceId == target.deviceId })
+            .withCategoryFallback(local).copy(isSaved = true, scanKey = local.scanKey)
         saveDevices(listOf(linked) + saved.filterNot { it.deviceId == local.deviceId || it.deviceId == target.deviceId })
         var latestPlan = saveTimers(
             active.map { if (it.deviceId == local.deviceId) it.copy(deviceId = target.deviceId, name = target.name) else it },

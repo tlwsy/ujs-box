@@ -2,8 +2,23 @@ package com.ujsbox.feature.pangguai
 
 import kotlinx.serialization.json.*
 
+internal enum class WasherCategory(val code: String, val label: String) {
+    CLOTHES("00", "洗衣机"),
+    SHOES("01", "洗鞋机");
+
+    companion object {
+        fun fromCode(code: String?) = entries.firstOrNull { it.code == code }
+    }
+}
+
 /** Only catalogue fields checked against the vendor's device pages. No order parameters. */
 internal object LaundryServices {
+    private fun washerName(label: String) = WasherCategory.entries.any { it.label in label }
+
+    fun needsCategory(device: LaundryDeviceSummary) =
+        WasherCategory.fromCode(device.categoryCode) == null &&
+            !washerName(device.categoryLabel) && "吹风机" !in device.categoryLabel
+
     private val trailingMinutes = Regex("""\s*([0-9]{1,3})\s*min$""", RegexOption.IGNORE_CASE)
 
     private fun JsonObject.value(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull?.trim()
@@ -18,10 +33,11 @@ internal object LaundryServices {
     private fun JsonObject.minutes(key: String) =
         value(key)?.removeSuffix(".0")?.toIntOrNull()?.takeIf { it in 1..240 }
 
-    fun parse(data: JsonElement?, category: String): List<LaundryServiceOption> {
+    fun parse(data: JsonElement?, category: String, categoryCode: String? = null): List<LaundryServiceOption> {
         if (data == null || data == JsonNull) return emptyList()
         val rows = data as? JsonArray ?: throw IllegalArgumentException("Invalid device catalog")
-        val laundry = category.contains("洗衣机") || category.contains("洗鞋机")
+        // An explicit non-washer code vetoes a misleading name. Dryer outlets always use tiers.
+        val laundry = if (categoryCode.isNullOrBlank()) washerName(category) else WasherCategory.fromCode(categoryCode) != null
         val dryer = category.contains("吹风机")
         var malformed = false
         val services = buildList {

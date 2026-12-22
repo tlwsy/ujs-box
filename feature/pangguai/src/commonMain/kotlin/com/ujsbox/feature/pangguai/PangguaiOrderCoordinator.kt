@@ -224,7 +224,8 @@ internal class PangguaiOrderCoordinator(
                     is DomainError.ParseFailure -> "暂时无法读取模式和价格，请在官方页面核对。"
                     else -> "未能获取模式和价格，请稍后重试。"
                 }
-                catalog = page.copy(loading = false, options = result.value.orEmpty(), errorMessage = error)
+                result.value?.detail?.let { store.rememberCategory(device, it) }
+                catalog = page.copy(loading = false, options = result.value?.options.orEmpty(), errorMessage = error)
                 publish(null)
             }
         } catch (cancelled: CancellationException) {
@@ -301,7 +302,7 @@ internal class PangguaiOrderCoordinator(
             val sample = readForRefresh { api.deviceDetails(account.token, deviceId) }
             val detail = sample.value
             if (detail != null) {
-                latest = detail
+                latest = detail.withCategoryFallback(latest)
                 if (detail.canFollow) return@repeat
             }
             if (attempt == 0 && orderPollDelayMillis > 0L) delay(orderPollDelayMillis)
@@ -311,12 +312,11 @@ internal class PangguaiOrderCoordinator(
             val existing = store.devices().firstOrNull { it.deviceId == deviceId }
             val fresh = latest
             val target = when {
-                fresh != null && existing != null -> fresh.copy(
+                fresh != null && existing != null -> fresh.withCategoryFallback(existing).copy(
                     isSaved = true,
                     name = existing.name,
                     scanKey = existing.scanKey ?: fresh.scanKey,
                     locationLabel = fresh.locationLabel.ifBlank { existing.locationLabel },
-                    categoryLabel = fresh.categoryLabel.ifBlank { existing.categoryLabel },
                 )
                 fresh != null -> fresh.copy(isSaved = true)
                 existing != null -> existing

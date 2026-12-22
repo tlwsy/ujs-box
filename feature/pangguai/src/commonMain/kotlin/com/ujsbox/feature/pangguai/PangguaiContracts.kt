@@ -24,7 +24,9 @@ class PangguaiHandoff internal constructor(
 }
 
 @kotlinx.serialization.Serializable
-data class LaundryDeviceSummary(val deviceId: String, val name: String, val available: Boolean, val remainingMinutes: Int?,
+@ConsistentCopyVisibility
+data class LaundryDeviceSummary internal constructor(
+    val deviceId: String, val name: String, val available: Boolean, val remainingMinutes: Int?,
     val locationLabel: String = "", val categoryLabel: String = "",
     val statusKnown: Boolean = false, val lastUpdatedMillis: Long = 0,
     val isSaved: Boolean = false, val isLocalOnly: Boolean = false, val isStale: Boolean = false,
@@ -34,7 +36,40 @@ data class LaundryDeviceSummary(val deviceId: String, val name: String, val avai
     internal val isResting: Boolean = false,
     internal val isOccupied: Boolean = false,
     @kotlinx.serialization.Transient val reminder: LaundryTimerUi? = null,
+    internal val categoryCode: String? = null,
 ) {
+    // Keep the original exported initializer and copy signatures. An internal property
+    // alone would still add a parameter to both generated Swift entry points.
+    constructor(
+        deviceId: String, name: String, available: Boolean, remainingMinutes: Int?,
+        locationLabel: String = "", categoryLabel: String = "",
+        statusKnown: Boolean = false, lastUpdatedMillis: Long = 0,
+        isSaved: Boolean = false, isLocalOnly: Boolean = false, isStale: Boolean = false,
+        scanKey: String? = null, estimatedEndMillis: Long? = null, hasCountdown: Boolean? = null,
+        hasFault: Boolean = false, isResting: Boolean = false, isOccupied: Boolean = false,
+        reminder: LaundryTimerUi? = null,
+    ) : this(
+        deviceId, name, available, remainingMinutes, locationLabel, categoryLabel, statusKnown,
+        lastUpdatedMillis, isSaved, isLocalOnly, isStale, scanKey, estimatedEndMillis, hasCountdown,
+        hasFault, isResting, isOccupied, reminder, categoryCode = null,
+    )
+
+    fun copy(
+        deviceId: String = this.deviceId, name: String = this.name, available: Boolean = this.available,
+        remainingMinutes: Int? = this.remainingMinutes, locationLabel: String = this.locationLabel,
+        categoryLabel: String = this.categoryLabel, statusKnown: Boolean = this.statusKnown,
+        lastUpdatedMillis: Long = this.lastUpdatedMillis, isSaved: Boolean = this.isSaved,
+        isLocalOnly: Boolean = this.isLocalOnly, isStale: Boolean = this.isStale,
+        scanKey: String? = this.scanKey, estimatedEndMillis: Long? = this.estimatedEndMillis,
+        hasCountdown: Boolean? = this.hasCountdown, hasFault: Boolean = this.hasFault,
+        isResting: Boolean = this.isResting, isOccupied: Boolean = this.isOccupied,
+        reminder: LaundryTimerUi? = this.reminder,
+    ) = copy(
+        deviceId, name, available, remainingMinutes, locationLabel, categoryLabel, statusKnown,
+        lastUpdatedMillis, isSaved, isLocalOnly, isStale, scanKey, estimatedEndMillis, hasCountdown,
+        hasFault, isResting, isOccupied, reminder, categoryCode = categoryCode,
+    )
+
     val canFollow: Boolean get() = statusKnown && !hasFault && !isResting && !available && !isLocalOnly && !isStale && (remainingMinutes ?: 0) > 0
     val statusText: String get() = when {
         isLocalOnly -> "本地设备"

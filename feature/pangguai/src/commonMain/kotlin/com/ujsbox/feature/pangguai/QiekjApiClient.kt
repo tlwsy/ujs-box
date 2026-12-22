@@ -26,6 +26,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlin.time.Clock
 
 private const val LOGIN_CHANNEL = "android_app"
+private val categoryDigits = Regex("[0-9]{1,8}")
 
 internal class RequestFailure(val reason: DomainError) : Exception()
 
@@ -35,6 +36,8 @@ internal class DeviceSample(
     val history: SyncRead<List<LaundryDeviceSummary>>,
     val details: Map<String, SyncRead<LaundryDeviceSummary>>,
 )
+
+internal class CatalogRead(val options: List<LaundryServiceOption>, val detail: LaundryDeviceSummary?)
 
 internal fun Exception.domainError(): DomainError = when (this) {
     is RequestFailure -> reason
@@ -122,7 +125,9 @@ class QiekjApiClient(
     // the 1.144.0 android_app wire protocol verified against official app traffic.
     private val version = if (signer == null) "1.59.3" else QiekjRequestSigner.PROTOCOL_VERSION
     private val apiChannel = if (signer == null) "channel" else QiekjRequestSigner.PROTOCOL_CHANNEL
-    private val sanitizedBrand = phoneBrand.filter { it.code in 32..126 }.ifBlank { "Android" }
+    private val sanitizedBrand = phoneBrand.filter { it.code in 32..126 }.trim()
+        .takeUnless { it.isBlank() || (signer != null && apiChannel == "android_app" && it.equals("Apple", true)) }
+        ?: "Android"
     private val countdowns = MutableStateFlow(DeviceCountdowns())
 
     internal fun clearSamples() {
@@ -280,6 +285,8 @@ class QiekjApiClient(
         val conflict = available == true && (occupied || minutes != null || (counter ?: 0L) > 0L)
         val scanKey = PangguaiQrParser.fingerprint(row.text("NQT") ?: row.text("nqt"))
             ?: row.text("qrCode")?.let(PangguaiQrParser::scanKey)
+        // Keep leading zeros. Never coerce a numeric 0 or 1 into a supported washer code.
+        val categoryCode = row.text("categoryCode")?.trim()?.takeIf(categoryDigits::matches)
         return LaundryDeviceSummary(
             deviceId = id,
             name = row.text("goodsName")?.takeIf(String::isNotBlank)
@@ -291,7 +298,8 @@ class QiekjApiClient(
             available = !blocked && available == true && !conflict,
             remainingMinutes = minutes.takeUnless { conflict },
             locationLabel = row.text("location").orEmpty(),
-            categoryLabel = row.text("categoryName").orEmpty(),
+            categoryLabel = row.text("categoryName").orEmpty().ifBlank { WasherCategory.fromCode(categoryCode)?.label.orEmpty() },
+            categoryCode = categoryCode,
             statusKnown = blocked || (!conflict && (occupied || available != null || minutes != null)),
             lastUpdatedMillis = sampledAt,
             scanKey = scanKey,
@@ -325,9 +333,11 @@ class QiekjApiClient(
     internal suspend fun deviceIdentifier(token: String, goodsId: String) =
         (form("goods/normal/details", mapOf("goodsId" to goodsId), token) as? JsonObject)?.text("imei")
 
-    internal suspend fun serviceOptions(token: String, device: LaundryDeviceSummary): List<LaundryServiceOption> {
+    internal suspend fun serviceOptions(token: String, device: LaundryDeviceSummary): CatalogRead {
+        val detail = if (LaundryServices.needsCategory(device)) deviceDetails(token, device.deviceId) else null
+        val classified = detail?.withCategoryFallback(device) ?: device
         val data = form("goods/normal/skus", mapOf("goodsId" to device.deviceId), token)
-        return LaundryServices.parse(data, device.categoryLabel)
+        return CatalogRead(LaundryServices.parse(data, classified.categoryLabel, classified.categoryCode), detail)
     }
 
     internal suspend fun quote(token: String, goods: String, mode: WasherItem): QuoteResult =

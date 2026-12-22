@@ -7,6 +7,39 @@ class LaundryServicesTest {
     private fun read(json: String, type: String = "洗衣机") =
         LaundryServices.parse(Json.parseToJsonElement(json), type)
 
+    @Test fun oldCachedSummaryStillDeserializesAndNewMetadataSurvivesCopies() {
+        val old = Json.decodeFromString<LaundryDeviceSummary>(
+            """{"deviceId":"2345","name":"A组团 10号","available":true,"remainingMinutes":null,"categoryLabel":"波轮"}"""
+        )
+        assertNull(old.categoryCode)
+        assertTrue(LaundryServices.needsCategory(old))
+        val updated = old.copy(categoryCode = "00").copy(isSaved = true)
+        assertEquals("00", Json.decodeFromString<LaundryDeviceSummary>(Json.encodeToString(updated)).categoryCode)
+    }
+
+    @Test fun onlyKnownWasherCodesEnableValidPaidModesAndNeverOverrideDryerTiers() {
+        val skus = Json.parseToJsonElement("""[
+            {"skuId":"1","name":"单脱水","price":1,"unit":10},
+            {"skuId":"2","name":"筒自洁","price":0,"unit":5},
+            {"skuId":"bad/id","name":"大物洗 60min","price":5,"unit":60}
+        ]""")
+        for (code in listOf("00", "01")) {
+            val options = LaundryServices.parse(skus, "波轮", code)
+            assertEquals(listOf(true, false, false), options.map { it.supportsSinglePayment })
+            assertEquals("约 10 分钟", options.first().durationText)
+            assertNull(options.last().quoteItem)
+        }
+        for (code in listOf("02", null, "0")) {
+            assertTrue(LaundryServices.parse(skus, "其他", code).all { it.quoteItem == null && !it.supportsSinglePayment })
+        }
+        assertTrue(LaundryServices.parse(skus, "洗衣机", "02").all { it.quoteItem == null })
+        val dryer = Json.parseToJsonElement("""[{"skuId":"1","name":"左侧","price":1,"unit":10,
+            "extAttr":{"perPrice":[{"status":true,"time":2,"price":0.5}]}}]""")
+        val tier = LaundryServices.parse(dryer, "吹风机", "00").single()
+        assertEquals("2 分钟", tier.durationText)
+        assertFalse(tier.supportsSinglePayment)
+    }
+
     @Test fun decimalYuanAndModeDurationsAreNotDiscountsOrOrderEstimates() {
         val result = read("""[
             {"name":"筒自洁","price":"0.00","unit":"5","scanAvailable":true,"feature":"清洁保养"},

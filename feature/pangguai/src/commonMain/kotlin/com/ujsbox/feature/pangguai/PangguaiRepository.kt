@@ -379,11 +379,13 @@ class PangguaiRepository internal constructor(
         val status = if (fresh == null || (scanned.statusKnown && !fresh.statusKnown)) scanned else fresh
         val name = previous?.takeIf { it.isSaved }?.name
             ?: scanned.name.takeUnless { it == "胖乖设备 ${scanned.deviceId}" } ?: previous?.name ?: status.name
+        val category = (fresh?.withCategoryFallback(scanned) ?: scanned).withCategoryFallback(previous)
         val target = status.copy(
             name = name,
             scanKey = key,
             locationLabel = status.locationLabel.ifBlank { scanned.locationLabel },
-            categoryLabel = status.categoryLabel.ifBlank { scanned.categoryLabel },
+            categoryLabel = category.categoryLabel,
+            categoryCode = category.categoryCode,
         )
         handoff = PangguaiQrParser.alipayHandoff(raw, name)
         if (local.isSaved) return link(local, target, scanned = true)

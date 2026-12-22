@@ -17,7 +17,10 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Url
 import io.ktor.http.parseQueryString
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.test.*
 
 class PangguaiDeviceFlowTest {
@@ -25,6 +28,7 @@ class PangguaiDeviceFlowTest {
         NO_MATCH("""{"code":0,"data":null}"""),
         MATCH("""{"code":0,"data":{"id":"2345","goodsName":"washer"}}"""),
         ID_ONLY("""{"code":0,"data":{"id":2345,"categoryName":"洗衣机","shopId":"fixture-shop"}}"""),
+        CODE_ONLY("""{"code":0,"data":{"id":2345,"categoryCode":"01"}}"""),
         INVALID_ID("""{"code":0,"data":{"id":"null"}}"""),
         MISMATCH("""{"code":0,"data":{"id":"2345","NQT":"00000000-0000-0000-0000-000000000000"}}"""),
         REJECTED("""{"code":1,"data":{"id":"2345","goodsName":"washer","available":true}}"""),
@@ -43,6 +47,7 @@ class PangguaiDeviceFlowTest {
     private var detail = """{"goodsId":"2345"}"""
     private var detailEnvelope: String? = null
     private var detailStatus = HttpStatusCode.OK
+    private var skus: (suspend () -> String)? = null
     private val engine = MockEngine { request ->
         val path = request.url.encodedPath
         assertEquals("https://userapi.qiekj.com$path", request.url.toString())
@@ -53,6 +58,7 @@ class PangguaiDeviceFlowTest {
             "/user/reg" -> respond("""{"code":0,"data":{"token":"fixture-session"}}""")
             "/user/balance" -> respond("""{"code":0,"data":{"tokenCoin":250}}""")
             "/goods/latestUsed" -> respond("""{"code":0,"data":$latestUsed}""")
+            "/goods/normal/skus" -> respond("""{"code":0,"data":${assertNotNull(skus).invoke()}}""")
             scanPath -> {
                 val result = assertNotNull(scanResult, "Unexpected sticker lookup")
                 assertEquals(HttpMethod.Post, request.method)
@@ -84,6 +90,136 @@ class PangguaiDeviceFlowTest {
     private suspend fun signIn() {
         repo.handle(PangguaiUiEvent.VerifySmsLogin("fixture-phone", "fixture-code"))
         assertIs<PangguaiAuthState.SignedIn>(repo.authState.value)
+    }
+
+    @Test fun signedHistoryKeepsAllDeviceIdsAndUsesConsistentChannelHeaders() = runBlocking {
+        latestUsed = """[
+            {"id":"2345","categoryCode":"00","categoryName":" "},
+            {"goodsId":3456,"categoryCode":"01","categoryName":"滚筒"},
+            {"goodsId":"4567","categoryCode":"01"},
+            {"goodsId":"5678","categoryCode":"02"},
+            {"goodsId":"6789","categoryCode":0}
+        ]"""
+        for ((brand, expected) in listOf("Apple" to "Android", "Samsung" to "Samsung")) {
+            val signed = QiekjApiClient(
+                IsolatedHttpClient(NetworkNamespace.PANGGUAI, http, ConstantCookiesStorage()),
+                QiekjRequestSigner("fixture"), phoneBrand = brand,
+            )
+            val rows = signed.devices("fixture-session")
+            val request = engine.requestHistory.last()
+            assertEquals("android_app", request.headers["channel"])
+            assertContains(request.headers["User-Agent"].orEmpty(), "Android; userChannel:android_app")
+            assertEquals(expected, request.headers["phoneBrand"])
+            assertEquals("5", parseQueryString(request.body.toByteArray().decodeToString())["categoryCode"])
+            assertEquals(listOf("2345", "3456", "4567", "5678", "6789"), rows.map { it.deviceId })
+            assertEquals(listOf("洗衣机", "滚筒", "洗鞋机", "", ""), rows.map { it.categoryLabel })
+            assertEquals(listOf("00", "01", "01", "02", "0"), rows.map { it.categoryCode })
+        }
+    }
+
+    @Test fun reminderAloneKeepsAnExtraLocalDeviceWhenHistoryShrinks() = runBlocking {
+        latestUsed = """[
+            {"goodsId":"2345","goodsName":"A组团 9号","categoryCode":"00","available":true},
+            {"goodsId":"3456","goodsName":"A组团 10号","categoryCode":"01","available":true}
+        ]"""
+        signIn()
+        assertTrue(devices.none { it.isSaved })
+        repo.handle(PangguaiUiEvent.StartReminder("2345", true, 20))
+        latestUsed = """[{"goodsId":"3456","goodsName":"A组团 10号","available":true}]"""
+        detail = """{"goodsId":"2345","available":true}"""
+        repo = PangguaiRepository(api, secure, cache)
+        repo.handle(PangguaiUiEvent.Refresh)
+        assertEquals(listOf("2345", "3456"), devices.map { it.deviceId })
+        assertEquals(listOf("00", "01"), devices.map { it.categoryCode })
+        assertTrue(devices.first().isSaved)
+        assertFalse(devices.last().isSaved)
+        assertEquals(listOf("3456"), api.devices("fixture-session").map { it.deviceId })
+    }
+
+    @Test fun unknownHistoryNeedsDetailsButNeverInfersLaundryFromSkuNames() = runBlocking {
+        latestUsed = """[{"goodsId":"2345","categoryName":"滚筒","available":true}]"""
+        skus = { """[{"skuId":"1","name":"大物洗 60min","price":5,"unit":60}]""" }
+        for (response in listOf("""{"goodsId":"2345","categoryCode":"02"}""", """{"goodsId":"2345"}""")) {
+            detail = response
+            signIn()
+            val start = engine.requestHistory.size
+            repo.handle(PangguaiUiEvent.OpenCatalog("2345"))
+            repo.loadPendingCatalog()
+            val option = assertNotNull(assertIs<PangguaiUiState.Content>(repo.state.value).catalog).options.single()
+            assertFalse(option.supportsSinglePayment)
+            assertEquals("大物洗 60min", option.title)
+            assertTrue(option.durationText.isEmpty())
+            repo.handle(PangguaiUiEvent.SelectService(option))
+            repo.checkSelectedPrice(option)
+            assertEquals(listOf("/goods/normal/details", "/goods/normal/skus"),
+                engine.requestHistory.drop(start).map { it.url.encodedPath })
+        }
+    }
+
+    @Test fun knownDryerAndCodedWasherSkipCategoryRead() = runBlocking {
+        latestUsed = """[
+            {"goodsId":"2345","categoryName":"吹风机","available":true},
+            {"goodsId":"3456","categoryName":"波轮","categoryCode":"00","available":true}
+        ]"""
+        signIn()
+        val start = engine.requestHistory.size
+        skus = { """[{"skuId":"1","name":"左侧","price":1,"unit":10,
+            "extAttr":{"perPrice":[{"status":true,"time":2,"price":0.5}]}}]""" }
+        assertFalse(api.serviceOptions("fixture-session", devices.first()).options.single().supportsSinglePayment)
+        skus = { """[
+            {"skuId":"1","name":"筒自洁","price":0,"unit":5},
+            {"skuId":"2","name":"单脱水","price":1,"unit":10},
+            {"skuId":"3","name":"快速洗","price":3,"unit":20},
+            {"skuId":"4","name":"标准洗","price":4,"unit":35},
+            {"skuId":"5","name":"大物洗 60min","price":5,"unit":60}
+        ]""" }
+        val options = api.serviceOptions("fixture-session", devices.last()).options
+        assertEquals(listOf(false, true, true, true, true), options.map { it.supportsSinglePayment })
+        assertEquals("大物洗", options.last().title)
+        assertEquals("约 60 分钟", options.last().durationText)
+        assertEquals(listOf("/goods/normal/skus", "/goods/normal/skus"),
+            engine.requestHistory.drop(start).map { it.url.encodedPath })
+    }
+
+    @Test fun lateCatalogCannotChangeCategoryAfterDismissalAndRefresh() = runBlocking {
+        latestUsed = """[{"goodsId":"2345","available":true}]"""
+        detail = """{"goodsId":"2345","categoryCode":"00"}"""
+        signIn()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        skus = { started.complete(Unit); release.await(); "[]" }
+        repo.handle(PangguaiUiEvent.OpenCatalog("2345"))
+        withTimeout(5_000) {
+            val pending = launch { repo.loadPendingCatalog() }
+            try {
+                started.await()
+                repo.handle(PangguaiUiEvent.CloseCatalog)
+                latestUsed = """[{"goodsId":"2345","categoryCode":"01","available":true}]"""
+                repo.handle(PangguaiUiEvent.Refresh)
+            } finally {
+                release.complete(Unit)
+            }
+            pending.join()
+        }
+        assertEquals("01", devices.single().categoryCode)
+        assertNull(assertIs<PangguaiUiState.Content>(repo.state.value).catalog)
+    }
+
+    @Test fun scanCategorySurvivesSparseDetailsLinkAndRefresh() = runBlocking {
+        signIn()
+        scan(shortQr, ScanResult.NO_MATCH)
+        assertTrue(devices.single().isLocalOnly)
+        detail = """{"goodsId":"2345","available":true}"""
+        scan(shortQr, ScanResult.CODE_ONLY)
+        assertEquals("01", devices.single().categoryCode)
+        assertEquals("洗鞋机", devices.single().categoryLabel)
+        latestUsed = """[{"goodsId":"2345","categoryCode":"00","categoryName":"波轮"}]"""
+        repo.handle(PangguaiUiEvent.Refresh)
+        assertEquals("00", devices.single().categoryCode)
+        assertEquals("波轮", devices.single().categoryLabel)
+        latestUsed = """[{"goodsId":"2345","available":true}]"""
+        repo.handle(PangguaiUiEvent.Refresh)
+        assertEquals("00", devices.single().categoryCode)
     }
 
     @Test fun scanReportsFaultBeforeAvailabilityOrTimingAndRecoversOnRefresh() = runBlocking {
@@ -249,7 +385,8 @@ class PangguaiDeviceFlowTest {
         val paths = engine.requestHistory.drop(before).map { it.url.encodedPath }
         when (lookup) {
             null -> assertEquals(emptyList(), paths)
-            ScanResult.MATCH, ScanResult.ID_ONLY -> assertEquals(listOf(scanPath, "/goods/normal/details"), paths)
+            ScanResult.MATCH, ScanResult.ID_ONLY, ScanResult.CODE_ONLY ->
+                assertEquals(listOf(scanPath, "/goods/normal/details"), paths)
             else -> assertEquals(listOf(scanPath), paths)
         }
         assertNoRawQr(repo.state.value.toString())

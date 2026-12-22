@@ -73,8 +73,8 @@ internal class WasherQuote(
         if (!PangguaiQrParser.isDeviceId(goods)) return QuoteResult("设备编号无效，请重新扫码。")
         val device = read("goods/normal/details", mapOf("goodsId" to goods)) as? JsonObject
             ?: return QuoteResult("暂时无法核对设备，请稍后重试。")
-        val categoryCode = device.field("categoryCode")
-        if (device.field("goodsId") != goods || categoryCode !in setOf("00", "01") ||
+        val category = WasherCategory.fromCode(device.field("categoryCode"))
+        if (device.field("goodsId") != goods || category == null ||
             device.field("payment") != "before" || device.field("isBluetooth") !in listOf("0", "false", null)) {
             return QuoteResult("此设备暂不支持在线下单，请用支付宝扫码。")
         }
@@ -149,7 +149,7 @@ internal class WasherQuote(
             WasherPurchase(
                 deviceId = goods,
                 machineId = imei,
-                categoryCode = categoryCode!!,
+                categoryCode = category.code,
                 mode = mode,
                 items = fields.getValue("items"),
                 exclusions = fields.getValue("forbiddenPromotions"),
