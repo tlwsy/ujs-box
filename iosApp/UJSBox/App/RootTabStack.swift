@@ -1,0 +1,82 @@
+import SwiftUI
+@preconcurrency import UJSBoxShared
+
+struct RootTabStack: View {
+    @Environment(UjsSession.self) private var session
+    @Environment(DashboardSnapshot.self) private var dashboard
+    let registration: RootTabRegistration
+    let context: RootTabContext
+    let busVisible: Bool
+    @Binding var diagnosticsEntryEnabled: Bool
+    @Binding var showDiagnosticsSheet: Bool
+    @Binding var showAuthSheet: Bool
+
+    var body: some View {
+        let tab = registration.id
+        NavigationStack(path: Binding(
+            get: { session.paths[tab] ?? [] },
+            set: { session.paths[tab] = $0 }
+        )) {
+            registration.content(context)
+                .navigationTitle(registration.title)
+                .toolbar {
+                    authToolbarItem
+                    if registration.showsDiagnostics { diagnosticsToolbarItem }
+                }
+                .navigationDestination(for: UjsSession.ServiceRoute.self) { route in
+                    destination(route, in: tab)
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ route: UjsSession.ServiceRoute, in tab: UjsSession.AppTab) -> some View {
+        switch route {
+        case .mail:
+            MailView(model: session.mailViewModel, onLogin: { showAuthSheet = true })
+                .id(dashboard.activeScope)
+        case .volunteer:
+            VolunteerView(model: session.volunteerViewModel, onLogin: { showAuthSheet = true })
+                .id(dashboard.activeScope)
+        case .water, .laundry:
+            LifeTabView(tab: tab, route: route)
+                .navigationTitle(route == .water ? "趣智饮水" : "胖乖洗衣")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { diagnosticsToolbarItem }
+        case .bus:
+            BusTabView(isActive: busVisible && session.selectedTab == tab)
+                .navigationTitle("实时公交")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { diagnosticsToolbarItem }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var authToolbarItem: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("校内账号", systemImage: "person") {
+                guard !showDiagnosticsSheet else { return }
+                showAuthSheet = true
+            }
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 2.0).onEnded { _ in
+                    if !diagnosticsEntryEnabled {
+                        diagnosticsEntryEnabled = true
+                        showDiagnosticsSheet = true
+                    }
+                }
+            )
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var diagnosticsToolbarItem: some ToolbarContent {
+        if diagnosticsEntryEnabled {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(DiagnosticsSheetView.title, systemImage: DiagnosticsSheetView.symbol) {
+                    showDiagnosticsSheet = true
+                }
+            }
+        }
+    }
+}

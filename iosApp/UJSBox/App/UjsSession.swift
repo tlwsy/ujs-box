@@ -6,20 +6,13 @@ import UserNotifications
 @MainActor
 @Observable
 final class UjsSession {
-    enum AppTab: String, CaseIterable, Hashable {
-        case today = "今日"
-        case academic = "课表"
-        case services = "服务"
-        case me = "我的"
+    struct AppTab: Hashable, Sendable {
+        let key: String
 
-        var symbol: String {
-            switch self {
-            case .today: "sun.max"
-            case .academic: "calendar"
-            case .services: "square.grid.2x2"
-            case .me: "person.crop.circle"
-            }
-        }
+        static let today = Self(key: "today")
+        static let academic = Self(key: "academic")
+        static let services = Self(key: "services")
+        static let me = Self(key: "me")
     }
 
     enum ServiceRoute: String, Hashable {
@@ -87,13 +80,9 @@ final class UjsSession {
             PangguaiAlipayBridge.shared.handleOpenURL(url)
             return
         }
-        switch host {
-        case "today": open(.today)
-        case "academic", "schedule": open(.academic)
-        case "services", "portal": open(.services)
-        case "me": open(.me)
-        default:
-            guard let route = ServiceRoute(rawValue: host == "life" ? "water" : host) else { return }
+        if let tab = RootTabRegistration.resolve(host: host) {
+            open(tab)
+        } else if let route = ServiceRoute(rawValue: host == "life" ? "water" : host) {
             open(.services, route: route)
         }
     }
@@ -104,11 +93,7 @@ final class UjsSession {
         portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
         paths[tab] = route.map { [$0] } ?? []
         selectedTab = tab
-        if tab == .services && route == nil {
-            campusHubViewModel.search(query: "")
-        } else if tab == .academic {
-            academicViewModel.onEvent(event: AcademicUiEventSelectTab(tab: .timetable))
-        }
+        RootTabRegistration.all.first { $0.id == tab }?.onOpen(self, route)
     }
 
     func shutdown() {

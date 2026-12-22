@@ -39,6 +39,16 @@ final class NavigationUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["设备提醒"].waitForExistence(timeout: 10))
         app.buttons["关闭"].tap()
         XCTAssertTrue(app.buttons["扫码添加"].waitForExistence(timeout: 10))
+
+        // Switching tabs retains the service stack, including its current device page.
+        app.tabBars.buttons["我的"].tap()
+        XCTAssertTrue(app.buttons["今日首页卡片管理"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["服务"].tap()
+        XCTAssertTrue(app.buttons["设置提醒"].waitForExistence(timeout: 10))
+        app.segmentedControls.buttons["趣智饮水"].tap()
+        XCTAssertTrue(app.buttons["扫码绑定饮水机"].waitForExistence(timeout: 10))
+        app.segmentedControls.buttons["胖乖洗衣"].tap()
+        XCTAssertTrue(app.buttons["设置提醒"].waitForExistence(timeout: 10))
     }
 
     func testMe() {

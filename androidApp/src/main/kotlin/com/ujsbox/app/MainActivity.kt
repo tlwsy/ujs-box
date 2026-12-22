@@ -15,6 +15,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.ujsbox.app.design.UjsBoxTheme
+import com.ujsbox.app.ui.RootModels
 import com.ujsbox.app.ui.UjsBoxRootScreen
 import com.ujsbox.app.widget.TimetableWidgetStore
 import com.ujsbox.feature.academic.AcademicUiEvent
@@ -83,21 +84,24 @@ class MainActivity : ComponentActivity() {
             }
         })
 
+        val models = RootModels(
+            diagnosticLogStore = container.diagnosticLogStore,
+            remoteConfigStore = container.remoteConfigStore,
+            campusSessionClient = container.campusSessionClient,
+            campusAuthViewModel = campusAuthViewModel,
+            academicViewModel = academicViewModel,
+            hubViewModel = hubViewModel,
+            mailViewModel = mailViewModel,
+            volunteerViewModel = volunteerViewModel,
+            portalViewModel = portalViewModel,
+            pangguaiViewModel = pangguaiViewModel,
+            quzhiViewModel = quzhiViewModel,
+            busViewModel = busViewModel,
+        )
         setContent {
             UjsBoxTheme {
                 UjsBoxRootScreen(
-                    diagnosticLogStore = container.diagnosticLogStore,
-                    remoteConfigStore = container.remoteConfigStore,
-                    campusSessionClient = container.campusSessionClient,
-                    campusAuthViewModel = campusAuthViewModel,
-                    academicViewModel = academicViewModel,
-                    hubViewModel = hubViewModel,
-                    mailViewModel = mailViewModel,
-                    volunteerViewModel = volunteerViewModel,
-                    portalViewModel = portalViewModel,
-                    pangguaiViewModel = pangguaiViewModel,
-                    quzhiViewModel = quzhiViewModel,
-                    busViewModel = busViewModel,
+                    models = models,
                     initialRouteHost = deepLinkHost,
                     routeNonce = deepLinkNonce,
                 )

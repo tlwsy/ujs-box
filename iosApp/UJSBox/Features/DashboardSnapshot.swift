@@ -5,6 +5,8 @@ import SwiftUI
 @MainActor
 @Observable
 final class DashboardSnapshot {
+    var latestTodaySummary: TodayScheduleSummary?
+    var latestAcademicTermLabel = "当前学期"
     struct Load {
         let loading: Bool
         let refreshing: Bool
