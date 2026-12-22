@@ -54,6 +54,8 @@ import org.robolectric.annotation.GraphicsMode
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -79,6 +81,13 @@ class QuzhiReconcileUiTest {
         )
     }
 
+    private fun waitForText(text: String, substring: Boolean = false) {
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+    }
+
     @Test
     fun manualBindMasksInputSettlesZeroAndRechecksDelayedBill() {
         val nowMs = System.currentTimeMillis()
@@ -86,22 +95,23 @@ class QuzhiReconcileUiTest {
         val dealDate = chinaFormatter.format(Instant.ofEpochMilli(nowMs - 18_000L))
         val localOrderId = "12345678-1234-1234-1234-12345678a1b2"
         val vendorOrderNo = "202612220001"
-        var delayedCharge = false
+        val delayedCharge = AtomicBoolean(false)
 
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also { UjsBoxCache.Schema.create(it) }
         val cache = NamespacedCacheStore(driver)
         val secure = InMemorySecureStorage().also(::seedAccount)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val client = HttpClient(MockEngine { req ->
+            val charged = delayedCharge.get()
             val data = when (req.url.encodedPath) {
                 "/order/tcpDevice/query/rateOrder/using" ->
                     """{"snCode":"SN123456","orderNo":null,"isOwner":true,"state":0}"""
-                "/order/consumeOrder/result/query" -> if (delayedCharge) {
+                "/order/consumeOrder/result/query" -> if (charged) {
                     """{"orderNo":"$vendorOrderNo","deviceSnCode":"SN123456","orderAccountId":"fixture-acc","projectId":"fixture-proj","consumeMoney":180,"consumeDate":"$startDate","useTime":42}"""
                 } else {
                     """{"orderNo":"$vendorOrderNo","deviceSnCode":"SN123456","orderAccountId":"fixture-acc","projectId":"fixture-proj","consumeMoney":0,"consumeDate":"$startDate","useTime":42}"""
                 }
-                "/order/query/account/bill/list" -> if (delayedCharge) {
+                "/order/query/account/bill/list" -> if (charged) {
                     """[{"consumeBillDTO":{"orderNo":"$vendorOrderNo","deviceSnCode":"SN123456","consumeMoney":"0.18","consumeDate":"$startDate","dealDate":"$dealDate","settled":true,"useTime":42}}]"""
                 } else {
                     """[{"consumeBillDTO":{"orderNo":"$vendorOrderNo","deviceSnCode":"SN123456","consumeMoney":"0.00","consumeDate":"$startDate","dealDate":"$dealDate","settled":true,"useTime":42}}]"""
@@ -139,6 +149,7 @@ class QuzhiReconcileUiTest {
             composeRule.waitForIdle()
 
             // Full local UUID is masked; structured reason and manual bind card are shown.
+            waitForText(WaterRecoveryReason.MISSING_BINDING.message)
             composeRule.onNodeWithText(localOrderId, substring = true).assertDoesNotExist()
             composeRule.onNodeWithText("订单 ••••a1b2").assertIsDisplayed()
             composeRule.onNodeWithText(WaterRecoveryReason.MISSING_BINDING.message).assertIsDisplayed()
@@ -153,7 +164,7 @@ class QuzhiReconcileUiTest {
                 .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
             composeRule.onNodeWithText("已输入 12 位数字，提交或离开后自动清空").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithText("绑定订单号并核对").performScrollTo().assertIsEnabled().performClick()
-            composeRule.waitForIdle()
+            waitForText("已结算 · ¥0.00", substring = true)
             composeRule.onNodeWithText(vendorOrderNo, substring = true).assertDoesNotExist()
 
             // Real QuzhiWaterGateway.bindOrder settles zero bill with duration backfilled and masked order ID.
@@ -164,9 +175,9 @@ class QuzhiReconcileUiTest {
             composeRule.onNodeWithText(localOrderId, substring = true).assertDoesNotExist()
 
             // Explicit zero-amount recheck button triggers a real live lookup and updates charge when delayed bill lands.
-            delayedCharge = true
+            delayedCharge.set(true)
             composeRule.onNodeWithText("再次核对账单").performClick()
-            composeRule.waitForIdle()
+            waitForText("已结算 · ¥0.18", substring = true)
 
             composeRule.onAllNodesWithText("已结算 · ¥0.18", substring = true).onFirst().assertIsDisplayed()
             composeRule.onNodeWithText("已收到停水回执，结算完成").assertIsDisplayed()
@@ -182,7 +193,7 @@ class QuzhiReconcileUiTest {
         val nowMs = System.currentTimeMillis()
         val startedMs = nowMs - 20 * 60_000L
         val localOrderId = "abcdef01-2345-6789-abcd-ef0123459988"
-        var usingQueries = 0
+        val usingQueries = AtomicInteger(0)
 
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also { UjsBoxCache.Schema.create(it) }
         val cache = NamespacedCacheStore(driver)
@@ -191,7 +202,7 @@ class QuzhiReconcileUiTest {
         val client = HttpClient(MockEngine { req ->
             val data = when (req.url.encodedPath) {
                 "/order/tcpDevice/query/rateOrder/using" -> {
-                    usingQueries++
+                    usingQueries.incrementAndGet()
                     """{"snCode":"SN998877","orderNo":null,"isOwner":true,"state":0}"""
                 }
                 "/order/query/account/bill/list" -> "[]"
@@ -229,9 +240,10 @@ class QuzhiReconcileUiTest {
             composeRule.waitForIdle()
 
             // Initial reconcile finds idle + empty bill after >15 min -> canArchive = true.
+            waitForText(WaterRecoveryReason.BILL_NOT_FOUND.message)
             composeRule.onNodeWithText(WaterRecoveryReason.BILL_NOT_FOUND.message).assertIsDisplayed()
             composeRule.onNodeWithText("我已在趣智确认完成，归档记录").performScrollTo().assertIsDisplayed().performClick()
-            composeRule.waitForIdle()
+            waitForText("确认已在趣智小程序核实？")
 
             // Confirmation dialog opens; Cancel keeps the session in ReconcilingUnsettled.
             composeRule.onNodeWithText("确认已在趣智小程序核实？").assertIsDisplayed()
@@ -241,13 +253,13 @@ class QuzhiReconcileUiTest {
             composeRule.onNodeWithText(WaterRecoveryReason.BILL_NOT_FOUND.message).performScrollTo().assertIsDisplayed()
 
             // Re-open and confirm -> triggers live recheck and archives to Idle.
-            val queriesBeforeConfirm = usingQueries
+            val queriesBeforeConfirm = usingQueries.get()
             composeRule.onNodeWithText("我已在趣智确认完成，归档记录").performScrollTo().performClick()
-            composeRule.waitForIdle()
+            waitForText("确认已在趣智小程序核实？")
             composeRule.onNodeWithText("已官方核实并归档").performClick()
-            composeRule.waitForIdle()
+            waitForText("扫码绑定饮水机")
 
-            assertTrue("Expected live recheck before archive", usingQueries > queriesBeforeConfirm)
+            assertTrue("Expected live recheck before archive", usingQueries.get() > queriesBeforeConfirm)
             composeRule.onAllNodesWithText("扫码绑定饮水机").onFirst().assertIsDisplayed()
         } finally {
             scope.cancel()
