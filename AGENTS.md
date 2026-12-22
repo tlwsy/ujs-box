@@ -83,10 +83,14 @@
 
 ### 7.1 角色分工
 - **Gemini (Neon) [Orchestrator & UI/UX]**：唯一面向用户的交互窗口。负责需求拆解、任务分派、双端原生 UI 实现（SwiftUI Liquid Glass / Compose Material 3）、壳工程路由与界面集成验收。
-- **GPT-6.2 Astra [Core & Security]**：负责所有非 UI 的重型与防御性编码，包括 KMP 共享业务层、网络与校内鉴权（CAS/WebVPN）、控水状态机（云端主通道与 BLE 弱网兜底）、加密存储基础设施、领域错误处理以及可选轻量配置服务。
+- **GPT-6.3 Astra [Core & Security]**（Orca `codex`，模型 `gpt-6.3-astra`）：负责所有非 UI 的重型与防御性编码，包括 KMP 共享业务层、网络与校内鉴权（CAS/WebVPN）、控水/洗衣状态机与交易链路（含 BLE 弱网兜底）、加密存储基础设施、领域错误处理、测试/CI 基础设施以及可选轻量配置服务。
 - **Gemini Hydrogen [Fast Worker]**：不主动发起任务，仅响应 Neon 的定向指派，负责样板代码生成、单元测试补充、文档维护及 `DESIGN.md` 合规性快检。
 
-### 7.2 标准协作流（每次新功能开发必须遵循）
+### 7.2 默认自动派发原则（重要）
+- **本仓库默认启用 Orca 多 Agent 协同**：凡任务涉及 Astra 职责域（KMP 共享层、网络/鉴权、控水与第三方协议/状态机、安全存储、跨端测试与 CI 链路等），Neon **必须默认通过 Orca 主动派发给 Astra（`codex` / `gpt-6.3-astra`），无需等待用户每次额外点名**；不得因通用保守策略而越界由 Neon 单人包揽。
+- **目标导向派发**：派发给 Astra 时应明确业务目标、验收标准、接口契约与安全/设计红线（`AGENTS.md` / `DESIGN.md`），不强行规定底层实现细节。
+
+### 7.3 标准协作流（新功能开发与跨层重构必须遵循）
 1. **需求与契约对齐（Neon -> Astra）**：
    - Neon 根据用户需求，定义页面所需的状态覆盖（核心四态及该模块适用的 `VpnConflict` / `Maintenance` 特殊态）与交互事件，向 Astra 提出契约需求。
    - Astra 在共享业务层的领域/展示状态层中定义不可变 `UiState`、`UiEvent` 与 `ViewModel` 签名（符合 SKIE 导出规范），**锁定契约**。
