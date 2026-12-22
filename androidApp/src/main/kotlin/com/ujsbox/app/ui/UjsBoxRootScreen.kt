@@ -1,5 +1,7 @@
 package com.ujsbox.app.ui
 
+import com.ujsbox.app.ui.academic.timetable.AcademicScreen
+
 import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager

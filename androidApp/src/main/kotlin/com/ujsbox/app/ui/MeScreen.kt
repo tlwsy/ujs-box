@@ -23,6 +23,8 @@ import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
+import com.ujsbox.app.ui.academic.grades.formatGpaValue
+import com.ujsbox.app.ui.academic.grades.formatGradeCredits
 import com.ujsbox.feature.academic.AcademicUiState
 import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.mail.MailViewModel
