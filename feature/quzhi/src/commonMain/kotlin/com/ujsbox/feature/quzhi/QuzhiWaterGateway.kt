@@ -161,8 +161,6 @@ class QuzhiWaterGateway(
         val receipt = binding(s)
         val attempted = cache.read(quzhi, "start-attempt") == s.orderId
         val cloud = s.channel == WaterChannel.CLOUD_4G
-        if (receipt == null && !attempted && manual == null)
-            return unresolved(WaterRecoveryReason.MISSING_BINDING, "missing_start_attempt", cloud)
         // The BLE journal has to drain even when the cloud status probe times out or still says running.
         if (!cloud && receipt != null) flushBle(s, receipt.vendor)?.let { return it }
         val status = api.post("order/tcpDevice/query/rateOrder/using", auth, mapOf("xfModel" to "0", "snCode" to s.deviceId))
@@ -170,18 +168,20 @@ class QuzhiWaterGateway(
         if (active == null && status != JsonNull) return mismatch()
         val running = active?.vendorNumber()
         val owner = active?.text("isOwner")
-        if (active != null && (!active.matchesContext(s, auth) ||
-                (active.hasValue("isOwner") && owner !in listOf("true", "false")))) return mismatch()
-        val idle = active?.get("orderNo") == JsonNull && (owner == "true" || active.text("state") == "0") &&
-            (!active.hasValue("state") || active.text("state") == "0")
-        // A number copied from another use of the same device must not displace a potentially live order.
-        if (manual != null && !idle)
-            return unresolved(WaterRecoveryReason.ACTIVE_ORDER, "manual_binding_requires_idle")
-        if (running == null && active?.hasValue("state") == true && active.text("state") != "0")
+        val replacement = running != null && owner == "false" && running != receipt?.vendor && running != manual
+        if (active != null) {
+            // A replacement belongs to another account. Only its device identity is relevant here.
+            val matches = if (replacement) active.matchesDeviceSerial(s) else active.matchesContext(s, auth)
+            if (!matches || (active.hasValue("isOwner") && owner !in listOf("true", "false"))) return mismatch()
+        }
+        if (active?.hasValue("state") == true && active.text("state") != "0" &&
+            (running == null || active.text("state") != "1"))
             return unresolved(WaterRecoveryReason.ACTIVE_ORDER, "active_order_unknown")
-        if (running != null && (owner != "false" || running == receipt?.vendor || running == manual)) {
-            if ((receipt == null && !attempted) || owner != "true" || !active.hasDevice() || (receipt != null && running != receipt.vendor) ||
-                claimed(s, running))
+        // A successful null, {}, or null orderNo means idle. A different user's order also ends
+        // our use, but only if its number is distinct from any known or manually entered order.
+        if (running != null && !replacement) {
+            if (manual != null || (receipt == null && !attempted) || owner != "true" || !active.hasDevice() ||
+                (receipt != null && running != receipt.vendor) || claimed(s, running))
                 return unresolved(WaterRecoveryReason.ACTIVE_ORDER, "active_order_mismatch")
             if (receipt == null) {
                 bind(s, running, waterMonth(now()))
@@ -196,7 +196,15 @@ class QuzhiWaterGateway(
         var candidate: JsonObject? = null
         if (receipt == null && manual == null) {
             log("missing_binding_using_not_owner")
-            if (s.startedAtEpochMillis <= 0) return unresolved(WaterRecoveryReason.MISSING_BINDING, "missing_start_time", cloud)
+            // Only reached after a fresh successful usage query established this user is no longer running.
+            // Neither an old snapshot nor a missing start journal can safely identify a historical bill.
+            fun unmatched(reason: WaterRecoveryReason, code: String): WaterReply {
+                val archive = cloud && reason.allowsUnmatchedArchive &&
+                    cache.read(quzhi, "pending-settlement") in listOf(null, "null")
+                return unresolved(reason, code, bind = cloud, archive = archive)
+            }
+            if (!attempted) return unmatched(WaterRecoveryReason.MISSING_BINDING, "missing_start_attempt")
+            if (s.startedAtEpochMillis <= 0) return unmatched(WaterRecoveryReason.MISSING_BINDING, "missing_start_time")
             if (!s.matchesStart(s.startedAtEpochMillis, at)) return mismatch(cloud)
             bills = api.bills(auth, s, s.billingMonths(at, null))
             val matches = mutableListOf<JsonObject>()
@@ -206,13 +214,8 @@ class QuzhiWaterGateway(
                 val resolved = api.withOrderNumber(bill, auth, s)
                 if (!claimed(s, resolved.text("orderNo") ?: return mismatch(cloud))) matches.add(resolved)
             }
-            if (matches.size > 1) return unresolved(WaterRecoveryReason.AMBIGUOUS, "bill_window_ambiguous", cloud)
-            candidate = matches.singleOrNull()
-            if (candidate == null) {
-                val archive = idle && cloud && at - s.startedAtEpochMillis >= 15 * 60_000L &&
-                    cache.read(quzhi, "pending-settlement") in listOf(null, "null")
-                return unresolved(WaterRecoveryReason.BILL_NOT_FOUND, "bill_window_no_match", cloud, archive)
-            }
+            if (matches.size > 1) return unmatched(WaterRecoveryReason.AMBIGUOUS, "bill_window_ambiguous")
+            candidate = matches.singleOrNull() ?: return unmatched(WaterRecoveryReason.BILL_NOT_FOUND, "bill_window_no_match")
         }
         val vendor = receipt?.vendor ?: manual ?: candidate?.text("orderNo") ?: return mismatch(cloud)
         if (running == vendor || claimed(s, vendor)) return mismatch()
@@ -223,12 +226,12 @@ class QuzhiWaterGateway(
             bills = null // Upload may have changed the bill.
             candidate = null
         }
-        return verifyReceipt(s, auth, vendor, manual != null, binding(s), candidate, bills, idle, at)
+        return verifyReceipt(s, auth, vendor, manual != null, binding(s), candidate, bills, at)
     }
 
     private suspend fun verifyReceipt(
         s: WaterSessionSnapshot, auth: LoginSession, vendor: String, manual: Boolean, receipt: Binding?,
-        candidate: JsonObject?, bills: List<JsonObject>?, idle: Boolean, at: Long
+        candidate: JsonObject?, bills: List<JsonObject>?, at: Long
     ): WaterReply {
         val data = api.post("order/consumeOrder/result/query", auth, mapOf("snCode" to s.deviceId, "orderNo" to vendor))
         val result = data as? JsonObject
@@ -261,12 +264,12 @@ class QuzhiWaterGateway(
             bind(s, vendor, waterMonth(date ?: waterDate(bill?.text("consumeDate")) ?: at))
             log(if (manual) "manual_order_bound" else "bill_order_bound")
         }
-        return settlement(s, result, bill, rows, idle, auth, at)
+        return settlement(s, result, bill, rows, auth, at)
     }
 
     private fun settlement(
         s: WaterSessionSnapshot, result: JsonObject?, bill: JsonObject?, rows: List<JsonObject>,
-        idle: Boolean, auth: LoginSession, at: Long
+        auth: LoginSession, at: Long
     ): WaterReply {
         val direct = probeMoney(result?.text("consumeMoney"), false)
         val billed = probeMoney(bill?.text("consumeMoney"), true)
@@ -280,12 +283,12 @@ class QuzhiWaterGateway(
             billed == MoneyProbe.Unknown && bill?.hasValue("consumeMoney") == true -> return mismatch()
             billed == MoneyProbe.KnownZero && direct == MoneyProbe.KnownZero && bill != null && s.chargeFen == 0L &&
                 confirmedZeroBill(bill, at) -> 0L
-            direct == MoneyProbe.KnownZero && bill == null && idle &&
+            direct == MoneyProbe.KnownZero && bill == null &&
                 result?.text("orderAccountId") == auth.accountId && s.chargeFen == 0L &&
                 waterDate(result.text("consumeDate"))?.let { s.startedAtEpochMillis == 0L || s.matchesStart(it, at) } == true &&
                 rows.none { it.text("orderNo") == null && (it.matchesDevice(s) || !it.hasDevice()) } -> {
                 // A genuine zero-use order may never create a bill. Require two separated, successful
-                // account/device/order probes, explicit idle and no placeholder ever seen, even after restart.
+                // account/device/order probes, confirmed end of use and no placeholder ever seen, even after restart.
                 val seen = cache.read(quzhi, evidence)
                 val first = seen?.toLongOrNull()
                 if (first == null || at - first < 30_000L || (at - first > 86_400_000L && s.phase != WaterPhase.SETTLED)) {

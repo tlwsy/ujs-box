@@ -13,15 +13,20 @@ enum class WaterPhase { STARTING, DISPENSING, STOPPING, RECONCILING, SETTLED }
 )
 @Serializable data class WaterDeviceSummary(val deviceId: String, val name: String)
 enum class WaterRecoveryReason(val message: String, val nextStep: String) {
-    MISSING_BINDING("缺少趣智订单号，无法自动定位本次用水", "请在趣智小程序核实本次用水记录，输入对应的官方订单号。"),
-    BILL_NOT_FOUND("尚未找到本次用水的消费账单", "账单可能延迟生成，请稍后重试或输入趣智官方订单号。"),
-    AMBIGUOUS("同一时段有多笔可能的用水记录", "请按设备和开始时间核实本次记录，输入对应的趣智官方订单号。"),
+    MISSING_BINDING("缺少趣智订单号，无法自动定位本次用水", "可输入趣智官方订单号核对。没有订单号时，请在趣智小程序确认本次用水已结束且无未结费用，再选择归档。"),
+    BILL_NOT_FOUND("尚未找到本次用水的消费账单", "可稍后重试或输入趣智官方订单号。若已在趣智小程序确认本次用水已结束且无未结费用，可选择归档。"),
+    AMBIGUOUS("同一时段有多笔可能的用水记录", "请按设备和时间核实后输入趣智官方订单号，或在趣智小程序确认本次用水已结束且无未结费用后选择归档。"),
     WAITING_BILL("趣智尚未确认最终费用", "请稍后重新核对，预扣金额和余额不能作为结算依据。"),
     ZERO_PENDING("费用暂为零，仍需确认是否扣费", "请至少等待 30 秒再核对，避免把延迟到账的消费误记为零。"),
     FIELD_MISMATCH("趣智回执与本次用水信息不符或字段不完整", "请核实原账号、设备和订单号后重试，仍有异常请联系趣智客服。"),
     ACTIVE_ORDER("设备仍在使用或订单归属未确认", "请检查设备是否停水，必要时按机身停止键，再重新核对。"),
     QUERY_FAILED("本次核对未完成", "请检查网络和趣智登录状态，使用原账号重试。"),
 }
+
+/** An unmatched local order can be archived. A known vendor charge still needs reconciliation. */
+internal val WaterRecoveryReason?.allowsUnmatchedArchive: Boolean
+    get() = this == WaterRecoveryReason.MISSING_BINDING || this == WaterRecoveryReason.BILL_NOT_FOUND ||
+        this == WaterRecoveryReason.AMBIGUOUS
 
 sealed interface WaterSessionUiState {
     data object Loading : WaterSessionUiState

@@ -552,8 +552,8 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
                     title = { Text("确认已在趣智小程序核实？") },
                     text = {
                         Text(
-                            "请确认您已在趣智官方小程序看到设备已停水、本次用水已结束且无未结费用。" +
-                                "确认后将立即再次联机重查；若仍确认设备空闲且无匹配账单，将归档本次未匹配记录并返回设备列表。",
+                            "请确认您已在趣智官方小程序确认本次用水已结束且无未结费用。" +
+                                "确认后将立即联网重查；若查到对应账单将自动完成结算，否则归档本次本地记录并返回设备列表。",
                         )
                     },
                     confirmButton = {
@@ -675,6 +675,46 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
                         }
                     }
 
+                    if (current.canArchive) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = UjsRadius.cardShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(UjsSpacing.lg),
+                                verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+                            ) {
+                                Text(
+                                    text = "已在趣智确认完成？",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "本次用水已不在设备上运行。若您已在趣智官方小程序确认结束且无未结费用，可归档本地核对记录并恢复使用。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.onEvent(
+                                            WaterSessionUiEvent.RequestArchive(current.session.orderId),
+                                        )
+                                    },
+                                    shape = UjsRadius.capsuleShape,
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                ) {
+                                    Text("我已在趣智确认完成，归档记录")
+                                }
+                            }
+                        }
+                    }
+
                     if (current.canBindOrder) {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -737,46 +777,6 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
                                         .defaultMinSize(minHeight = UjsTouchTarget.minimum),
                                 ) {
                                     Text("绑定订单号并核对")
-                                }
-                            }
-                        }
-                    }
-
-                    if (current.canArchive) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = UjsRadius.cardShape,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(UjsSpacing.lg),
-                                verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
-                            ) {
-                                Text(
-                                    text = "无法自动匹配时的人工处理",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = "订单已超过 15 分钟且当前确认设备空闲、未查到消费账单。若您已在趣智官方小程序确认停水并完成结算，可归档本次未匹配记录。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                OutlinedButton(
-                                    onClick = {
-                                        viewModel.onEvent(
-                                            WaterSessionUiEvent.RequestArchive(current.session.orderId),
-                                        )
-                                    },
-                                    shape = UjsRadius.capsuleShape,
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error,
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                                ) {
-                                    Text("我已在趣智确认完成，归档记录")
                                 }
                             }
                         }

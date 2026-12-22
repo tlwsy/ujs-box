@@ -59,8 +59,10 @@ internal fun JsonObject.vendorNumber(): String? {
     return number
 }
 internal fun JsonObject.hasDevice() = hasValue("deviceSnCode") || hasValue("snCode")
+internal fun JsonObject.matchesDeviceSerial(session: WaterSessionSnapshot): Boolean =
+    listOf("snCode", "deviceSnCode").all { !hasValue(it) || text(it) == session.deviceId }
 internal fun JsonObject.matchesContext(session: WaterSessionSnapshot, auth: LoginSession): Boolean =
-    listOf("snCode", "deviceSnCode").all { !hasValue(it) || text(it) == session.deviceId } &&
+    matchesDeviceSerial(session) &&
         listOf("accountId", "orderAccountId", "sourceAccountId").all { !hasValue(it) || text(it) == auth.accountId } &&
         listOf("projectId", "sourceProjectId").all { !hasValue(it) || text(it) == auth.projectId }
 
@@ -82,7 +84,7 @@ internal suspend fun QzxyCloudClient.bills(
 }.distinct()
 
 internal fun JsonObject.matchesDevice(session: WaterSessionSnapshot): Boolean {
-    if (hasDevice()) return listOf("snCode", "deviceSnCode").all { !hasValue(it) || text(it) == session.deviceId }
+    if (hasDevice()) return matchesDeviceSerial(session)
     val name = session.deviceName.trim().takeIf { it.isNotEmpty() } ?: return false
     val description = text("description")?.replace('：', ':')?.substringAfter(':')?.trim()
     return (text("deviceName")?.trim() ?: description) == name

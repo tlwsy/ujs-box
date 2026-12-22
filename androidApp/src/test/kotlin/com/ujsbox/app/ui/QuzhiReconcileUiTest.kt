@@ -148,13 +148,14 @@ class QuzhiReconcileUiTest {
             }
             composeRule.waitForIdle()
 
-            // Full local UUID is masked; structured reason and manual bind card are shown.
+            // Full local UUID is masked; structured reason, immediate legacy archive, and manual bind card are shown.
             waitForText(WaterRecoveryReason.MISSING_BINDING.message)
             composeRule.onNodeWithText(localOrderId, substring = true).assertDoesNotExist()
             composeRule.onNodeWithText("订单 ••••a1b2").assertIsDisplayed()
             composeRule.onNodeWithText(WaterRecoveryReason.MISSING_BINDING.message).assertIsDisplayed()
             composeRule.onNodeWithText(WaterRecoveryReason.MISSING_BINDING.nextStep).assertIsDisplayed()
             composeRule.onNodeWithText("1号饮水机 · SN123456").assertIsDisplayed()
+            composeRule.onNodeWithText("我已在趣智确认完成，归档记录").performScrollTo().assertIsDisplayed()
 
             // Enter vendor order number -> Password semantics + obfuscated in UI, button enables.
             composeRule.onNodeWithText("绑定订单号并核对").performScrollTo().assertIsNotEnabled()
@@ -191,7 +192,7 @@ class QuzhiReconcileUiTest {
     @Test
     fun archiveFlowCancelsAndConfirmsWithLiveGatewayRecheck() {
         val nowMs = System.currentTimeMillis()
-        val startedMs = nowMs - 20 * 60_000L
+        val startedMs = nowMs - 20_000L
         val localOrderId = "abcdef01-2345-6789-abcd-ef0123459988"
         val usingQueries = AtomicInteger(0)
 
@@ -203,7 +204,7 @@ class QuzhiReconcileUiTest {
             val data = when (req.url.encodedPath) {
                 "/order/tcpDevice/query/rateOrder/using" -> {
                     usingQueries.incrementAndGet()
-                    """{"snCode":"SN998877","orderNo":null,"isOwner":true,"state":0}"""
+                    """{}"""
                 }
                 "/order/query/account/bill/list" -> "[]"
                 else -> error("Unexpected path: ${req.url.encodedPath}")

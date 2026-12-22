@@ -199,8 +199,7 @@ class WaterSessionController(
                             // A stale dialog is never sufficient. Re-run all checks under the same order lock.
                             screen.value = WaterSessionUiState.ReconcilingUnsettled(active, null)
                             val fresh = boundedReply { gateway.lookup(active) }
-                            if (fresh is WaterReply.Unconfirmed && fresh.canArchive &&
-                                fresh.reason == WaterRecoveryReason.BILL_NOT_FOUND) {
+                            if (fresh is WaterReply.Unconfirmed && fresh.canArchive && fresh.reason.allowsUnmatchedArchive) {
                                 cache.write(quzhi, "water-archive-${active.orderId}", Json.encodeToString(active))
                                 cache.write(quzhi, "water-session", "null")
                                 session = null
@@ -263,7 +262,7 @@ class WaterSessionController(
             diagnostics?.record("QuzhiWater", "pending_${reason?.name?.lowercase() ?: "unconfirmed"}", DiagnosticLogLevel.WARN)
             screen.value = WaterSessionUiState.ReconcilingUnsettled(
                 unresolved, failure?.error ?: DomainError.ParseFailure("回执与当前订单不匹配"),
-                reason, failure?.canBindOrder == true, failure?.canArchive == true
+                reason, failure?.canBindOrder == true, failure?.canArchive == true && reason.allowsUnmatchedArchive
             )
         } else {
             save(next)

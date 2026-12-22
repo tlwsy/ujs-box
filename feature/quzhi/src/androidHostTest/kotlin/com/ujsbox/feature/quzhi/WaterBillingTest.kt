@@ -40,6 +40,7 @@ private class WaterFixture {
         WaterStopTrigger.UNKNOWN, 0, 0, Instant.parse("2026-01-31T15:59:54Z").toEpochMilliseconds(), "东楼一层")
     var nowMs = session.startedAtEpochMillis + 19_000L
     var using = idle
+    var usingEnvelope: String? = null
     var direct = result()
     var start = "null"
     var startResult = receipt
@@ -60,6 +61,7 @@ private class WaterFixture {
             "/order/tcpDevice/downRate/rateOrder" -> start
             "/order/tcpDevice/query/downRateResult" -> startResult
             "/order/tcpDevice/query/rateOrder/using" -> {
+                usingEnvelope?.let { return@MockEngine respond(it) }
                 if (occupied) return@MockEngine respond("""{"success":false,"errorCode":307,"data":$using}""")
                 using
             }
@@ -209,7 +211,7 @@ class WaterBillingTest {
         val controller = controller()
         val pending = controller.pending(WaterRecoveryReason.AMBIGUOUS)
         assertTrue(pending.canBindOrder)
-        assertFalse(pending.canArchive)
+        assertTrue(pending.canArchive)
         assertNull(cache.read(quzhi, "vendor-order"))
         val bind = WaterSessionUiEvent.BindVendorOrder(session.orderId, " $vendor ")
         assertFalse(bind.toString().contains(vendor))
@@ -263,7 +265,7 @@ class WaterBillingTest {
         assertEquals(4, assertIs<WaterReply.Settled>(lookup()).chargeFen)
     }
 
-    @Test fun noBillZeroRequiresTwoSeparatedSuccessfulProbesAndExplicitIdle() = waterTest {
+    @Test fun noBillZeroRequiresTwoSeparatedSuccessfulProbesAndConfirmedEndOfUse() = waterTest {
         saveBinding()
         failure = "/bill/list"
         assertEquals(WaterRecoveryReason.QUERY_FAILED, assertIs<WaterReply.Unconfirmed>(lookup()).reason)
@@ -273,9 +275,9 @@ class WaterBillingTest {
         nowMs += 29_000
         assertIs<WaterReply.Unconfirmed>(lookup())
         nowMs += 1_000
-        using = "{}"
+        using = """{"state":1}"""
         assertIs<WaterReply.Unconfirmed>(lookup())
-        using = idle
+        using = "{}"
         failure = "/result/query"
         assertIs<WaterReply.Unconfirmed>(lookup())
         failure = ""
@@ -336,7 +338,7 @@ class WaterBillingTest {
         val controller = controller(old)
         val missing = controller.pending(WaterRecoveryReason.MISSING_BINDING)
         assertTrue(missing.canBindOrder)
-        assertFalse(missing.canArchive)
+        assertTrue(missing.canArchive)
         controller.dispatch(WaterSessionUiEvent.BindVendorOrder(old.orderId, vendor))
         controller.state.first { it is WaterSessionUiState.Settled }
         assertReadOnly()
@@ -379,14 +381,14 @@ class WaterBillingTest {
         assertReadOnly()
     }
 
-    @Test fun archiveUnavailableForRecentBusyFailedOrBleOrders() = waterTest {
-        assertFalse(assertIs<WaterReply.Unconfirmed>(lookup()).canArchive)
-        nowMs += 20 * 60_000
-        using = """{"orderNo":"$other","isOwner":false}"""
-        assertFalse(assertIs<WaterReply.Unconfirmed>(lookup()).canArchive)
-        using = "null"
-        assertFalse(assertIs<WaterReply.Unconfirmed>(lookup()).canArchive)
-        using = idle
+    @Test fun recentOrderAllowsArchiveOnlyAfterSuccessfulUsageAndBillQueries() = waterTest {
+        for (status in listOf("null", "{}", """{"orderNo":null}""", idle,
+                """{"orderNo":"$other","isOwner":false,"state":1,"snCode":"$device","accountId":"replacement"}""")) {
+            using = status
+            val pending = assertIs<WaterReply.Unconfirmed>(lookup())
+            assertEquals(WaterRecoveryReason.BILL_NOT_FOUND, pending.reason)
+            assertTrue(pending.canArchive, status)
+        }
         failure = "/bill/list"
         assertFalse(assertIs<WaterReply.Unconfirmed>(lookup()).canArchive)
         failure = ""
@@ -434,7 +436,7 @@ class WaterBillingTest {
     @Test fun manualBindingCannotResolveLegacyOrderWithUnknownOrBusyDevice() = waterTest {
         val old = session.copy(startedAtEpochMillis = 0, deviceName = "")
         jan = "[${bill()}]"
-        for (status in listOf("null", "{}", """{"orderNo":"$other","isOwner":false}""", running)) {
+        for (status in listOf("""{"state":1}""", """{"orderNo":"$other"}""", """{"orderNo":"$vendor","isOwner":false}""", running)) {
             using = status
             val pending = assertIs<WaterReply.Unconfirmed>(gateway.bindOrder(old, vendor))
             assertEquals(WaterRecoveryReason.ACTIVE_ORDER, pending.reason)
@@ -475,7 +477,6 @@ class WaterBillingTest {
     }
 
     @Test fun newBillDuringArchiveConfirmationAlwaysWins() = waterTest {
-        nowMs += 20 * 60_000
         val controller = controller()
         assertTrue(controller.pending(WaterRecoveryReason.BILL_NOT_FOUND).canArchive)
         controller.dispatch(WaterSessionUiEvent.RequestArchive(session.orderId))
@@ -483,6 +484,149 @@ class WaterBillingTest {
         controller.dispatch(WaterSessionUiEvent.ConfirmArchive(session.orderId, true))
         controller.state.first { it is WaterSessionUiState.Settled }
         assertNull(cache.read(quzhi, "water-archive-${session.orderId}"))
+        assertReadOnly()
+    }
+
+    @Test fun legacyWithoutAttemptCanArchiveAfterTwoOnlineChecksWithoutGuessingABill() = waterTest {
+        cache.write(quzhi, "start-attempt", "unrelated")
+        val old = session.copy(startedAtEpochMillis = 0, deviceName = "")
+        jan = "[${bill()}]"
+        using = "null"
+        val controller = controller(old)
+        val missing = controller.pending(WaterRecoveryReason.MISSING_BINDING)
+        assertEquals(1, paths.count { it.endsWith("/using") })
+        assertTrue(missing.canArchive && missing.canBindOrder)
+        val confirm = WaterSessionUiEvent.ConfirmArchive(old.orderId, true)
+        controller.dispatch(confirm)
+        controller.dispatch(WaterSessionUiEvent.RequestArchive(old.orderId))
+        controller.dispatch(WaterSessionUiEvent.ConfirmArchive(old.orderId, false))
+        assertEquals(missing, controller.state.value)
+        assertNull(cache.read(quzhi, "water-archive-${old.orderId}"))
+        using = "{}"
+        controller.dispatch(WaterSessionUiEvent.RequestArchive(old.orderId))
+        controller.dispatch(confirm)
+        controller.state.first { it is WaterSessionUiState.Idle }
+        assertEquals(2, paths.size)
+        assertTrue(paths.all { it.endsWith("/using") })
+        assertEquals(old, Json.decodeFromString<WaterSessionSnapshot>(cache.read(quzhi, "water-archive-${old.orderId}")!!))
+        assertEquals("null", cache.read(quzhi, "water-session"))
+        assertContains(logs.exportText(), "missing_start_attempt")
+        assertReadOnly()
+    }
+
+    @Test fun missingAttemptStillChecksUsingEvenForTimestampedOrders() = waterTest {
+        cache.write(quzhi, "start-attempt", "unrelated")
+        using = running
+        assertFalse(assertIs<WaterReply.Unconfirmed>(lookup()).canArchive)
+        failure = "/using"
+        assertEquals(WaterRecoveryReason.QUERY_FAILED, assertIs<WaterReply.Unconfirmed>(lookup()).reason)
+        failure = ""
+        using = """{"orderNo":"$other","isOwner":false}"""
+        assertTrue(assertIs<WaterReply.Unconfirmed>(lookup()).canArchive)
+        assertEquals(3, paths.count { it.endsWith("/using") })
+        assertNull(cache.read(quzhi, "vendor-order"))
+        assertReadOnly()
+    }
+
+    @Test fun ambiguousRecentOrderCanArchiveIfStillAmbiguousAndAnotherPersonUsesDevice() = waterTest {
+        jan = "[${bill()},${bill(other)}]"
+        using = """{"orderNo":"1234567890","isOwner":false,"state":1}"""
+        val controller = controller()
+        assertTrue(controller.pending(WaterRecoveryReason.AMBIGUOUS).canArchive)
+        controller.dispatch(WaterSessionUiEvent.RequestArchive(session.orderId))
+        controller.dispatch(WaterSessionUiEvent.ConfirmArchive(session.orderId, true))
+        controller.state.first { it is WaterSessionUiState.Idle }
+        assertEquals(2, paths.count { it.endsWith("/using") })
+        assertEquals(2, months.count { it == "2026-01" })
+        assertNotNull(cache.read(quzhi, "water-archive-${session.orderId}"))
+        assertNull(cache.read(quzhi, "vendor-order"))
+        assertTrue(requestedOrders.isEmpty())
+        assertReadOnly()
+    }
+
+    @Test fun legacyArchiveFailsClosedOnBusyInvalidOrFailedUsage() = waterTest {
+        val old = session.copy(startedAtEpochMillis = 0)
+        for (status in listOf("""{"state":1}""", """{"state":42}""", """{"isOwner":"unknown"}""",
+                """{"orderNo":"$other","isOwner":false,"state":7}""", """{"orderNo":"$other"}""",
+                """{"orderNo":"$other","isOwner":false,"snCode":"wrong"}""", "[]")) {
+            using = status
+            assertFalse(assertIs<WaterReply.Unconfirmed>(gateway.lookup(old)).canArchive, status)
+        }
+        for (envelope in listOf("""{"success":false,"data":null}""", """{"errorCode":0,"data":{}}""",
+                """{"success":true}""", """{"success":true,"errorCode":307,"data":null}""",
+                """{"success":false,"errorCode":307,"data":{"orderNo":"$other","isOwner":false}}""",
+                """{"success":true,"errorCode":99,"data":{}}""")) {
+            usingEnvelope = envelope
+            assertFalse(assertIs<WaterReply.Unconfirmed>(gateway.lookup(old)).canArchive, envelope)
+        }
+        assertNull(cache.read(quzhi, "vendor-order"))
+        assertReadOnly()
+    }
+
+    @Test fun legacyRecheckBlocksNewBleRecordOrNetworkLossAndPreservesSnapshot() = waterTest {
+        val old = session.copy(startedAtEpochMillis = 0)
+        val controller = controller(old)
+        val request = WaterSessionUiEvent.RequestArchive(old.orderId)
+        val confirm = WaterSessionUiEvent.ConfirmArchive(old.orderId, true)
+        assertTrue(controller.pending(WaterRecoveryReason.MISSING_BINDING).canArchive)
+        controller.dispatch(request)
+        failure = "/using"
+        controller.dispatch(confirm)
+        assertFalse(controller.pending(WaterRecoveryReason.QUERY_FAILED).canArchive)
+        failure = ""
+        controller.dispatch(WaterSessionUiEvent.Reconcile)
+        assertTrue(controller.pending(WaterRecoveryReason.MISSING_BINDING).canArchive)
+        controller.dispatch(request)
+        cache.write(quzhi, "pending-settlement", "pending")
+        controller.dispatch(confirm)
+        controller.state.first { it is WaterSessionUiState.ReconcilingUnsettled && it.error != null && !it.canArchive }
+        assertEquals("pending", cache.read(quzhi, "pending-settlement"))
+        assertEquals(old, Json.decodeFromString<WaterSessionSnapshot>(cache.read(quzhi, "water-session")!!))
+        assertNull(cache.read(quzhi, "water-archive-${old.orderId}"))
+        assertReadOnly()
+    }
+
+    @Test fun legacyWithStartAttemptAndNoTimestampRequiresFreshCheckAndCanResumeAfterBusy() = waterTest {
+        val old = session.copy(startedAtEpochMillis = 0, deviceName = "")
+        using = """{"orderNo":null}"""
+        val controller = controller(old)
+        val request = WaterSessionUiEvent.RequestArchive(old.orderId)
+        val confirm = WaterSessionUiEvent.ConfirmArchive(old.orderId, true)
+        assertTrue(controller.pending(WaterRecoveryReason.MISSING_BINDING).canArchive)
+        controller.dispatch(request)
+        using = """{"orderNo":"$other","isOwner":false}"""
+        occupied = true
+        controller.dispatch(confirm)
+        assertFalse(controller.pending(WaterRecoveryReason.QUERY_FAILED).canArchive)
+        assertNull(cache.read(quzhi, "water-archive-${old.orderId}"))
+        assertNotEquals("null", cache.read(quzhi, "water-session"))
+        occupied = false
+        controller.dispatch(WaterSessionUiEvent.Reconcile)
+        assertTrue(controller.pending(WaterRecoveryReason.MISSING_BINDING).canArchive)
+        controller.dispatch(request)
+        controller.dispatch(confirm)
+        controller.state.first { it is WaterSessionUiState.Idle }
+        assertEquals(4, paths.count { it.endsWith("/using") })
+        assertTrue(months.isEmpty())
+        assertContains(logs.exportText(), "missing_start_time")
+        assertNotNull(cache.read(quzhi, "water-archive-${old.orderId}"))
+        assertReadOnly()
+    }
+
+    @Test fun boundPendingChargeOrConflictingOwnershipNeverUsesUnmatchedArchive() = waterTest {
+        saveBinding()
+        using = """{"orderNo":"$vendor","isOwner":false}"""
+        val conflict = assertIs<WaterReply.Unconfirmed>(lookup())
+        assertEquals(WaterRecoveryReason.ACTIVE_ORDER, conflict.reason)
+        assertFalse(conflict.canArchive)
+        using = "null"
+        jan = "[${bill(amount = "0.00")}]"
+        val placeholder = assertIs<WaterReply.Unconfirmed>(lookup())
+        assertEquals(WaterRecoveryReason.ZERO_PENDING, placeholder.reason)
+        assertFalse(placeholder.canArchive)
+        assertFalse(placeholder.canBindOrder)
+        jan = "[${bill()}]"
+        assertEquals(4, assertIs<WaterReply.Settled>(lookup()).chargeFen)
         assertReadOnly()
     }
 

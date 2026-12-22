@@ -26,15 +26,18 @@ class QzxyCloudClient(private val transport: IsolatedHttpClient) {
             else transport.client.get(url) { fields.forEach { (k,v) -> parameter(k,v) } }
         if (!response.status.isSuccess()) throw VendorError(if(unauthenticatedError == null && response.status.value in setOf(401,403)) DomainError.AuthExpired("请重新登录趣智账号") else DomainError.HttpFailure(response.status.value,"趣智服务请求失败"))
         val root = Json.parseToJsonElement(response.bodyAsText()).jsonObject
-        // This endpoint alone can report an occupied device with success=false and a business code of 307.
-        if (path == "order/tcpDevice/query/rateOrder/using" && root.text("errorCode") == "307") {
+        val checkingUsage = path == "order/tcpDevice/query/rateOrder/using"
+        // 307 is occupancy evidence only. Never treat its payload as a successful end-of-use check.
+        if (checkingUsage && root.text("errorCode") == "307") {
             val busy = root["data"] as? JsonObject
-            return busy?.takeIf { it.text("orderNo") != null }
+            return busy?.takeIf { it.text("orderNo") != null && it.text("isOwner") == "true" }
                 ?: throw VendorError(DomainError.Unknown("设备正在使用，请确认停水后重新核对"))
         }
         if (unauthenticatedError == null && root.text("errorCode") in setOf("401","403")) throw VendorError(DomainError.AuthExpired("请重新登录趣智账号"))
         if (root.text("success") == "false" || root.text("errorCode")?.let { it != "0" } == true || (root.text("success") != "true" && root.text("errorCode") != "0"))
             throw VendorError(DomainError.Unknown(unauthenticatedError ?: "趣智服务未接受请求"))
+        if (checkingUsage && (root.text("success") != "true" || !root.containsKey("data") ||
+                (root.hasValue("errorCode") && root.text("errorCode") != "0"))) invalidData()
         return root["data"]
     }
     internal suspend fun login(phone: String, password: String): LoginSession {

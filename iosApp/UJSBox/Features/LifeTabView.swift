@@ -346,6 +346,37 @@ private struct QuzhiWaterSection: View {
                                 in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
                             )
 
+                            if reconciling.canArchive {
+                                VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                                    Label("已在趣智确认完成？", systemImage: "archivebox")
+                                        .font(.headline)
+
+                                    Text("本次用水已不在设备上运行。若您已在趣智官方小程序确认结束且无未结费用，可归档本地核对记录并恢复使用。")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+
+                                    Button(role: .destructive) {
+                                        hapticCount += 1
+                                        session.quzhiViewModel.onEvent(
+                                            event: WaterSessionUiEventRequestArchive(
+                                                orderId: reconciling.session.orderId
+                                            )
+                                        )
+                                    } label: {
+                                        Text("我已在趣智确认完成，归档记录")
+                                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .buttonBorderShape(.capsule)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(UjsSpacing.lg)
+                                .background(
+                                    UjsSemanticColors.surfaceSecondary,
+                                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                                )
+                            }
+
                             if reconciling.canBindOrder {
                                 VStack(alignment: .leading, spacing: UjsSpacing.md) {
                                     Label("输入趣智官方订单号核对", systemImage: "number.square")
@@ -407,62 +438,30 @@ private struct QuzhiWaterSection: View {
                                 )
                             }
 
-                            if reconciling.canArchive {
-                                VStack(alignment: .leading, spacing: UjsSpacing.md) {
-                                    Label("无法自动匹配时的人工处理", systemImage: "archivebox")
-                                        .font(.headline)
-
-                                    Text("订单已超过 15 分钟且当前确认设备空闲、未查到消费账单。若您已在趣智官方小程序确认停水并完成结算，可归档本次未匹配记录。")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-
-                                    Button(role: .destructive) {
-                                        hapticCount += 1
-                                        session.quzhiViewModel.onEvent(
-                                            event: WaterSessionUiEventRequestArchive(
-                                                orderId: reconciling.session.orderId
-                                            )
-                                        )
-                                    } label: {
-                                        Text("我已在趣智确认完成，归档记录")
-                                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .buttonBorderShape(.capsule)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(UjsSpacing.lg)
-                                .background(
-                                    UjsSemanticColors.surfaceSecondary,
-                                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                                )
+                            Button {
+                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventSwitchToBleFallback.shared)
+                            } label: {
+                                Text("切换至 BLE 弱网兜底核对")
+                                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                             }
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
                         }
                         .padding(UjsSpacing.lg)
+                        .padding(.bottom, UjsSpacing.xxxl)
                     }
                     .scrollDismissesKeyboard(.interactively)
                     .ujsBottomBar {
                         UjsGlassContainer(spacing: UjsSpacing.sm) {
-                            VStack(spacing: UjsSpacing.sm) {
-                                Button {
-                                    hapticCount += 1
-                                    session.quzhiViewModel.onEvent(event: WaterSessionUiEventReconcile.shared)
-                                } label: {
-                                    Text("立即核对未结算订单")
-                                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
-                                }
-                                .ujsGlassButton(prominent: true, tint: UjsSemanticColors.warningTint)
-                                .ujsGlassEffectID("reconcile", in: controls)
-
-                                Button {
-                                    session.quzhiViewModel.onEvent(event: WaterSessionUiEventSwitchToBleFallback.shared)
-                                } label: {
-                                    Text("切换至 BLE 弱网兜底核对")
-                                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                                }
-                                .ujsGlassButton(prominent: false)
-                                .ujsGlassEffectID("ble", in: controls)
+                            Button {
+                                hapticCount += 1
+                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventReconcile.shared)
+                            } label: {
+                                Text("立即核对未结算订单")
+                                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
                             }
+                            .ujsGlassButton(prominent: true, tint: UjsSemanticColors.warningTint)
+                            .ujsGlassEffectID("reconcile", in: controls)
                             .padding(.horizontal, UjsSpacing.lg)
                             .padding(.vertical, UjsSpacing.sm)
                         }
@@ -723,7 +722,7 @@ private struct QuzhiWaterSection: View {
                 )
             }
         } message: { _ in
-            Text("请确认您已在趣智官方小程序看到设备已停水、本次用水已结束且无未结费用。确认后将立即再次联机重查；若仍确认设备空闲且无匹配账单，将归档本次未匹配记录并返回设备列表。")
+            Text("请确认您已在趣智官方小程序确认本次用水已结束且无未结费用。确认后将立即联网重查；若查到对应账单将自动完成结算，否则归档本次本地记录并返回设备列表。")
         }
         .onDisappear {
             vendorOrderInput = ""
