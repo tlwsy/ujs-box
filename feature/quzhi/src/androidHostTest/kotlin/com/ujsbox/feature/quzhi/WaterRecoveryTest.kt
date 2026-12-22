@@ -18,15 +18,19 @@ class WaterRecoveryTest {
             val entry = QuzhiModuleEntry(RemoteConfigStore())
             var physicalStop = false
             var starts = 0
+            var stops = 0
             var lookups = 0
             val gateway = object : WaterGateway {
                 override suspend fun start(session: WaterSessionSnapshot): WaterReply {
                     starts++
                     assertContains(cache.read(StorageNamespace.QUZHI, "water-session").orEmpty(), session.orderId)
+                    assertTrue(session.startedAtEpochMillis > 0)
+                    assertContains(cache.read(StorageNamespace.QUZHI, "water-session").orEmpty(), session.startedAtEpochMillis.toString())
                     assertEquals(WaterChannel.CLOUD_4G, session.channel)
                     return WaterReply.Dispensing(session.orderId, session.deviceId, 0, 0)
                 }
                 override suspend fun stop(session: WaterSessionSnapshot): WaterReply {
+                    stops++
                     assertEquals(WaterPhase.STOPPING, session.phase)
                     return WaterReply.Unconfirmed(DomainError.Timeout)
                 }
@@ -46,6 +50,8 @@ class WaterRecoveryTest {
             assertEquals(DomainError.BluetoothOff, assertIs<WaterSessionUiState.BlePermissionNeeded>(first.state.value).reason)
             first.dispatch(WaterSessionUiEvent.Stop)
             assertEquals(order, assertIs<WaterSessionUiState.ReconcilingUnsettled>(first.state.value).session.orderId)
+            first.dispatch(WaterSessionUiEvent.Stop)
+            assertEquals(1, stops)
             assertEquals(1, lookups)
             val restarted = restore()
             assertIs<WaterSessionUiState.ReconcilingUnsettled>(restarted.state.value)

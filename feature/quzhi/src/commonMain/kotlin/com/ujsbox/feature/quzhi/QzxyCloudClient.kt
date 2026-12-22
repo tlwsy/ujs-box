@@ -26,6 +26,12 @@ class QzxyCloudClient(private val transport: IsolatedHttpClient) {
             else transport.client.get(url) { fields.forEach { (k,v) -> parameter(k,v) } }
         if (!response.status.isSuccess()) throw VendorError(if(unauthenticatedError == null && response.status.value in setOf(401,403)) DomainError.AuthExpired("请重新登录趣智账号") else DomainError.HttpFailure(response.status.value,"趣智服务请求失败"))
         val root = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+        // This endpoint alone can report an occupied device with success=false and a business code of 307.
+        if (path == "order/tcpDevice/query/rateOrder/using" && root.text("errorCode") == "307") {
+            val busy = root["data"] as? JsonObject
+            return busy?.takeIf { it.text("orderNo") != null }
+                ?: throw VendorError(DomainError.Unknown("设备正在使用，请确认停水后重新核对"))
+        }
         if (unauthenticatedError == null && root.text("errorCode") in setOf("401","403")) throw VendorError(DomainError.AuthExpired("请重新登录趣智账号"))
         if (root.text("success") == "false" || root.text("errorCode")?.let { it != "0" } == true || (root.text("success") != "true" && root.text("errorCode") != "0"))
             throw VendorError(DomainError.Unknown(unauthenticatedError ?: "趣智服务未接受请求"))
@@ -50,6 +56,8 @@ class QzxyCloudClient(private val transport: IsolatedHttpClient) {
         return LoginSession(phone,data.text("loginCode") ?: invalidData(),data.text("userId") ?: invalidData(),account.text("accountId") ?: invalidData(),account.text("projectId") ?: invalidData())
     }
     internal suspend fun get(path: String, auth: LoginSession, params: Map<String,String> = emptyMap()) = request(path,false,auth.fields()+params)
+    internal suspend fun billDetail(orderId: String, consumeDate: String) =
+        request("order/query/account/bill/detail", false, mapOf("orderId" to orderId, "consumeDate" to consumeDate))
     internal suspend fun post(path: String, auth: LoginSession, params: Map<String,String>) = request(path,true,auth.fields() + params)
 }
 

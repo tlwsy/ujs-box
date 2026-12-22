@@ -77,4 +77,5 @@ dependencies {
     testImplementation(libs.androidx.test.junit)
     testImplementation(libs.espresso.core)
     testImplementation(libs.sql.sqlite.driver)
+    testImplementation(libs.ktor.client.mock)
 }

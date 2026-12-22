@@ -1,5 +1,6 @@
 package com.ujsbox.feature.quzhi
 
+import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.core.common.DomainError
 import com.ujsbox.core.storage.NamespacedCacheStore
 import kotlinx.coroutines.CancellationException
@@ -53,70 +54,267 @@ class WaterSettlementOutbox(private val cache: NamespacedCacheStore, private val
 }
 
 @Serializable private data class Binding(val local: String, val device: String, val vendor: String, val month: String)
-class QuzhiWaterGateway(private val api: QzxyCloudClient, private val accounts: QuzhiAccountRepository,
-    private val cache: NamespacedCacheStore, private val outbox: WaterSettlementOutbox? = null) : WaterGateway {
+class QuzhiWaterGateway(
+    private val api: QzxyCloudClient, private val accounts: QuzhiAccountRepository,
+    private val cache: NamespacedCacheStore, private val outbox: WaterSettlementOutbox? = null,
+    private val diagnostics: DiagnosticLogStore? = null
+) : WaterGateway {
     internal val hasBleSettlement get() = outbox != null
+    internal var clock: Clock = Clock.System
+    private fun now() = clock.now().toEpochMilliseconds()
+    private fun log(code: String) = diagnostics?.record("QuzhiWater", code)
     private fun pending(message: String) = WaterReply.Unconfirmed(DomainError.Unknown(message))
-    private fun binding(s: WaterSessionSnapshot) = cache.read(quzhi,"vendor-order")?.let { Json.decodeFromString<Binding>(it) }?.takeIf { it.local == s.orderId && it.device == s.deviceId }
-    private suspend fun using(auth: LoginSession, device: String) = api.post("order/tcpDevice/query/rateOrder/using",auth,mapOf("xfModel" to "0","snCode" to device)) as? JsonObject
-    private suspend fun protect(action: suspend () -> WaterReply): WaterReply = try { action() }
-        catch (e: CancellationException) { throw e }
-        catch (e: VendorError) { WaterReply.Unconfirmed(e.reason) }
-        catch (_: IllegalArgumentException) { WaterReply.Unconfirmed(DomainError.ParseFailure("请重新核对订单响应")) }
-        catch (_: Exception) { WaterReply.Unconfirmed(DomainError.NetworkUnavailable) }
+    private fun unresolved(reason: WaterRecoveryReason, code: String, bind: Boolean = false, archive: Boolean = false): WaterReply {
+        log(code)
+        return WaterReply.Unconfirmed(DomainError.Unknown(reason.message), reason, bind, archive)
+    }
+    private fun mismatch(bind: Boolean = false) = unresolved(WaterRecoveryReason.FIELD_MISMATCH, "field_mismatch", bind)
+
+    private fun lastBinding() = cache.read(quzhi, "vendor-order")?.takeUnless { it == "null" }
+        ?.let { Json.decodeFromString<Binding>(it) }
+    private fun binding(s: WaterSessionSnapshot) = lastBinding()?.takeIf { it.local == s.orderId }?.also {
+        if (it.device != s.deviceId || it.vendor.isBlank()) invalidData()
+    }
+    private fun claimed(s: WaterSessionSnapshot, vendor: String): Boolean {
+        val last = lastBinding()
+        return (last?.vendor == vendor && last.local != s.orderId) ||
+            cache.read(quzhi, "water-claim-$vendor")?.let { it != s.orderId } == true
+    }
+
+    // Migrate the old single binding before replacing it. The reverse index is scoped to this account's cache.
+    private fun bind(s: WaterSessionSnapshot, vendor: String, month: String) {
+        if (vendor.isBlank() || claimed(s, vendor)) invalidData()
+        val old = lastBinding()
+        if (old != null) {
+            if (old.local == s.orderId && (old.device != s.deviceId || old.vendor != vendor)) invalidData()
+            if (old.vendor == vendor) return
+            cache.write(quzhi, "water-claim-${old.vendor}", old.local)
+        }
+        cache.write(quzhi, "vendor-order", Json.encodeToString(Binding(s.orderId, s.deviceId, vendor, month)))
+    }
+
+    private suspend fun protect(action: suspend () -> WaterReply): WaterReply = try {
+        action()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: VendorError) {
+        val parse = e.reason is DomainError.ParseFailure
+        log(if (parse) "field_mismatch" else "query_failed")
+        WaterReply.Unconfirmed(e.reason, if (parse) WaterRecoveryReason.FIELD_MISMATCH else WaterRecoveryReason.QUERY_FAILED)
+    } catch (_: IllegalArgumentException) {
+        mismatch()
+    } catch (_: Exception) {
+        log("network_failed")
+        WaterReply.Unconfirmed(DomainError.NetworkUnavailable, WaterRecoveryReason.QUERY_FAILED)
+    }
+
     override suspend fun start(session: WaterSessionSnapshot): WaterReply = protect {
         val auth = accounts.requiredSession()
-        if (binding(session) != null) return@protect lookup(session)
-        // Persist the attempt before sending a non-idempotent vendor command. Never replay after a timeout.
-        if (cache.read(quzhi,"start-attempt") == session.orderId) return@protect pending("启动已提交，请核对订单")
-        cache.write(quzhi,"start-attempt",session.orderId)
+        if (binding(session) != null || cache.read(quzhi, "start-attempt") == session.orderId) return@protect lookup(session)
+        cache.write(quzhi, "start-attempt", session.orderId)
         val fields = mapOf("snCode" to session.deviceId)
-        val response = api.post("order/tcpDevice/downRate/rateOrder", auth, fields + ("xfModel" to "0")) as? JsonObject
-        val vendor = response?.text("orderNo") ?: return@protect pending("尚未取得服务商订单号，请在趣智核对")
-        if (response.text("snCode")?.let { it != session.deviceId } == true) return@protect pending("设备回执不匹配")
-        val receipt = Binding(session.orderId,session.deviceId,vendor,Clock.System.now().plus(kotlin.time.Duration.parse("8h")).toString().take(7))
-        cache.write(quzhi,"vendor-order",Json.encodeToString(receipt))
-        api.post("order/tcpDevice/query/downRateResult",auth,fields)
+        // A successful downRate often has data=null. Save either receipt immediately, before the next suspension.
+        fun capture(data: JsonElement?) {
+            val response = data as? JsonObject ?: return
+            val vendor = response.vendorNumber() ?: return
+            if (!response.matchesContext(session, auth)) invalidData()
+            val date = waterDate(response.text("consumeDate"))
+            if (date != null && session.startedAtEpochMillis > 0 && !session.matchesStart(date, now())) invalidData()
+            bind(session, vendor, waterMonth(date ?: now()))
+        }
+        capture(api.post("order/tcpDevice/downRate/rateOrder", auth, fields + ("xfModel" to "0")))
+        capture(api.post("order/tcpDevice/query/downRateResult", auth, fields))
         lookup(session)
     }
+
     override suspend fun stop(session: WaterSessionSnapshot): WaterReply = protect {
         val auth = accounts.requiredSession()
-        val receipt = binding(session) ?: return@protect pending("缺少服务商订单号，请核对订单")
-        val fields = mapOf("snCode" to receipt.device,"orderNo" to receipt.vendor)
-        api.post("order/tcpDevice/closeOrder",auth,fields)
-        api.post("order/tcpDevice/closeOrder/result/query",auth,fields)
+        val receipt = binding(session) ?: return@protect unresolved(WaterRecoveryReason.MISSING_BINDING, "stop_missing_binding")
+        val fields = mapOf("snCode" to receipt.device, "orderNo" to receipt.vendor)
+        api.post("order/tcpDevice/closeOrder", auth, fields)
+        api.post("order/tcpDevice/closeOrder/result/query", auth, fields)
         lookup(session)
     }
-    override suspend fun lookup(session: WaterSessionSnapshot): WaterReply = protect {
+
+    override suspend fun lookup(session: WaterSessionSnapshot) = protect { reconcile(session, null) }
+
+    internal fun needsZeroReview(session: WaterSessionSnapshot) = session.chargeFen == 0L &&
+        cache.read(quzhi, "water-zero-${session.orderId}")?.toLongOrNull() != null
+
+    internal suspend fun bindOrder(session: WaterSessionSnapshot, vendorOrderNo: String) = protect {
+        val vendor = vendorOrderNo.trim()
+        if (session.phase != WaterPhase.RECONCILING || session.channel != WaterChannel.CLOUD_4G ||
+            !vendor.matches(Regex("[0-9]{7,32}")) || claimed(session, vendor)) return@protect mismatch(true)
+        val existing = binding(session)
+        if (existing != null && existing.vendor != vendor) return@protect mismatch()
+        reconcile(session, vendor)
+    }
+
+    private suspend fun flushBle(s: WaterSessionSnapshot, vendor: String): WaterReply? {
+        if (outbox == null) return pending("蓝牙结算尚未接入，请使用趣智完成设备端操作后核对云端账单")
+        if (!outbox.flush(vendor, s.deviceId)) return pending("设备结算记录待同步")
+        return null
+    }
+
+    private suspend fun reconcile(s: WaterSessionSnapshot, manual: String?): WaterReply {
         val auth = accounts.requiredSession()
-        val receipt = binding(session) ?: run {
-            if (cache.read(quzhi,"start-attempt") != session.orderId) return@protect pending("尚未取得可匹配的订单回执")
-            val owned = using(auth,session.deviceId)
-            if (owned?.text("isOwner") != "true" || owned.text("snCode") != session.deviceId) return@protect pending("请在趣智核对本次订单")
-            val order = owned.text("orderNo") ?: return@protect pending("等待订单回执")
-            Binding(session.orderId,session.deviceId,order,Clock.System.now().plus(kotlin.time.Duration.parse("8h")).toString().take(7))
-                .also { cache.write(quzhi,"vendor-order",Json.encodeToString(it)) }
+        val receipt = binding(s)
+        val attempted = cache.read(quzhi, "start-attempt") == s.orderId
+        val cloud = s.channel == WaterChannel.CLOUD_4G
+        if (receipt == null && !attempted && manual == null)
+            return unresolved(WaterRecoveryReason.MISSING_BINDING, "missing_start_attempt", cloud)
+        // The BLE journal has to drain even when the cloud status probe times out or still says running.
+        if (!cloud && receipt != null) flushBle(s, receipt.vendor)?.let { return it }
+        val status = api.post("order/tcpDevice/query/rateOrder/using", auth, mapOf("xfModel" to "0", "snCode" to s.deviceId))
+        val active = status as? JsonObject
+        if (active == null && status != JsonNull) return mismatch()
+        val running = active?.vendorNumber()
+        val owner = active?.text("isOwner")
+        if (active != null && (!active.matchesContext(s, auth) ||
+                (active.hasValue("isOwner") && owner !in listOf("true", "false")))) return mismatch()
+        val idle = active?.get("orderNo") == JsonNull && (owner == "true" || active.text("state") == "0") &&
+            (!active.hasValue("state") || active.text("state") == "0")
+        // A number copied from another use of the same device must not displace a potentially live order.
+        if (manual != null && !idle)
+            return unresolved(WaterRecoveryReason.ACTIVE_ORDER, "manual_binding_requires_idle")
+        if (running == null && active?.hasValue("state") == true && active.text("state") != "0")
+            return unresolved(WaterRecoveryReason.ACTIVE_ORDER, "active_order_unknown")
+        if (running != null && (owner != "false" || running == receipt?.vendor || running == manual)) {
+            if ((receipt == null && !attempted) || owner != "true" || !active.hasDevice() || (receipt != null && running != receipt.vendor) ||
+                claimed(s, running))
+                return unresolved(WaterRecoveryReason.ACTIVE_ORDER, "active_order_mismatch")
+            if (receipt == null) {
+                bind(s, running, waterMonth(now()))
+                if (!cloud) flushBle(s, running)?.let { return it }
+            }
+            val charge = (probeMoney(active.text("consumeMoney"), false) as? MoneyProbe.Found)?.fen ?: s.chargeFen
+            return WaterReply.Dispensing(s.orderId, s.deviceId, s.elapsed(active, null, now()), charge)
         }
-        if (session.channel == WaterChannel.BLE_FALLBACK) {
-            if (outbox == null) return@protect pending("蓝牙结算尚未接入，请使用趣智完成设备端操作后核对云端账单")
-            if (!outbox.flush(receipt.vendor,receipt.device)) return@protect pending("设备结算记录待同步")
+
+        val at = now()
+        var bills: List<JsonObject>? = null
+        var candidate: JsonObject? = null
+        if (receipt == null && manual == null) {
+            log("missing_binding_using_not_owner")
+            if (s.startedAtEpochMillis <= 0) return unresolved(WaterRecoveryReason.MISSING_BINDING, "missing_start_time", cloud)
+            if (!s.matchesStart(s.startedAtEpochMillis, at)) return mismatch(cloud)
+            bills = api.bills(auth, s, s.billingMonths(at, null))
+            val matches = mutableListOf<JsonObject>()
+            for (bill in bills) {
+                if (!bill.inWindow(s, at)) continue
+                if (!bill.matchesContext(s, auth)) return mismatch(cloud)
+                val resolved = api.withOrderNumber(bill, auth, s)
+                if (!claimed(s, resolved.text("orderNo") ?: return mismatch(cloud))) matches.add(resolved)
+            }
+            if (matches.size > 1) return unresolved(WaterRecoveryReason.AMBIGUOUS, "bill_window_ambiguous", cloud)
+            candidate = matches.singleOrNull()
+            if (candidate == null) {
+                val archive = idle && cloud && at - s.startedAtEpochMillis >= 15 * 60_000L &&
+                    cache.read(quzhi, "pending-settlement") in listOf(null, "null")
+                return unresolved(WaterRecoveryReason.BILL_NOT_FOUND, "bill_window_no_match", cloud, archive)
+            }
         }
-        val active = using(auth,receipt.device)
-        if (active?.text("orderNo") == receipt.vendor && (active.text("snCode") != receipt.device || active.text("isOwner") == "false"))
-            return@protect pending("使用中的订单与设备或账号不匹配")
-        if (active?.text("orderNo") == receipt.vendor)
-            return@protect WaterReply.Dispensing(session.orderId,session.deviceId,session.elapsedSeconds,session.chargeFen)
-        val result = api.post("order/consumeOrder/result/query",auth,mapOf("snCode" to receipt.device,"orderNo" to receipt.vendor)) as? JsonObject
-        val matched = result?.takeIf { it.text("orderNo") == receipt.vendor && it.text("deviceSnCode") == receipt.device && it.text("orderAccountId")?.let { id -> id == auth.accountId } != false }
-        val direct = probeMoney(matched?.text("consumeMoney"),false)
-        val bills = api.get("order/query/account/bill/list",auth,mapOf("month" to receipt.month,"billRequestType" to "2")) as? JsonArray
-        val bill = bills.orEmpty().mapNotNull { (it as? JsonObject)?.get("consumeBillDTO") as? JsonObject }.singleOrNull { it.text("orderNo") == receipt.vendor }
-        val charge = when (val billed = probeMoney(bill?.text("consumeMoney"),true)) {
-            is MoneyProbe.Found -> billed.fen
-            MoneyProbe.KnownZero -> if (direct == MoneyProbe.KnownZero && bill?.text("settled") == "true" && bill.text("dealDate") != null) 0L else return@protect pending("零金额待核对")
-            MoneyProbe.Unknown -> (direct as? MoneyProbe.Found)?.fen ?: return@protect pending("等待消费账单")
+        val vendor = receipt?.vendor ?: manual ?: candidate?.text("orderNo") ?: return mismatch(cloud)
+        if (running == vendor || claimed(s, vendor)) return mismatch()
+        if (!cloud && receipt == null) {
+            if (candidate?.hasDevice() != true) return mismatch()
+            bind(s, vendor, waterMonth(s.startedAtEpochMillis))
+            flushBle(s, vendor)?.let { return it }
+            bills = null // Upload may have changed the bill.
+            candidate = null
         }
-        WaterReply.Settled(session.orderId,session.deviceId,session.elapsedSeconds,charge,
-            if (session.stopTrigger == WaterStopTrigger.APP_BUTTON) WaterStopTrigger.APP_BUTTON else WaterStopTrigger.DEVICE_PHYSICAL_BUTTON)
+        return verifyReceipt(s, auth, vendor, manual != null, binding(s), candidate, bills, idle, at)
+    }
+
+    private suspend fun verifyReceipt(
+        s: WaterSessionSnapshot, auth: LoginSession, vendor: String, manual: Boolean, receipt: Binding?,
+        candidate: JsonObject?, bills: List<JsonObject>?, idle: Boolean, at: Long
+    ): WaterReply {
+        val data = api.post("order/consumeOrder/result/query", auth, mapOf("snCode" to s.deviceId, "orderNo" to vendor))
+        val result = data as? JsonObject
+        val canBind = receipt == null && s.channel == WaterChannel.CLOUD_4G
+        if (result == null && data != JsonNull) return mismatch(canBind)
+        if (result != null && (result.text("orderNo") != vendor || !result.hasDevice() || !result.matchesContext(s, auth)))
+            return mismatch(canBind)
+        val date = waterDate(result?.text("consumeDate"))
+        if (result?.hasValue("consumeDate") == true && date == null) return mismatch(canBind)
+        if (receipt == null) {
+            // User input is only a hint. Never commit an unverified order or send it to a device.
+            if (manual && (result?.text("orderAccountId") != auth.accountId || date == null)) return mismatch(canBind)
+            if (date != null && (date > at + 15_000L || (s.startedAtEpochMillis > 0 && !s.matchesStart(date, at))))
+                return mismatch(canBind)
+            if (candidate != null && !candidate.hasDevice() && result == null) return mismatch(canBind)
+        }
+        val months = s.billingMonths(at, receipt?.month) + listOfNotNull(date?.let(::waterMonth))
+        val rows = bills ?: api.bills(auth, s, months)
+        val exact = rows.filter { it.text("orderNo") == vendor }.ifEmpty {
+            // Lists that only expose orderId also require detail on subsequent retries after binding.
+            if (candidate != null) listOf(candidate) else rows
+                .filter { it.text("orderNo") == null && it.inWindow(s, at) }
+                .map { api.withOrderNumber(it, auth, s) }.filter { it.text("orderNo") == vendor }
+        }
+        if (exact.size > 1) return unresolved(WaterRecoveryReason.AMBIGUOUS, "bill_window_ambiguous", canBind)
+        val bill = exact.singleOrNull()
+        if (bill != null && (!bill.matchesContext(s, auth) || (bill.hasValue("consumeDate") &&
+                waterDate(bill.text("consumeDate")) == null))) return mismatch(canBind)
+        if (receipt == null) {
+            bind(s, vendor, waterMonth(date ?: waterDate(bill?.text("consumeDate")) ?: at))
+            log(if (manual) "manual_order_bound" else "bill_order_bound")
+        }
+        return settlement(s, result, bill, rows, idle, auth, at)
+    }
+
+    private fun settlement(
+        s: WaterSessionSnapshot, result: JsonObject?, bill: JsonObject?, rows: List<JsonObject>,
+        idle: Boolean, auth: LoginSession, at: Long
+    ): WaterReply {
+        val direct = probeMoney(result?.text("consumeMoney"), false)
+        val billed = probeMoney(bill?.text("consumeMoney"), true)
+        val evidence = "water-zero-${s.orderId}"
+        if (bill != null && billed !is MoneyProbe.Found) cache.write(quzhi, evidence, "bill_seen")
+        val charge = when {
+            direct is MoneyProbe.Found && billed is MoneyProbe.Found && direct.fen != billed.fen -> return mismatch()
+            billed is MoneyProbe.Found -> billed.fen
+            direct is MoneyProbe.Found -> direct.fen
+            direct == MoneyProbe.Unknown && result?.hasValue("consumeMoney") == true -> return mismatch()
+            billed == MoneyProbe.Unknown && bill?.hasValue("consumeMoney") == true -> return mismatch()
+            billed == MoneyProbe.KnownZero && direct == MoneyProbe.KnownZero && bill != null && s.chargeFen == 0L &&
+                confirmedZeroBill(bill, at) -> 0L
+            direct == MoneyProbe.KnownZero && bill == null && idle &&
+                result?.text("orderAccountId") == auth.accountId && s.chargeFen == 0L &&
+                waterDate(result.text("consumeDate"))?.let { s.startedAtEpochMillis == 0L || s.matchesStart(it, at) } == true &&
+                rows.none { it.text("orderNo") == null && (it.matchesDevice(s) || !it.hasDevice()) } -> {
+                // A genuine zero-use order may never create a bill. Require two separated, successful
+                // account/device/order probes, explicit idle and no placeholder ever seen, even after restart.
+                val seen = cache.read(quzhi, evidence)
+                val first = seen?.toLongOrNull()
+                if (first == null || at - first < 30_000L || (at - first > 86_400_000L && s.phase != WaterPhase.SETTLED)) {
+                    if (seen != "bill_seen" && (first == null || at < first || at - first > 86_400_000L))
+                        cache.write(quzhi, evidence, at.toString())
+                    return unresolved(WaterRecoveryReason.ZERO_PENDING, "zero_amount_waiting_bill")
+                }
+                log("zero_amount_reconfirmed")
+                0L
+            }
+            direct == MoneyProbe.KnownZero || billed == MoneyProbe.KnownZero ->
+                return unresolved(WaterRecoveryReason.ZERO_PENDING, "zero_amount_waiting_bill")
+            else -> return unresolved(WaterRecoveryReason.WAITING_BILL, "waiting_bill")
+        }
+        return WaterReply.Settled(s.orderId, s.deviceId, s.elapsed(result, bill), charge,
+            if (s.stopTrigger == WaterStopTrigger.APP_BUTTON) WaterStopTrigger.APP_BUTTON else WaterStopTrigger.DEVICE_PHYSICAL_BUTTON)
+    }
+
+    private fun confirmedZeroBill(bill: JsonObject, at: Long): Boolean {
+        val deal = waterDate(bill.text("dealDate")) ?: return false
+        val start = waterDate(bill.text("consumeDate"))
+        if (deal > at + 15_000L || (start != null && deal < start)) return false
+        if (bill.hasValue("thirdTradeMoney") && probeMoney(bill.text("thirdTradeMoney"), true) != MoneyProbe.KnownZero)
+            return false
+        // settled is optional. Without it, require a completed upload as well as the deal timestamp.
+        return when (bill.text("settled")) {
+            "true" -> true
+            null -> !bill.hasValue("settled") && waterDate(bill.text("uploadDate"))?.let { it in deal..(at + 15_000L) } == true
+            else -> false
+        }
     }
 }

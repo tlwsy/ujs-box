@@ -104,14 +104,14 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val quzhiCloud = QzxyCloudClient(clients.getValue(NetworkNamespace.QUZHI))
     private val quzhiAccounts = QuzhiAccountRepository(quzhiCloud, platformDependencies.secureStorage, platformDependencies.cache)
     private val gateway = platformDependencies.waterGateway ?: QuzhiWaterGateway(quzhiCloud, quzhiAccounts, platformDependencies.cache,
-        platformDependencies.settlementPort?.let { WaterSettlementOutbox(platformDependencies.cache, it) })
+        platformDependencies.settlementPort?.let { WaterSettlementOutbox(platformDependencies.cache, it) }, diagnosticLogStore)
     private val laundryRepository = PangguaiRepository(QiekjApiClient(clients.getValue(NetworkNamespace.PANGGUAI),
         platformDependencies.laundrySigner, platformDependencies.laundryOrderAuthority,
         platformDependencies.laundryPhoneBrand),
         platformDependencies.secureStorage, platformDependencies.cache)
     private val busRepository = DefaultBusRepository(clients.getValue(NetworkNamespace.BUS), platformDependencies.cache, platformDependencies.busEndpoint, diagnosticLogStore)
     private val waterController = WaterSessionController(platformDependencies.cache, water,
-        platformDependencies.bleClient, gateway, scope, quzhiAccounts)
+        platformDependencies.bleClient, gateway, scope, quzhiAccounts, diagnosticLogStore)
     fun makeAcademicViewModel(): AcademicViewModel = AcademicViewModel(academicRepository)
     fun makePortalViewModel(): PortalViewModel = PortalViewModel(portalRepository)
     fun makePangguaiViewModel(): PangguaiViewModel = PangguaiViewModel(laundry, laundryRepository)

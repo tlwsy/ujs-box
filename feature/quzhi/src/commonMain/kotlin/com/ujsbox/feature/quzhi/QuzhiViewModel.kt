@@ -32,7 +32,10 @@ class QuzhiViewModel(private val controller: WaterSessionController, entry: Quzh
             WaterPreset.STARTING -> WaterSessionUiState.Starting(s.copy(phase = WaterPhase.STARTING))
             WaterPreset.DISPENSING -> WaterSessionUiState.Dispensing(s)
             WaterPreset.STOPPING -> WaterSessionUiState.StoppingConfirming(s.copy(phase = WaterPhase.STOPPING, stopTrigger = WaterStopTrigger.APP_BUTTON))
-            WaterPreset.RECONCILING -> WaterSessionUiState.ReconcilingUnsettled(s.copy(phase = WaterPhase.RECONCILING), DomainError.Timeout)
+            WaterPreset.RECONCILING -> WaterSessionUiState.ReconcilingUnsettled(
+                s.copy(phase = WaterPhase.RECONCILING), DomainError.Unknown(WaterRecoveryReason.BILL_NOT_FOUND.message),
+                WaterRecoveryReason.BILL_NOT_FOUND, canBindOrder = true
+            )
             WaterPreset.SETTLED -> WaterSessionUiState.Settled(s.copy(phase = WaterPhase.SETTLED, stopTrigger = WaterStopTrigger.DEVICE_PHYSICAL_BUTTON))
             WaterPreset.BLE_PERMISSION -> WaterSessionUiState.BlePermissionNeeded(s, DomainError.BluetoothPermissionDenied)
             WaterPreset.ERROR -> WaterSessionUiState.Error(DomainError.NetworkUnavailable)

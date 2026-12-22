@@ -211,7 +211,9 @@ final class LiveActivityCoordinator {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let orderId = session.orderId
         let startedAt = waterStartDates[orderId] ?? {
-            let computed = Date().addingTimeInterval(-TimeInterval(max(0, session.elapsedSeconds)))
+            let computed = session.startedAtEpochMillis > 0
+                ? Date(timeIntervalSince1970: TimeInterval(session.startedAtEpochMillis) / 1000.0)
+                : Date().addingTimeInterval(-TimeInterval(max(0, session.elapsedSeconds)))
             waterStartDates[orderId] = computed
             return computed
         }()

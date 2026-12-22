@@ -38,6 +38,9 @@ private struct QuzhiWaterSection: View {
     @State private var showQrScanner = false
     @State private var showManualTools = false
     @State private var macInput = ""
+    @State private var vendorOrderInput = ""
+    @State private var vendorOrderSessionId: String?
+    @State private var handledArchiveAlertOrderId: String?
     @State private var hapticCount = 0
     @State private var startDevice: String?
     @Namespace private var controls
@@ -288,20 +291,53 @@ private struct QuzhiWaterSection: View {
                         VStack(spacing: UjsSpacing.lg) {
                             WaterChannelHeaderCard(
                                 channel: reconciling.session.channel,
-                                statusText: "结算核对中 · 订单 \(reconciling.session.orderId)",
+                                statusText: "结算核对中 · 订单 \(maskWaterOrderId(reconciling.session.orderId))",
                                 deviceId: reconciling.session.deviceId,
+                                deviceName: reconciling.session.deviceName,
                                 elapsedSeconds: reconciling.session.elapsedSeconds,
                                 chargeFen: reconciling.session.chargeFen
                             )
 
-                            VStack(alignment: .leading, spacing: UjsSpacing.md) {
-                                Label("存在未确认结算的控水订单", systemImage: "exclamationmark.triangle")
-                                    .font(.headline)
-                                    .foregroundStyle(UjsSemanticColors.dangerTint)
+                            let reason = reconciling.reason
+                            let errorText = reconciling.error.map(domainErrorMessage)
+                            let isChecking = reason == nil && errorText == nil
 
-                                Text(reconciling.error.map(domainErrorMessage) ?? "暂未收到停水回执。即使已按机身停止键，也请联网后核对结算结果。")
-                                    .font(.body)
-                                    .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                                Label(
+                                    reason?.message ?? "存在未确认结算的控水订单",
+                                    systemImage: "exclamationmark.triangle"
+                                )
+                                .font(.headline)
+                                .foregroundStyle(UjsSemanticColors.dangerTint)
+
+                                if isChecking {
+                                    HStack(spacing: UjsSpacing.sm) {
+                                        ProgressView()
+                                        Text("正在向趣智核对订单状态与消费账单…")
+                                            .font(.body)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                } else {
+                                    if let errorText, errorText != reason?.message {
+                                        Text(errorText)
+                                            .font(.subheadline)
+                                    }
+                                    if let nextStep = reason?.nextStep {
+                                        Text(nextStep)
+                                            .font(.body)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    if let error = reconciling.error, case .authExpired = onEnum(of: error) {
+                                        Button {
+                                            showLoginSheet = true
+                                        } label: {
+                                            Text("重新登录原趣智账号")
+                                                .frame(minHeight: UjsTouchTarget.minimum)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .buttonBorderShape(.capsule)
+                                    }
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(UjsSpacing.lg)
@@ -309,9 +345,102 @@ private struct QuzhiWaterSection: View {
                                 UjsSemanticColors.warningTint.opacity(0.14),
                                 in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
                             )
+
+                            if reconciling.canBindOrder {
+                                VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                                    Label("输入趣智官方订单号核对", systemImage: "number.square")
+                                        .font(.headline)
+
+                                    Text("在趣智小程序「消费账单 → 查看账单」中找到本次记录的 7–32 位数字订单号，填入后可幂等绑定并核对结算。")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+
+                                    SecureField("7–32 位数字订单号", text: $vendorOrderInput)
+                                        .keyboardType(.numberPad)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .monospacedDigit()
+                                        .privacySensitive()
+                                        .padding(UjsSpacing.md)
+                                        .frame(minHeight: UjsTouchTarget.minimum)
+                                        .background(
+                                            UjsSemanticColors.surfaceTertiary,
+                                            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                                        )
+                                        .onChange(of: vendorOrderInput) { _, next in
+                                            let filtered = String(next.filter(\.isNumber).prefix(32))
+                                            if filtered != next {
+                                                vendorOrderInput = filtered
+                                            }
+                                        }
+
+                                    if !vendorOrderInput.isEmpty {
+                                        Text("已输入 \(vendorOrderInput.count) 位数字，提交或离开后自动清空")
+                                            .font(.caption)
+                                            .monospacedDigit()
+                                            .foregroundStyle(.secondary)
+                                    }
+
+                                    Button {
+                                        let submitted = vendorOrderInput
+                                        vendorOrderInput = ""
+                                        hapticCount += 1
+                                        session.quzhiViewModel.onEvent(
+                                            event: WaterSessionUiEventBindVendorOrder(
+                                                orderId: reconciling.session.orderId,
+                                                vendorOrderNo: submitted
+                                            )
+                                        )
+                                    } label: {
+                                        Text("绑定订单号并核对")
+                                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .buttonBorderShape(.capsule)
+                                    .disabled(vendorOrderInput.count < 7 || vendorOrderInput.count > 32)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(UjsSpacing.lg)
+                                .background(
+                                    UjsSemanticColors.surfaceSecondary,
+                                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                                )
+                            }
+
+                            if reconciling.canArchive {
+                                VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                                    Label("无法自动匹配时的人工处理", systemImage: "archivebox")
+                                        .font(.headline)
+
+                                    Text("订单已超过 15 分钟且当前确认设备空闲、未查到消费账单。若您已在趣智官方小程序确认停水并完成结算，可归档本次未匹配记录。")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+
+                                    Button(role: .destructive) {
+                                        hapticCount += 1
+                                        session.quzhiViewModel.onEvent(
+                                            event: WaterSessionUiEventRequestArchive(
+                                                orderId: reconciling.session.orderId
+                                            )
+                                        )
+                                    } label: {
+                                        Text("我已在趣智确认完成，归档记录")
+                                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .buttonBorderShape(.capsule)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(UjsSpacing.lg)
+                                .background(
+                                    UjsSemanticColors.surfaceSecondary,
+                                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                                )
+                            }
                         }
                         .padding(UjsSpacing.lg)
                     }
+                    .scrollDismissesKeyboard(.interactively)
                     .ujsBottomBar {
                         UjsGlassContainer(spacing: UjsSpacing.sm) {
                             VStack(spacing: UjsSpacing.sm) {
@@ -400,20 +529,36 @@ private struct QuzhiWaterSection: View {
                         VStack(spacing: UjsSpacing.lg) {
                             WaterChannelHeaderCard(
                                 channel: settled.session.channel,
-                                statusText: "本次控水已结算（\(stopTriggerTitle(settled.session.stopTrigger))）",
+                                statusText: "已结算 · \(formatWaterCharge(settled.session.chargeFen))（\(stopTriggerTitle(settled.session.stopTrigger))）",
                                 deviceId: settled.session.deviceId,
+                                deviceName: settled.session.deviceName,
                                 elapsedSeconds: settled.session.elapsedSeconds,
                                 chargeFen: settled.session.chargeFen
                             )
 
                             VStack(alignment: .leading, spacing: UjsSpacing.sm) {
-                                Label("已确认权威回执并完成结算", systemImage: "checkmark.seal.fill")
-                                    .font(.headline)
-                                    .foregroundStyle(UjsSemanticColors.successTint)
-                                Text("订单号：\(settled.session.orderId)")
+                                Label(
+                                    settled.session.chargeFen == 0 ? "已确认停水回执，本次费用 ¥0.00" : "已确认权威回执并完成结算",
+                                    systemImage: "checkmark.seal.fill"
+                                )
+                                .font(.headline)
+                                .foregroundStyle(UjsSemanticColors.successTint)
+                                Text("订单号：\(maskWaterOrderId(settled.session.orderId))")
                                     .font(.subheadline)
                                     .monospacedDigit()
+                                    .privacySensitive()
                                     .foregroundStyle(.secondary)
+                                if settled.session.chargeFen == 0 {
+                                    Button {
+                                        hapticCount += 1
+                                        session.quzhiViewModel.onEvent(event: WaterSessionUiEventReconcile.shared)
+                                    } label: {
+                                        Text("再次核对账单")
+                                            .frame(minHeight: UjsTouchTarget.minimum)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .buttonBorderShape(.capsule)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(UjsSpacing.lg)
@@ -478,10 +623,26 @@ private struct QuzhiWaterSection: View {
                     if case .idle = onEnum(of: next) { showQrScanner = true }
                 }
                 switch onEnum(of: next) {
-                case .idle, .settled: break
+                case .idle, .settled:
+                    vendorOrderInput = ""
+                    vendorOrderSessionId = nil
+                    handledArchiveAlertOrderId = nil
+                case .reconcilingUnsettled(let reconciling):
+                    startDevice = nil
+                    showQrScanner = false
+                    if vendorOrderSessionId != reconciling.session.orderId || !reconciling.canBindOrder {
+                        vendorOrderSessionId = reconciling.session.orderId
+                        vendorOrderInput = ""
+                    }
+                    if !reconciling.archiveConfirmationRequested {
+                        handledArchiveAlertOrderId = nil
+                    }
                 default:
                     startDevice = nil
                     showQrScanner = false
+                    vendorOrderInput = ""
+                    vendorOrderSessionId = nil
+                    handledArchiveAlertOrderId = nil
                 }
             }
         }
@@ -520,7 +681,64 @@ private struct QuzhiWaterSection: View {
                 session.quzhiViewModel.onEvent(event: WaterSessionUiEventBindDeviceByQr(qrContent: rawContent))
             }
         }
+        .alert(
+            "确认已在趣智小程序核实？",
+            isPresented: Binding(
+                get: { archivePendingSession != nil },
+                set: { presented in
+                    guard !presented, let pending = archivePendingSession else { return }
+                    let orderId = pending.session.orderId
+                    Task { @MainActor in
+                        guard handledArchiveAlertOrderId != orderId,
+                              archivePendingSession?.session.orderId == orderId else { return }
+                        handledArchiveAlertOrderId = orderId
+                        session.quzhiViewModel.onEvent(
+                            event: WaterSessionUiEventConfirmArchive(
+                                orderId: orderId,
+                                officialVerified: false
+                            )
+                        )
+                    }
+                }
+            ),
+            presenting: archivePendingSession
+        ) { pending in
+            Button("已官方核实并归档", role: .destructive) {
+                handledArchiveAlertOrderId = pending.session.orderId
+                hapticCount += 1
+                session.quzhiViewModel.onEvent(
+                    event: WaterSessionUiEventConfirmArchive(
+                        orderId: pending.session.orderId,
+                        officialVerified: true
+                    )
+                )
+            }
+            Button("取消", role: .cancel) {
+                handledArchiveAlertOrderId = pending.session.orderId
+                session.quzhiViewModel.onEvent(
+                    event: WaterSessionUiEventConfirmArchive(
+                        orderId: pending.session.orderId,
+                        officialVerified: false
+                    )
+                )
+            }
+        } message: { _ in
+            Text("请确认您已在趣智官方小程序看到设备已停水、本次用水已结束且无未结费用。确认后将立即再次联机重查；若仍确认设备空闲且无匹配账单，将归档本次未匹配记录并返回设备列表。")
+        }
+        .onDisappear {
+            vendorOrderInput = ""
+        }
         .sensoryFeedback(.impact(weight: .medium), trigger: hapticCount)
+    }
+
+    private var archivePendingSession: WaterSessionUiStateReconcilingUnsettled? {
+        guard let uiState,
+              case .reconcilingUnsettled(let reconciling) = onEnum(of: uiState),
+              reconciling.canArchive,
+              reconciling.archiveConfirmationRequested else {
+            return nil
+        }
+        return reconciling
     }
 
     private var isQuzhiSignedIn: Bool {
@@ -829,6 +1047,7 @@ private struct WaterChannelHeaderCard: View {
     let channel: WaterChannel?
     let statusText: String
     let deviceId: String
+    var deviceName: String = ""
     let elapsedSeconds: Int64
     let chargeFen: Int64
 
@@ -842,7 +1061,8 @@ private struct WaterChannelHeaderCard: View {
                 HStack(spacing: UjsSpacing.xxl) { duration; charge }.fixedSize()
                 VStack(alignment: .leading, spacing: UjsSpacing.md) { duration; charge }
             }
-            Text("设备编号：\(deviceId)").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+            Text(deviceName.isEmpty ? "设备编号：\(deviceId)" : "\(deviceName) · \(deviceId)")
+                .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(UjsSpacing.lg)
@@ -897,8 +1117,9 @@ private struct ActiveWaterView: View {
             VStack(spacing: UjsSpacing.lg) {
                 WaterChannelHeaderCard(
                     channel: session.channel,
-                    statusText: "\(title) · 订单 \(session.orderId)",
+                    statusText: "\(title) · 订单 \(maskWaterOrderId(session.orderId))",
                     deviceId: session.deviceId,
+                    deviceName: session.deviceName,
                     elapsedSeconds: session.elapsedSeconds,
                     chargeFen: session.chargeFen
                 )
@@ -1389,6 +1610,11 @@ func formatWaterDuration(_ seconds: Int64) -> String {
 func formatWaterCharge(_ chargeFen: Int64) -> String {
     let safe = max(0, chargeFen)
     return String(format: "¥%lld.%02lld", safe / 100, safe % 100)
+}
+
+func maskWaterOrderId(_ orderId: String) -> String {
+    let clean = orderId.trimmingCharacters(in: .whitespacesAndNewlines)
+    return clean.count > 4 ? "••••\(clean.suffix(4))" : "••••"
 }
 
 private func stopTriggerTitle(_ trigger: WaterStopTrigger) -> String {

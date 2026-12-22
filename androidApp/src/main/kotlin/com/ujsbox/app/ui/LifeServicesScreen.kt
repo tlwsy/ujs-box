@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
@@ -45,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -77,6 +80,7 @@ import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.app.design.toReadableMessage
+import com.ujsbox.core.common.DomainError
 import com.ujsbox.feature.pangguai.PangguaiAuthState
 import com.ujsbox.feature.pangguai.PangguaiPreset
 import com.ujsbox.feature.pangguai.PangguaiUiEvent
@@ -514,7 +518,90 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
 
         is WaterSessionUiState.ReconcilingUnsettled -> {
             val semantic = LocalUjsSemanticColors.current
-            Column(modifier = Modifier.fillMaxSize()) {
+            val vendorOrderState = remember(current.session.orderId) { TextFieldState() }
+            LaunchedEffect(current.canBindOrder) {
+                if (!current.canBindOrder && vendorOrderState.text.isNotEmpty()) {
+                    vendorOrderState.edit { replace(0, length, "") }
+                }
+            }
+            DisposableEffect(current.session.orderId) {
+                onDispose {
+                    if (vendorOrderState.text.isNotEmpty()) {
+                        vendorOrderState.edit { replace(0, length, "") }
+                    }
+                }
+            }
+            var confirmArchiveSubmitted by remember(
+                current.session.orderId,
+                current.archiveConfirmationRequested,
+            ) { mutableStateOf(false) }
+
+            if (current.canArchive && current.archiveConfirmationRequested) {
+                AlertDialog(
+                    onDismissRequest = {
+                        if (!confirmArchiveSubmitted) {
+                            viewModel.onEvent(
+                                WaterSessionUiEvent.ConfirmArchive(
+                                    orderId = current.session.orderId,
+                                    officialVerified = false,
+                                ),
+                            )
+                        }
+                    },
+                    shape = UjsRadius.cardShape,
+                    title = { Text("确认已在趣智小程序核实？") },
+                    text = {
+                        Text(
+                            "请确认您已在趣智官方小程序看到设备已停水、本次用水已结束且无未结费用。" +
+                                "确认后将立即再次联机重查；若仍确认设备空闲且无匹配账单，将归档本次未匹配记录并返回设备列表。",
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            enabled = !confirmArchiveSubmitted,
+                            onClick = {
+                                if (!confirmArchiveSubmitted) {
+                                    confirmArchiveSubmitted = true
+                                    viewModel.onEvent(
+                                        WaterSessionUiEvent.ConfirmArchive(
+                                            orderId = current.session.orderId,
+                                            officialVerified = true,
+                                        ),
+                                    )
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text("已官方核实并归档")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                viewModel.onEvent(
+                                    WaterSessionUiEvent.ConfirmArchive(
+                                        orderId = current.session.orderId,
+                                        officialVerified = false,
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text("取消")
+                        }
+                    },
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding(),
+            ) {
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -527,6 +614,10 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
                         session = current.session,
                         warning = true,
                     )
+
+                    val reason = current.reason
+                    val errorText = current.error?.toReadableMessage()
+                    val checking = reason == null && errorText == null
 
                     Surface(
                         color = semantic.warningContainer,
@@ -548,15 +639,146 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
                                     modifier = Modifier.size(UjsSpacing.xxl),
                                 )
                                 Text(
-                                    text = "存在未确认结算的控水订单",
+                                    text = reason?.message ?: "存在未确认结算的控水订单",
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                             }
-                            Text(
-                                text = current.error?.toReadableMessage()
-                                    ?: "请核对订单。若已按机身停止键，联网或重连后将继续确认结算。",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
+                            if (checking) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                Text(
+                                    text = "正在向趣智核对订单状态与消费账单…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            } else {
+                                if (errorText != null && errorText != reason?.message) {
+                                    Text(
+                                        text = errorText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                                reason?.nextStep?.let { nextStep ->
+                                    Text(
+                                        text = nextStep,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                                if (current.error is DomainError.AuthExpired) {
+                                    OutlinedButton(
+                                        onClick = { showLoginSheet = true },
+                                        shape = UjsRadius.capsuleShape,
+                                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                    ) {
+                                        Text("重新登录原趣智账号")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (current.canBindOrder) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = UjsRadius.cardShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(UjsSpacing.lg),
+                                verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+                            ) {
+                                Text(
+                                    text = "输入趣智官方订单号核对",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "在趣智小程序「消费账单 → 查看账单」中找到本次记录的 7–32 位数字订单号，填入后可幂等绑定并核对结算。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                val vendorOrderText = vendorOrderState.text.toString()
+                                OutlinedSecureTextField(
+                                    state = vendorOrderState,
+                                    label = { Text("趣智官方订单号") },
+                                    placeholder = { Text("7–32 位数字订单号") },
+                                    supportingText = {
+                                        if (vendorOrderText.isNotEmpty()) {
+                                            Text(
+                                                text = "已输入 ${vendorOrderText.length} 位数字，提交或离开后自动清空",
+                                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                                            )
+                                        }
+                                    },
+                                    inputTransformation = InputTransformation {
+                                        val filtered = asCharSequence().filter { it.isDigit() }.take(32)
+                                        if (filtered.toString() != asCharSequence().toString()) {
+                                            replace(0, length, filtered)
+                                        }
+                                    },
+                                    textObfuscationMode = TextObfuscationMode.Hidden,
+                                    textStyle = MaterialTheme.typography.bodyLarge.tabularNumbers(),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Button(
+                                    enabled = vendorOrderText.length in 7..32,
+                                    onClick = {
+                                        val submitted = vendorOrderState.text.toString()
+                                        vendorOrderState.edit { replace(0, length, "") }
+                                        viewModel.onEvent(
+                                            WaterSessionUiEvent.BindVendorOrder(
+                                                orderId = current.session.orderId,
+                                                vendorOrderNo = submitted,
+                                            ),
+                                        )
+                                    },
+                                    shape = UjsRadius.capsuleShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                ) {
+                                    Text("绑定订单号并核对")
+                                }
+                            }
+                        }
+                    }
+
+                    if (current.canArchive) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = UjsRadius.cardShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(UjsSpacing.lg),
+                                verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+                            ) {
+                                Text(
+                                    text = "无法自动匹配时的人工处理",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "订单已超过 15 分钟且当前确认设备空闲、未查到消费账单。若您已在趣智官方小程序确认停水并完成结算，可归档本次未匹配记录。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.onEvent(
+                                            WaterSessionUiEvent.RequestArchive(current.session.orderId),
+                                        )
+                                    },
+                                    shape = UjsRadius.capsuleShape,
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                ) {
+                                    Text("我已在趣智确认完成，归档记录")
+                                }
+                            }
                         }
                     }
                 }
@@ -693,7 +915,7 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
                 verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
             ) {
                 ChannelStatusBanner(
-                    statusText = "本次控水已结算（${stopTriggerLabel(current.session.stopTrigger)}）",
+                    statusText = "已结算 · ${formatCharge(current.session.chargeFen)}（${stopTriggerLabel(current.session.stopTrigger)}）",
                     session = current.session,
                 )
 
@@ -717,14 +939,27 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
                                 modifier = Modifier.size(UjsSpacing.xxl),
                             )
                             Text(
-                                text = "已收到停水回执，结算完成",
+                                text = if (current.session.chargeFen == 0L) {
+                                    "已确认停水回执，本次费用 ¥0.00"
+                                } else {
+                                    "已收到停水回执，结算完成"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                             )
                         }
                         Text(
-                            text = "订单号：${current.session.orderId}",
+                            text = "订单号：${maskOrderId(current.session.orderId)}",
                             style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
                         )
+                        if (current.session.chargeFen == 0L) {
+                            OutlinedButton(
+                                onClick = { viewModel.onEvent(WaterSessionUiEvent.Reconcile) },
+                                shape = UjsRadius.capsuleShape,
+                                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                            ) {
+                                Text("再次核对账单")
+                            }
+                        }
                     }
                 }
 
@@ -1166,9 +1401,16 @@ private fun ChannelStatusBanner(
                     WaterMetric(if (session.phase == WaterPhase.SETTLED) "结算金额" else "当前计费", formatCharge(session.chargeFen))
                 }
                 if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("设备 ${session.deviceId}", style = MaterialTheme.typography.bodyMedium.tabularNumbers())
+                Text(
+                    text = if (session.deviceName.isNotBlank()) {
+                        "${session.deviceName} · ${session.deviceId}"
+                    } else {
+                        "设备 ${session.deviceId}"
+                    },
+                    style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                )
                 if (session.phase != WaterPhase.SETTLED) {
-                    Text("订单 ${session.orderId}", style = MaterialTheme.typography.bodySmall.tabularNumbers())
+                    Text("订单 ${maskOrderId(session.orderId)}", style = MaterialTheme.typography.bodySmall.tabularNumbers())
                 }
             }
         }
@@ -1551,6 +1793,11 @@ internal fun formatCharge(chargeFen: Long): String {
     val yuan = safe / 100L
     val fen = safe % 100L
     return "¥$yuan.${fen.toString().padStart(2, '0')}"
+}
+
+internal fun maskOrderId(orderId: String): String {
+    val clean = orderId.trim()
+    return if (clean.length > 4) "••••${clean.takeLast(4)}" else "••••"
 }
 
 private fun stopTriggerLabel(trigger: WaterStopTrigger): String = when (trigger) {

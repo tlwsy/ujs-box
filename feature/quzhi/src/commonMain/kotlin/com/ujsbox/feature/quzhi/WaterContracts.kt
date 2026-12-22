@@ -8,16 +8,32 @@ enum class WaterStopTrigger { APP_BUTTON, DEVICE_PHYSICAL_BUTTON, UNKNOWN }
 enum class WaterPhase { STARTING, DISPENSING, STOPPING, RECONCILING, SETTLED }
 @Serializable data class WaterSessionSnapshot(
     val orderId: String, val deviceId: String, val channel: WaterChannel, val phase: WaterPhase,
-    val stopTrigger: WaterStopTrigger, val elapsedSeconds: Long, val chargeFen: Long
+    val stopTrigger: WaterStopTrigger, val elapsedSeconds: Long, val chargeFen: Long,
+    val startedAtEpochMillis: Long = 0, val deviceName: String = ""
 )
 @Serializable data class WaterDeviceSummary(val deviceId: String, val name: String)
+enum class WaterRecoveryReason(val message: String, val nextStep: String) {
+    MISSING_BINDING("缺少趣智订单号，无法自动定位本次用水", "请在趣智小程序核实本次用水记录，输入对应的官方订单号。"),
+    BILL_NOT_FOUND("尚未找到本次用水的消费账单", "账单可能延迟生成，请稍后重试或输入趣智官方订单号。"),
+    AMBIGUOUS("同一时段有多笔可能的用水记录", "请按设备和开始时间核实本次记录，输入对应的趣智官方订单号。"),
+    WAITING_BILL("趣智尚未确认最终费用", "请稍后重新核对，预扣金额和余额不能作为结算依据。"),
+    ZERO_PENDING("费用暂为零，仍需确认是否扣费", "请至少等待 30 秒再核对，避免把延迟到账的消费误记为零。"),
+    FIELD_MISMATCH("趣智回执与本次用水信息不符或字段不完整", "请核实原账号、设备和订单号后重试，仍有异常请联系趣智客服。"),
+    ACTIVE_ORDER("设备仍在使用或订单归属未确认", "请检查设备是否停水，必要时按机身停止键，再重新核对。"),
+    QUERY_FAILED("本次核对未完成", "请检查网络和趣智登录状态，使用原账号重试。"),
+}
+
 sealed interface WaterSessionUiState {
     data object Loading : WaterSessionUiState
     data class Idle(val devices: List<WaterDeviceSummary>) : WaterSessionUiState
     data class Starting(val session: WaterSessionSnapshot) : WaterSessionUiState
     data class Dispensing(val session: WaterSessionSnapshot) : WaterSessionUiState
     data class StoppingConfirming(val session: WaterSessionSnapshot) : WaterSessionUiState
-    data class ReconcilingUnsettled(val session: WaterSessionSnapshot, val error: DomainError?) : WaterSessionUiState
+    data class ReconcilingUnsettled(
+        val session: WaterSessionSnapshot, val error: DomainError?,
+        val reason: WaterRecoveryReason? = null, val canBindOrder: Boolean = false,
+        val canArchive: Boolean = false, val archiveConfirmationRequested: Boolean = false
+    ) : WaterSessionUiState
     data class Settled(val session: WaterSessionSnapshot) : WaterSessionUiState
     data class BlePermissionNeeded(val session: WaterSessionSnapshot, val reason: DomainError) : WaterSessionUiState
     data class Error(val error: DomainError) : WaterSessionUiState
@@ -47,6 +63,12 @@ sealed interface WaterSessionUiEvent {
     data object Stop : WaterSessionUiEvent
     data object SyncDeviceStop : WaterSessionUiEvent
     data object Reconcile : WaterSessionUiEvent
+    class BindVendorOrder(val orderId: String, val vendorOrderNo: String) : WaterSessionUiEvent {
+        override fun toString() = "BindVendorOrder([redacted])"
+    }
+    class RequestArchive(val orderId: String) : WaterSessionUiEvent
+    /** Send false to cancel. True requires explicit verification of completion in the official mini program. */
+    class ConfirmArchive(val orderId: String, val officialVerified: Boolean) : WaterSessionUiEvent
     data class DebugSetState(val preset: WaterPreset) : WaterSessionUiEvent
 }
 class QuzhiModuleEntry(config: RemoteConfigStore) : CampusModuleEntry {
@@ -57,7 +79,10 @@ class QuzhiModuleEntry(config: RemoteConfigStore) : CampusModuleEntry {
 sealed interface WaterReply {
     data class Dispensing(val orderId: String, val deviceId: String, val elapsedSeconds: Long, val chargeFen: Long) : WaterReply
     data class Settled(val orderId: String, val deviceId: String, val elapsedSeconds: Long, val chargeFen: Long, val trigger: WaterStopTrigger) : WaterReply
-    data class Unconfirmed(val error: DomainError) : WaterReply
+    data class Unconfirmed(
+        val error: DomainError, val reason: WaterRecoveryReason? = null,
+        val canBindOrder: Boolean = false, val canArchive: Boolean = false
+    ) : WaterReply
 }
 interface WaterGateway {
     suspend fun start(session: WaterSessionSnapshot): WaterReply
