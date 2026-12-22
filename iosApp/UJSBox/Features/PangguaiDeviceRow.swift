@@ -27,7 +27,7 @@ struct PangguaiDeviceRow: View {
         VStack(alignment: .leading, spacing: UjsSpacing.sm) {
             HStack(spacing: UjsSpacing.sm) {
                 VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                    Label(device.name, systemImage: "washer").font(.headline)
+                    Label(device.name, systemImage: deviceSymbol).font(.headline)
                     if !device.displayDetails.isEmpty {
                         Text(device.displayDetails).font(.caption).foregroundStyle(.secondary)
                     }
@@ -108,6 +108,12 @@ struct PangguaiDeviceRow: View {
         } else {
             Label("设置提醒", systemImage: "bell.badge")
         }
+    }
+
+    private var deviceSymbol: String {
+        if device.categoryLabel.contains("吹风机") { return "wind" }
+        if device.categoryLabel.contains("烘干机") { return "dryer" }
+        return "washer"
     }
 
     private var statusSymbol: String {

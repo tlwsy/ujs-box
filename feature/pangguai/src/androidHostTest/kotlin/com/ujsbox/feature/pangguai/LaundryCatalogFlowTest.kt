@@ -179,6 +179,13 @@ class LaundryCatalogFlowTest {
         assertFalse(catalog.priceNotice.orEmpty().contains("支持支付宝"))
     }
 
+    @Test fun alipayRouteWithVoucherIdentifierStillOffersDirectPayment() = runBlocking {
+        channelResponse = { """{"code":0,"data":[{"method":"13","outVoucherId":"voucher"}]}""" }
+        checkPrice()
+        assertEquals(pricePaths, paths)
+        assertContains(catalog.priceNotice.orEmpty(), "支持支付宝")
+    }
+
     @Test fun quoteCompletingAfterDismissalDoesNotReopenCatalog() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

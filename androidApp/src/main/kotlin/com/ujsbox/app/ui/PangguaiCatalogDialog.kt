@@ -136,7 +136,7 @@ internal fun PangguaiCatalogDialog(
                 Text(catalog.deviceName, style = type.titleMedium.tabularNumbers())
                 if (ready && selected == null) {
                     Text(
-                        if (directAvailable) "选择洗衣模式后即可用支付宝付款。" else "点选模式查看实时价格。",
+                        if (directAvailable) "选择模式后即可用支付宝付款。" else "点选模式查看实时价格。",
                         style = type.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )

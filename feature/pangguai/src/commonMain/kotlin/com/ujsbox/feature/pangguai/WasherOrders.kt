@@ -24,11 +24,18 @@ internal class CancelOrderRejected(val code: Int? = null, val detail: String? = 
 private class WashRecord(
     val deviceId: String, val modeId: String, val device: String, val mode: String,
     val amount: String, val duration: String, val requestedAt: Long, val receipt: WasherReceipt? = null,
-    val pickupMinutes: Int = 0, val syncRequested: Boolean = false,
+    // null disables pickup. Zero keeps live countdowns for cycles with no known duration.
+    val pickupMinutes: Int? = 0, val syncRequested: Boolean = false,
 ) {
-    fun created(receipt: WasherReceipt) = WashRecord(
-        deviceId, modeId, device, mode, amount, duration, requestedAt, receipt, pickupMinutes, syncRequested,
-    )
+    fun created(receipt: WasherReceipt, purchase: WasherPurchase): WashRecord {
+        // Use the verified category even when history and post-payment telemetry are sparse or mislabeled.
+        val minutes = when {
+            purchase.categoryCode == WasherCategory.HAIR_DRYER.code -> null
+            purchase.mode.isTier -> purchase.mode.quantity
+            else -> pickupMinutes
+        }
+        return WashRecord(deviceId, modeId, device, mode, amount, duration, requestedAt, receipt, minutes, syncRequested)
+    }
     fun synced() = WashRecord(
         deviceId, modeId, device, mode, amount, duration, requestedAt, receipt, pickupMinutes, syncRequested = true,
     )
@@ -72,7 +79,7 @@ internal class WasherOrders(
     private val lock: Mutex,
     private val publish: () -> Unit,
     private val handleSessionFailure: (Exception) -> Boolean,
-    private val onOrderPaid: suspend (deviceId: String, pickupMinutes: Int) -> Boolean = { _, _ -> false },
+    private val onOrderPaid: suspend (deviceId: String, pickupMinutes: Int?) -> Boolean = { _, _ -> false },
     private val pollDelayMillis: Long = 1_500L,
 ) {
     private val namespace = StorageNamespace.PANGGUAI
@@ -143,7 +150,7 @@ internal class WasherOrders(
                 withContext(NonCancellable) {
                     lock.withLock {
                         if (secure.read(namespace, key) != Json.encodeToString(attempt.record)) return@withLock
-                        val confirmed = attempt.record.created(receipt)
+                        val confirmed = attempt.record.created(receipt, purchase)
                         secure.write(namespace, key, Json.encodeToString(confirmed))
                         attempt.record = confirmed
                         val restored = current
@@ -339,10 +346,10 @@ internal class WasherOrders(
             false
         }
         val message = when {
-            syncOk && timerSynced -> "付款成功，已启动设备并同步洗衣倒计时。"
-            syncOk -> "付款成功，已通知设备启动，请查看洗衣机状态。"
-            timerSynced -> "付款成功，已开启洗衣倒计时，请留意洗衣机是否启动。"
-            else -> "付款成功，请留意洗衣机是否启动。"
+            syncOk && timerSynced -> "付款成功，已通知设备启动并同步倒计时。"
+            syncOk -> "付款成功，已通知设备启动，请查看设备状态。"
+            timerSynced -> "付款成功，已开启倒计时，请留意设备是否启动。"
+            else -> "付款成功，请留意设备是否启动。"
         }
         return attempt.record.view(PAID, message)
     }

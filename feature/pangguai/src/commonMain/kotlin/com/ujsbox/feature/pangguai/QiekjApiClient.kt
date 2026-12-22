@@ -298,7 +298,7 @@ class QiekjApiClient(
             available = !blocked && available == true && !conflict,
             remainingMinutes = minutes.takeUnless { conflict },
             locationLabel = row.text("location").orEmpty(),
-            categoryLabel = row.text("categoryName").orEmpty().ifBlank { WasherCategory.fromCode(categoryCode)?.label.orEmpty() },
+            categoryLabel = row.text("categoryName").orEmpty().ifBlank { WasherCategory.labelForCode(categoryCode).orEmpty() },
             categoryCode = categoryCode,
             statusKnown = blocked || (!conflict && (occupied || available != null || minutes != null)),
             lastUpdatedMillis = sampledAt,

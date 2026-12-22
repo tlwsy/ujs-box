@@ -17,27 +17,93 @@ class LaundryServicesTest {
         assertEquals("00", Json.decodeFromString<LaundryDeviceSummary>(Json.encodeToString(updated)).categoryCode)
     }
 
-    @Test fun onlyKnownWasherCodesEnableValidPaidModesAndNeverOverrideDryerTiers() {
+    @Test fun onlyKnownCycleCodesEnableValidPaidModesAndNeverOverrideDryerTiers() {
         val skus = Json.parseToJsonElement("""[
             {"skuId":"1","name":"单脱水","price":1,"unit":10},
             {"skuId":"2","name":"筒自洁","price":0,"unit":5},
             {"skuId":"bad/id","name":"大物洗 60min","price":5,"unit":60}
         ]""")
-        for (code in listOf("00", "01")) {
+        for (code in listOf("00", "01", "02")) {
             val options = LaundryServices.parse(skus, "波轮", code)
             assertEquals(listOf(true, false, false), options.map { it.supportsSinglePayment })
             assertEquals("约 10 分钟", options.first().durationText)
+            assertEquals(1, options.first().quoteItem?.quantity)
             assertNull(options.last().quoteItem)
         }
-        for (code in listOf("02", null, "0")) {
+        for (code in listOf("04", "05", "08", "11", null, "0")) {
             assertTrue(LaundryServices.parse(skus, "其他", code).all { it.quoteItem == null && !it.supportsSinglePayment })
         }
-        assertTrue(LaundryServices.parse(skus, "洗衣机", "02").all { it.quoteItem == null })
+        assertTrue(LaundryServices.parse(skus, "洗衣机", "04").all { it.quoteItem == null })
         val dryer = Json.parseToJsonElement("""[{"skuId":"1","name":"左侧","price":1,"unit":10,
             "extAttr":{"perPrice":[{"status":true,"time":2,"price":0.5}]}}]""")
         val tier = LaundryServices.parse(dryer, "吹风机", "00").single()
         assertEquals("2 分钟", tier.durationText)
         assertFalse(tier.supportsSinglePayment)
+        for (code in listOf("04", "05", "08", "11", "99")) {
+            val blocked = LaundryServices.parse(dryer, "吹风机", code).single()
+            assertEquals("¥0.50", blocked.priceText)
+            assertNull(blocked.quoteItem)
+        }
+    }
+
+    @Test fun codedAndUnclassifiedOutletsKeepTheirOwnSortedTierTotalsAndQuantities() {
+        val rows = Json.parseToJsonElement("""[
+            {"skuId":"11","name":"左边1号","unit":1,"price":0.2,"feature":"左边1号吹风机",
+             "extAttr":{"amount":{"perPrice":[
+                {"time":5,"price":"0.80","status":1,"delFlag":0},
+                {"time":1,"price":"0.17","status":true},
+                {"time":0,"price":1,"status":true},
+                {"time":241,"price":1,"status":true},
+                {"time":2,"price":1,"status":0},
+                {"time":3,"price":1,"status":1,"delFlag":1},
+                {"time":4,"price":1,"status":"unknown"}
+             ]}}},
+            {"skuId":"22","name":"右边2号","price":0.2,"scanAvailable":true,
+             "extAttr":"{\"scanAvailable\":false,\"perPrice\":[{\"time\":2,\"price\":0.35,\"status\":\"1\"}]}"},
+            {"name":"停用","extAttr":{"scanAvailable":0,"perPrice":[{"time":3,"status":1}]}},
+            {"name":"停用","extAttr":"{\"scanAvailable\":false,\"perPrice\":[{\"time\":3,\"status\":1}]}"},
+            {"name":"停用","scanAvailable":false,"extAttr":{"scanAvailable":true,"perPrice":[{"time":3,"status":1}]}},
+            {"name":"无档位","price":0.2,"extAttr":{"perPrice":[]}},
+            {"name":"异常配置","price":0.2,"extAttr":{"amount":{"perPrice":{}}}}
+        ]""")
+        for (code in listOf("03", null, "02")) {
+            val options = LaundryServices.parse(rows, "", code)
+            assertEquals(listOf("左边1号", "左边1号", "右边2号"), options.map { it.title })
+            assertEquals(listOf("1 分钟", "5 分钟", "2 分钟"), options.map { it.durationText })
+            assertEquals(listOf("¥0.17", "¥0.80", "¥0.35"), options.map { it.priceText })
+            assertEquals(listOf("11", "11", "22"), options.map { it.quoteItem?.id })
+            assertEquals(listOf(1, 5, 2), options.map { it.quoteItem?.quantity })
+            assertTrue(options.all { it.supportsSinglePayment && it.detailText.isEmpty() })
+            assertEquals(if (code == "02") listOf(1, 5, 2) else listOf(0, 0, 0), options.map { it.pickupMinutes })
+        }
+    }
+
+    @Test fun missingAndNullStatusKeepTiersWhileDisabledDeletedAndMalformedTiersStayHidden() {
+        val rows = Json.parseToJsonElement("""[{"skuId":"1","name":"左侧","price":0.2,"extAttr":{"perPrice":[
+            {"time":5,"price":0.8,"status":null},
+            {"time":1,"price":0.17},
+            {"time":2,"price":0.3,"status":false},
+            {"time":3,"price":0.4,"status":"0"},
+            {"time":4,"price":0.6,"delFlag":true},
+            {"time":6,"price":1,"status":{}}
+        ]}}]""")
+        val options = LaundryServices.parse(rows, "", "03")
+        assertEquals(listOf("1 分钟", "5 分钟"), options.map { it.durationText })
+        assertEquals(listOf("¥0.17", "¥0.80"), options.map { it.priceText })
+        assertTrue(options.all { it.supportsSinglePayment && it.quoteItem?.isTier == true })
+    }
+
+    @Test fun missingTiersAndInvalidQuantitiesCannotBecomePaidOutletModes() {
+        val base = Json.parseToJsonElement("""[{"skuId":"1","name":"左侧","unit":1,"price":0.2}]""")
+        assertFailsWith<IllegalArgumentException> { LaundryServices.parse(base, "", "03") }
+        assertNull(WasherItem.from("1", "0.20", 0))
+        assertNull(WasherItem.from("1", "0.20", 241))
+        assertNull(WasherItem.from("1", "0.20", quantity = 2, isTier = false))
+        assertEquals(240, WasherItem.from("1", "0.20", 240)?.quantity)
+        val free = read("""[{"skuId":"1","name":"左侧","price":0.2,
+            "extAttr":{"perPrice":[{"status":true,"time":5,"price":0}]}}]""", "吹风机").single()
+        assertEquals("¥0.00", free.priceText)
+        assertFalse(free.supportsSinglePayment)
     }
 
     @Test fun decimalYuanAndModeDurationsAreNotDiscountsOrOrderEstimates() {

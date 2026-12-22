@@ -39,7 +39,7 @@ struct PangguaiCatalogView: View {
                             .font(.headline)
                             .monospacedDigit()
                             .foregroundStyle(.primary)
-                        Text(directAvailable ? "选择洗衣模式后即可用支付宝付款" : "点选模式查看实时价格")
+                        Text(directAvailable ? "选择模式后即可用支付宝付款" : "点选模式查看实时价格")
                             .font(.footnote)
                     }
                     .textCase(nil)

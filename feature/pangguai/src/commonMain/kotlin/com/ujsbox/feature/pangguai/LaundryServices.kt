@@ -4,20 +4,32 @@ import kotlinx.serialization.json.*
 
 internal enum class WasherCategory(val code: String, val label: String) {
     CLOTHES("00", "洗衣机"),
-    SHOES("01", "洗鞋机");
+    SHOES("01", "洗鞋机"),
+    CLOTHES_DRYER("02", "烘干机"),
+    HAIR_DRYER("03", "吹风机");
+
+    val requiresAppointmentCheck get() = this == CLOTHES || this == SHOES
 
     companion object {
         fun fromCode(code: String?) = entries.firstOrNull { it.code == code }
+        fun fromLabel(label: String) = entries.firstOrNull { it.label in label }
+
+        // Display-only categories must stay outside the prepaid allowlist.
+        fun labelForCode(code: String?): String? = when (code) {
+            "04" -> "饮水机"
+            "05" -> "充电"
+            "08" -> "淋浴"
+            "11" -> "空调"
+            else -> fromCode(code)?.label
+        }
     }
 }
 
 /** Only catalogue fields checked against the vendor's device pages. No order parameters. */
 internal object LaundryServices {
-    private fun washerName(label: String) = WasherCategory.entries.any { it.label in label }
-
     fun needsCategory(device: LaundryDeviceSummary) =
-        WasherCategory.fromCode(device.categoryCode) == null &&
-            !washerName(device.categoryLabel) && "吹风机" !in device.categoryLabel
+        WasherCategory.labelForCode(device.categoryCode) == null &&
+            WasherCategory.fromLabel(device.categoryLabel) == null
 
     private val trailingMinutes = Regex("""\s*([0-9]{1,3})\s*min$""", RegexOption.IGNORE_CASE)
 
@@ -36,9 +48,15 @@ internal object LaundryServices {
     fun parse(data: JsonElement?, category: String, categoryCode: String? = null): List<LaundryServiceOption> {
         if (data == null || data == JsonNull) return emptyList()
         val rows = data as? JsonArray ?: throw IllegalArgumentException("Invalid device catalog")
-        // An explicit non-washer code vetoes a misleading name. Dryer outlets always use tiers.
-        val laundry = if (categoryCode.isNullOrBlank()) washerName(category) else WasherCategory.fromCode(categoryCode) != null
-        val dryer = category.contains("吹风机")
+        val kind = if (categoryCode.isNullOrBlank()) {
+            WasherCategory.fromLabel(category)
+        } else {
+            WasherCategory.fromCode(categoryCode)
+        }
+        val hairDryer = kind == WasherCategory.HAIR_DRYER || "吹风机" in category
+        val clothesDryer = kind == WasherCategory.CLOTHES_DRYER && !hairDryer
+        val canQuoteTier = categoryCode.isNullOrBlank() || kind == WasherCategory.CLOTHES_DRYER ||
+            kind == WasherCategory.HAIR_DRYER
         var malformed = false
         val services = buildList {
             for (element in rows) {
@@ -48,22 +66,36 @@ internal object LaundryServices {
                     malformed = true
                     continue
                 }
-                if (row.value("scanAvailable") in listOf("false", "0") || row.value("stockState") == "0") continue
-                if (dryer) {
-                    // Each row is an outlet. Its base unit price is NOT a selectable tier.
-                    val tiers = row.tiers()
+                val attrs = row.attributes()
+                val scanAvailable = row.value("scanAvailable") ?: attrs?.value("scanAvailable")
+                if (scanAvailable in listOf("false", "0") || row.value("stockState") == "0") continue
+                val nested = (attrs?.get("amount") as? JsonObject)?.get("perPrice")
+                val direct = attrs?.get("perPrice")
+                // Even an empty or malformed tier list must never expose an outlet's base rate.
+                if (hairDryer || nested != null || direct != null) {
+                    val tiers = nested as? JsonArray ?: direct as? JsonArray
                     if (tiers == null) {
                         malformed = true
                         continue
                     }
-                    for (tier in tiers.filterIsInstance<JsonObject>()) {
-                        if (tier.value("status") !in listOf("true", "1") ||
-                            tier.value("delFlag") !in listOf(null, "false", "0")) continue
-                        val minutes = tier.minutes("time") ?: continue
-                        add(LaundryServiceOption(name, "$minutes 分钟", tier.price(), ""))
+                    val active = tiers.filterIsInstance<JsonObject>().mapNotNull { tier ->
+                        if (tier["status"] != null && tier["status"] != JsonNull &&
+                            tier.value("status") !in listOf("true", "1")) return@mapNotNull null
+                        if (tier["delFlag"] != null && tier["delFlag"] != JsonNull &&
+                            tier.value("delFlag") !in listOf("false", "0")) return@mapNotNull null
+                        tier.minutes("time")?.let { it to tier }
+                    }
+                    for ((minutes, tier) in active.sortedBy { it.first }) {
+                        add(LaundryServiceOption(
+                            title = name, durationText = "$minutes 分钟", priceText = tier.price(), detailText = "",
+                            pickupMinutes = if (clothesDryer) minutes else 0,
+                            quoteItem = if (canQuoteTier) WasherItem.from(
+                                row.value("skuId"), tier.value("price"), quantity = minutes, isTier = true,
+                            ) else null,
+                        ))
                     }
                 } else {
-                    val minutes = if (laundry) row.minutes("unit") else null
+                    val minutes = if (kind != null) row.minutes("unit") else null
                     val suffix = trailingMinutes.find(name)
                     val title = if (minutes != null && suffix?.groupValues?.get(1)?.toIntOrNull() == minutes)
                         name.removeSuffix(suffix.value).ifBlank { name } else name
@@ -71,7 +103,7 @@ internal object LaundryServices {
                         title = title, durationText = minutes?.let { "约 $it 分钟" }.orEmpty(),
                         priceText = row.price(), detailText = row.label("feature", 160).orEmpty(),
                         pickupMinutes = minutes ?: 0,
-                        quoteItem = if (laundry) WasherItem.from(row.value("skuId"), row.value("price")) else null,
+                        quoteItem = if (kind != null) WasherItem.from(row.value("skuId"), row.value("price")) else null,
                     ))
                 }
             }
@@ -80,8 +112,8 @@ internal object LaundryServices {
         return services
     }
 
-    private fun JsonObject.tiers(): JsonArray? {
-        val attrs = when (val ext = this["extAttr"]) {
+    private fun JsonObject.attributes(): JsonObject? =
+        when (val ext = this["extAttr"]) {
             is JsonObject -> ext
             is JsonPrimitive -> try {
                 ext.contentOrNull?.let { Json.parseToJsonElement(it) as? JsonObject }
@@ -91,6 +123,4 @@ internal object LaundryServices {
             }
             else -> null
         }
-        return ((attrs?.get("amount") as? JsonObject)?.get("perPrice") ?: attrs?.get("perPrice")) as? JsonArray
-    }
 }

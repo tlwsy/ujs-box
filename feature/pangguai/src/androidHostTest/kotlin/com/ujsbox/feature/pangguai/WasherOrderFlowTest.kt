@@ -13,6 +13,7 @@ import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.cookies.ConstantCookiesStorage
 import io.ktor.http.*
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.Json
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.test.*
 
@@ -34,12 +35,22 @@ class WasherOrderFlowTest {
     private var beforePrepareResponse: () -> Unit = {}
     private var wrongOrder = false
     private var previewExtras = ""
+    private var previewItemExtras = ""
+    private var routes = """[{"method":"13","autoPayState":0}]"""
+    private var expectedThirdChannel: String? = null
+    private var expectedVoucherId: String? = null
     private var prepayAmount = "4.00"
     private var paid = true
     private var orderStatus = 0
     private var postPayRemainingSeconds: Int? = null
     private var historyCategory = "洗衣机"
+    private var historyCode: String? = null
     private var detailCode = "00"
+    private var skuRows: String? = null
+    private var expectedQuantity = 1
+    private var expectedPrice = "4.00"
+    private var previewNum = "1"
+    private val quoteReads = ConcurrentLinkedQueue<String>()
     private var modeName = "标准洗"
     private var minutes = 35
     private val catalogReads = ConcurrentLinkedQueue<String>()
@@ -52,7 +63,7 @@ class WasherOrderFlowTest {
             deviceId: String, machineId: String, modeId: String, amount: String, timestampMillis: Long,
         ): WasherOrderPermit? {
             calls.add("authorize")
-            assertEquals(listOf("2345", "fixture-imei", "1", "4.00"), listOf(deviceId, machineId, modeId, amount))
+            assertEquals(listOf("2345", "fixture-imei", "1", expectedPrice), listOf(deviceId, machineId, modeId, amount))
             assertTrue(timestampMillis > 0)
             return if (!authorized) null
             else if (useSharedRiskSign) WasherOrderPermit("32.198000", "119.512000")
@@ -89,7 +100,7 @@ class WasherOrderFlowTest {
                     version = QiekjRequestSigner.PROTOCOL_VERSION,
                     path = create,
                     imei = "fixture-imei",
-                    categoryCode = "00",
+                    categoryCode = detailCode,
                     latitude = "32.198000",
                     longitude = "119.512000",
                 )
@@ -101,6 +112,11 @@ class WasherOrderFlowTest {
             assertNull(request.headers["orderRiskSign"])
         }
         val fields = parseQueryString(request.body.toByteArray().decodeToString())
+        if (path == "/trade/preview/v4" || path == create) {
+            val expected = """[{"goodsId":"2345","skuId":"1","amount":"$expectedQuantity",
+                "num":"$expectedQuantity","soldType":"1","price":""}]"""
+            assertEquals(Json.parseToJsonElement(expected), Json.parseToJsonElement(assertNotNull(fields["items"])))
+        }
         if (path in listOf(create, prepay, status, detail, sync, cancel)) {
             calls.add(path)
             assertTrue(request.headers["Authorization"] == "session-fixture-a")
@@ -108,10 +124,13 @@ class WasherOrderFlowTest {
         val data = when (path) {
             "/user/reg" -> """{"token":"session-${fields["phone"]}"}"""
             "/user/balance" -> """{"tokenCoin":250}"""
-            "/goods/latestUsed" -> """[{"goodsId":"2345","goodsName":"washer","categoryName":"$historyCategory","available":true}]"""
+            "/goods/latestUsed" -> {
+                val code = historyCode?.let { ""","categoryCode":"$it"""" }.orEmpty()
+                """[{"goodsId":"2345","goodsName":"washer","categoryName":"$historyCategory"$code,"available":true}]"""
+            }
             "/goods/normal/skus" -> {
                 catalogReads.add(path)
-                """[{"skuId":"1","name":"$modeName","price":"4.00","unit":$minutes,"scanAvailable":true,"stockState":1}]"""
+                skuRows ?: """[{"skuId":"1","name":"$modeName","price":"4.00","unit":$minutes,"scanAvailable":true,"stockState":1}]"""
             }
             "/goods/normal/details" -> {
                 catalogReads.add(path)
@@ -119,14 +138,27 @@ class WasherOrderFlowTest {
                 if (rem != null && sync in calls) {
                     """{"goodsId":"2345","payment":"before","isBluetooth":0,
                         "orgId":"1234","imei":"fixture-imei","available":false,"remainingSeconds":$rem}"""
+                } else if (detailCode.isEmpty()) {
+                    """{"goodsId":"2345","available":true}"""
                 } else {
                     """{"goodsId":"2345","categoryCode":"$detailCode","payment":"before","isBluetooth":0,
                         "orgId":"1234","imei":"fixture-imei","available":true,"remainTime":0}"""
                 }
             }
-            "/appoint/checkMachineCanUse" -> "true"
-            "/trade/preview/v4" -> """{"items":[{"goodsId":"2345","skuId":"1","amount":"1"}],"realPrice":"4.00"$previewExtras}"""
-            "/payChannelRoute/prePay" -> """[{"method":"13","autoPayState":0}]"""
+            "/appoint/checkMachineCanUse" -> {
+                quoteReads.add(path)
+                "true"
+            }
+            "/trade/preview/v4" -> {
+                quoteReads.add(path)
+                """{"items":[{"goodsId":"2345","skuId":"1","amount":"$expectedQuantity","num":"$previewNum"$previewItemExtras}],
+                    "realPrice":"$expectedPrice"$previewExtras}"""
+            }
+            "/payChannelRoute/prePay" -> {
+                quoteReads.add(path)
+                assertEquals(expectedPrice, fields["payPrice"])
+                routes
+            }
             create -> {
                 assertEquals(setOf("items", "promotions", "token"), fields.names())
                 assertEquals("fixture-imei", request.headers["imei"])
@@ -143,6 +175,8 @@ class WasherOrderFlowTest {
                 when (path) {
                     prepay -> {
                         assertEquals(expectedAgainFlag, fields["againFlag"])
+                        assertEquals(expectedThirdChannel, fields["thirdChannel"])
+                        assertEquals(expectedVoucherId, fields["outVoucherId"])
                         beforePrepareResponse()
                         """{"prepayParam":"${fixtureOrder()}"}"""
                     }
@@ -196,6 +230,77 @@ class WasherOrderFlowTest {
         repo.handle(PangguaiUiEvent.PayWithAlipay(option, cashier))
     }
 
+    @Test fun codedHairDryerChecksAndPaysForOneOutletTierWithoutPickup() = runBlocking {
+        verifyDryerCheckout("03", timed = true)
+    }
+
+    @Test fun unclassifiedOutletUsesStructuralTiersThenRequiresFreshHairDryerDetails() = runBlocking {
+        verifyDryerCheckout("03", timed = true, sparse = true)
+    }
+
+    @Test fun timedClothesDryerPaysForMinutesAndSchedulesPickup() = runBlocking {
+        verifyDryerCheckout("02", timed = true)
+    }
+
+    @Test fun fixedClothesDryerPaysForOneCycleAndSchedulesPickup() = runBlocking {
+        verifyDryerCheckout("02", timed = false)
+    }
+
+    private suspend fun verifyDryerCheckout(code: String, timed: Boolean, sparse: Boolean = false) {
+        useSharedRiskSign = true
+        historyCategory = ""
+        historyCode = code.takeUnless { sparse }
+        detailCode = historyCode.orEmpty()
+        modeName = if (code == "03") "左边1号" else "标准烘干"
+        if (timed) {
+            expectedQuantity = 5
+            expectedPrice = "0.80"
+            prepayAmount = expectedPrice
+            previewNum = if (sparse) "1" else "5"
+            val tiers = """[{"time":5,"price":0.8},{"time":1,"price":0.17,"status":null}]"""
+            val attrs = if (sparse) """{"perPrice":$tiers}""" else """{"amount":{"perPrice":$tiers}}"""
+            skuRows = """[{"skuId":"1","name":"$modeName","price":0.2,"unit":1,"extAttr":$attrs}]"""
+        }
+        repo.handle(PangguaiUiEvent.VerifySmsLogin("fixture-a", "fixture-code"))
+        repo.handle(PangguaiUiEvent.OpenCatalog("2345"))
+        repo.loadPendingCatalog()
+        val catalog = assertNotNull(content.catalog)
+        assertTrue(catalog.directPaymentAvailable)
+        assertEquals(if (sparse) listOf("/goods/normal/details", "/goods/normal/skus") else listOf("/goods/normal/skus"),
+            catalogReads.toList())
+        assertEquals(if (timed) listOf("1 分钟", "5 分钟") else listOf("约 35 分钟"), catalog.options.map { it.durationText })
+        val option = catalog.options.last()
+        assertEquals(modeName, option.title)
+        assertEquals("¥$expectedPrice", option.priceText)
+        assertTrue(option.supportsSinglePayment)
+        assertEquals(expectedQuantity, option.quoteItem?.quantity)
+        assertEquals(if (code == "03") 0 else if (timed) 5 else 35, option.pickupMinutes)
+        detailCode = code
+        repo.handle(PangguaiUiEvent.SelectService(option))
+        assertEquals(code == "02", content.catalog?.canSetPickup)
+        repo.checkSelectedPrice(option)
+        assertEquals("实付 ¥$expectedPrice · 支持支付宝付款", content.catalog?.priceNotice)
+        val preview = listOf("/trade/preview/v4", "/payChannelRoute/prePay")
+        assertEquals(preview, quoteReads.toList())
+        assertTrue(calls.isEmpty())
+        postPayRemainingSeconds = 240
+        pay(option)
+        assertEquals(preview + preview, quoteReads.toList())
+        assertEquals(paidFlow, calls.toList())
+        assertEquals(WasherCheckoutStage.PAID, checkout.stage)
+        assertEquals("¥$expectedPrice", checkout.priceText)
+        val device = content.devices.single()
+        assertTrue(device.isSaved)
+        if (code == "03") {
+            assertEquals("付款成功，已通知设备启动，请查看设备状态。", checkout.message)
+            assertNull(device.reminder)
+            assertTrue(repo.reminderPlan.value.alerts.isEmpty())
+        } else {
+            assertEquals("付款成功，已通知设备启动并同步倒计时。", checkout.message)
+            assertTrue(assertNotNull(device.reminder).isPickup)
+        }
+    }
+
     @Test fun missingWasherNameResolvesFromDetailsBeforeCheckout() = runBlocking {
         verifyCategoryRecovery("", "00", "洗衣机")
     }
@@ -229,6 +334,7 @@ class WasherOrderFlowTest {
         assertTrue(assertNotNull(content.catalog).canSetPickup)
         repo.checkSelectedPrice(option)
         assertEquals("实付 ¥4.00 · 支持支付宝付款", content.catalog?.priceNotice)
+        assertEquals(listOf("/appoint/checkMachineCanUse", "/trade/preview/v4", "/payChannelRoute/prePay"), quoteReads.toList())
         assertTrue(calls.isEmpty())
         pay(option)
         assertEquals(paidFlow, calls.toList())
@@ -237,13 +343,180 @@ class WasherOrderFlowTest {
         assertEquals(code, content.devices.single().categoryCode)
     }
 
-    @Test fun changedCategoryAtCheckoutStillRequiresFreshWasherProof() = runBlocking {
-        historyCategory = ""
-        val option = open()
+    @Test fun paymentRouteForwardsOnlyItsOwnIdentifiersEvenWithDifferentPreviewIds() = runBlocking {
+        previewExtras = ""","outVoucherId":"preview-id""""
+        previewItemExtras = ""","outVoucherId":"item-id""""
+        routes = """[
+            {"method":"13","disabled":true,"outVoucherId":"disabled"},
+            {"method":"13","autoPayState":1,"outVoucherId":"recurring"},
+            {"method":"13","thirdChannel":"fixture-channel","outVoucherId":"route-id"},
+            {"method":"13","outVoucherId":"second-id"}
+        ]"""
+        expectedThirdChannel = "fixture-channel"
+        expectedVoucherId = "route-id"
+        pay(open())
+        assertEquals(paidFlow, calls.toList())
+        assertEquals(WasherCheckoutStage.PAID, checkout.stage)
+    }
+
+    @Test fun plainAlipayRouteTakesPriorityOverRoutesWithEitherIdentifier() = runBlocking {
+        routes = """[
+            {"method":"13","outVoucherId":"voucher"},
+            {"method":"13","thirdChannel":"fixture-channel"},
+            {"method":"13","thirdChannel":"","outVoucherId":""}
+        ]"""
+        pay(open())
+        assertEquals(paidFlow, calls.toList())
+        assertEquals(WasherCheckoutStage.PAID, checkout.stage)
+    }
+
+    @Test fun resumedOutletKeepsRouteIdentifierAndPickupPolicyAcrossRestart() = runBlocking {
+        historyCategory = "烘干机"
+        detailCode = "03"
+        skuRows = """[{"skuId":"1","name":"左侧","price":0.2,"extAttr":{"perPrice":[{"time":1,"price":4}]}}]"""
+        routes = """[{"method":"13","outVoucherId":"route-id"}]"""
+        expectedVoucherId = "route-id"
+        postPayRemainingSeconds = 60
+        paid = false
+        sdkResult = { "6001" }
+        pay(open())
+        assertEquals(WasherCheckoutStage.PENDING, checkout.stage)
+
+        repo = repository()
+        repo.handle(PangguaiUiEvent.Refresh)
+        repo.handle(PangguaiUiEvent.OpenPayment)
+        repo.handle(PangguaiUiEvent.CheckPayment(checkout))
+        assertTrue(checkout.canResume)
+        expectedAgainFlag = "1"
+        sdkResult = {
+            paid = true
+            "9000"
+        }
+        repo.handle(PangguaiUiEvent.ResumePayment(checkout, cashier))
+        assertEquals(WasherCheckoutStage.PAID, checkout.stage)
+        assertEquals(1, calls.count { it == create })
+        assertEquals(2, calls.count { it == prepay })
+        assertNull(content.devices.single().reminder)
+    }
+
+    @Test fun freshDryerCodeOverridesWasherLabelAndSkipsAppointments() = runBlocking {
+        useSharedRiskSign = true
         detailCode = "02"
+        pay(open())
+        assertEquals(listOf("/trade/preview/v4", "/payChannelRoute/prePay"), quoteReads.toList())
+        assertEquals(paidFlow, calls.toList())
+        assertEquals(WasherCheckoutStage.PAID, checkout.stage)
+    }
+
+    @Test fun freshShoeWasherCodeOverridesDryerLabelAndRequiresAppointmentCheck() = runBlocking {
+        useSharedRiskSign = true
+        historyCategory = "烘干机"
+        detailCode = "01"
+        pay(open())
+        assertEquals(listOf("/appoint/checkMachineCanUse", "/trade/preview/v4", "/payChannelRoute/prePay"), quoteReads.toList())
+        assertEquals(paidFlow, calls.toList())
+        assertEquals(WasherCheckoutStage.PAID, checkout.stage)
+    }
+
+    @Test fun oneMinuteOutletUsesAuthoritativeHairDryerCodeEvenWhenHistorySaysClothesDryer() = runBlocking {
+        historyCategory = "烘干机"
+        detailCode = "03"
+        skuRows = """[{"skuId":"1","name":"左侧","price":0.2,"extAttr":{"perPrice":[{"time":1,"price":4}]}}]"""
+        postPayRemainingSeconds = 60
+        val option = open()
+        assertEquals(1, option.pickupMinutes)
+        pay(option)
+        assertEquals(paidFlow, calls.toList())
+        assertEquals(WasherCheckoutStage.PAID, checkout.stage)
+        assertNull(content.devices.single().reminder)
+    }
+
+    @Test fun timedClothesDryerWithWasherLabelUsesTierMinutesForPickup() = runBlocking {
+        detailCode = "02"
+        expectedQuantity = 5
+        skuRows = """[{"skuId":"1","name":"烘干","price":0.2,"extAttr":{"perPrice":[{"time":5,"price":4}]}}]"""
+        val option = open()
+        assertEquals(0, option.pickupMinutes)
+        pay(option)
+        assertEquals(paidFlow, calls.toList())
+        assertTrue(assertNotNull(content.devices.single().reminder).isPickup)
+    }
+
+    @Test fun freshHairDryerCodeRejectsFixedCycleEvenWhenQuantityIsOne() = runBlocking {
+        val option = open()
+        detailCode = "03"
         pay(option)
         assertTrue(calls.isEmpty())
+        assertTrue(quoteReads.isEmpty())
         assertEquals(WasherCheckoutStage.FAILED, checkout.stage)
+    }
+
+    @Test fun oneMinuteTierCannotBeUsedAsASingleWashCycle() = runBlocking {
+        val mode = assertNotNull(WasherItem.from("1", "0.20", quantity = 1, isTier = true))
+        for (code in listOf("00", "01")) {
+            val result = WasherQuote { path, _ ->
+                assertEquals("goods/normal/details", path)
+                Json.parseToJsonElement("""{"goodsId":"2345","categoryCode":"$code","payment":"before"}""")
+            }.check("2345", mode)
+            assertNull(result.purchase)
+        }
+    }
+
+    @Test fun unclassifiedOutletRequiresAnAvailablePrepaidDeviceBeforePreview() = runBlocking {
+        val mode = assertNotNull(WasherItem.from("1", "0.80", quantity = 5))
+        fun details(
+            goods: String = "2345", code: String = "03", payment: String = "before",
+            bluetooth: String = "0", extra: String = "",
+        ) = """{"goodsId":"$goods","categoryCode":"$code","payment":"$payment","isBluetooth":$bluetooth$extra}"""
+        for (invalid in listOf(
+            details(goods = "9999"), details(payment = "after"),
+            details(bluetooth = "1"), details(bluetooth = "{}"),
+            details(extra = ""","available":false"""),
+            details(extra = ""","deviceErrorCode":"5023""""),
+            details(extra = ""","deviceErrorMsg":"设备故障""""),
+            details(extra = ""","remainingSeconds":1"""),
+        ) + listOf("00", "01", "04", "05", "08", "11", "99", "").map { details(code = it) }) {
+            val result = WasherQuote { path, _ ->
+                assertEquals("goods/normal/details", path)
+                Json.parseToJsonElement(invalid)
+            }.check("2345", mode)
+            assertNull(result.purchase)
+        }
+    }
+
+    @Test fun wrongTierOrTotalCannotReachPaymentRouting() = runBlocking {
+        fun item(goods: String = "2345", amount: Int = 5, num: Int = 5, soldType: Int = 1) =
+            """{"goodsId":"$goods","skuId":"1","amount":"$amount","num":"$num","soldType":"$soldType"}"""
+        suspend fun verifyBlocked(
+            items: String = item(), price: String = "0.80", total: String = price,
+        ) {
+            val mode = assertNotNull(WasherItem.from("1", price, quantity = 5))
+            val result = WasherQuote { path, _ ->
+                when (path) {
+                    "goods/normal/details" -> Json.parseToJsonElement("""{"goodsId":"2345","categoryCode":"03",
+                        "payment":"before","orgId":"1234","imei":"fixture-imei"}""")
+                    "trade/preview/v4" -> Json.parseToJsonElement("""{"items":[$items],"realPrice":"$total"}""")
+                    else -> fail("Unexpected route: $path")
+                }
+            }.check("2345", mode)
+            assertNull(result.purchase)
+        }
+        verifyBlocked(item(goods = "9999"))
+        verifyBlocked("${item()},${item()}")
+        verifyBlocked(item(amount = 1))
+        verifyBlocked(item(num = 2))
+        verifyBlocked(item(soldType = 2))
+        verifyBlocked(total = "1.00")
+        verifyBlocked(price = "0.00")
+    }
+
+    @Test fun washerWithNoCatalogDurationCanStillUseLivePickupTime() = runBlocking {
+        minutes = 0
+        postPayRemainingSeconds = 1800
+        val option = open()
+        assertEquals(0, option.pickupMinutes)
+        pay(option)
+        assertTrue(assertNotNull(content.devices.single().reminder).isPickup)
     }
 
     @Test fun concurrentTapsDeliverOnceAndOnlyMerchantConfirmationSettles() = runBlocking<Unit> {

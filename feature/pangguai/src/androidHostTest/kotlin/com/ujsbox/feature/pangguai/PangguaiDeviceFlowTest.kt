@@ -112,9 +112,22 @@ class PangguaiDeviceFlowTest {
             assertEquals(expected, request.headers["phoneBrand"])
             assertEquals("5", parseQueryString(request.body.toByteArray().decodeToString())["categoryCode"])
             assertEquals(listOf("2345", "3456", "4567", "5678", "6789"), rows.map { it.deviceId })
-            assertEquals(listOf("洗衣机", "滚筒", "洗鞋机", "", ""), rows.map { it.categoryLabel })
+            assertEquals(listOf("洗衣机", "滚筒", "洗鞋机", "烘干机", ""), rows.map { it.categoryLabel })
             assertEquals(listOf("00", "01", "01", "02", "0"), rows.map { it.categoryCode })
         }
+    }
+
+    @Test fun knownCategoryCodesSupplyMissingLabelsAndSkipExtraDetails() = runBlocking {
+        val codes = listOf("00", "01", "02", "03", "04", "05", "08", "11")
+        latestUsed = codes.joinToString(prefix = "[", postfix = "]") {
+            """{"goodsId":"23$it","categoryName":" ","categoryCode":"$it"}"""
+        }
+        val rows = api.devices("fixture-session")
+        assertEquals(listOf("洗衣机", "洗鞋机", "烘干机", "吹风机", "饮水机", "充电", "淋浴", "空调"),
+            rows.map { it.categoryLabel })
+        skus = { "[]" }
+        for (row in rows) assertNull(api.serviceOptions("fixture-session", row).detail)
+        assertEquals(codes.size, engine.requestHistory.count { it.url.encodedPath == "/goods/normal/skus" })
     }
 
     @Test fun reminderAloneKeepsAnExtraLocalDeviceWhenHistoryShrinks() = runBlocking {
@@ -139,7 +152,7 @@ class PangguaiDeviceFlowTest {
     @Test fun unknownHistoryNeedsDetailsButNeverInfersLaundryFromSkuNames() = runBlocking {
         latestUsed = """[{"goodsId":"2345","categoryName":"滚筒","available":true}]"""
         skus = { """[{"skuId":"1","name":"大物洗 60min","price":5,"unit":60}]""" }
-        for (response in listOf("""{"goodsId":"2345","categoryCode":"02"}""", """{"goodsId":"2345"}""")) {
+        for (response in listOf("""{"goodsId":"2345","categoryCode":"99"}""", """{"goodsId":"2345"}""")) {
             detail = response
             signIn()
             val start = engine.requestHistory.size
@@ -165,7 +178,7 @@ class PangguaiDeviceFlowTest {
         val start = engine.requestHistory.size
         skus = { """[{"skuId":"1","name":"左侧","price":1,"unit":10,
             "extAttr":{"perPrice":[{"status":true,"time":2,"price":0.5}]}}]""" }
-        assertFalse(api.serviceOptions("fixture-session", devices.first()).options.single().supportsSinglePayment)
+        assertTrue(api.serviceOptions("fixture-session", devices.first()).options.single().supportsSinglePayment)
         skus = { """[
             {"skuId":"1","name":"筒自洁","price":0,"unit":5},
             {"skuId":"2","name":"单脱水","price":1,"unit":10},

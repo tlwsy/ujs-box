@@ -288,7 +288,7 @@ internal class PangguaiOrderCoordinator(
         }
     }
 
-    private suspend fun syncAfterPayment(deviceId: String, pickupMinutes: Int): Boolean {
+    private suspend fun syncAfterPayment(deviceId: String, pickupMinutes: Int?): Boolean {
         val account = lock.withLock {
             if (!isSignedIn()) return false
             try {
@@ -324,7 +324,7 @@ internal class PangguaiOrderCoordinator(
             }
             store.pin(target)
             val nowMs = now()
-            val timer = LaundryTimer.startAutoAfterPayment(target, pickupMinutes, nowMs)
+            val timer = pickupMinutes?.let { LaundryTimer.startAutoAfterPayment(target, it, nowMs) }
             if (timer != null) {
                 val others = store.timers.filter { it.endMillis > nowMs && it.deviceId != target.deviceId }
                 if (others.size < 20) {

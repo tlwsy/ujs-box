@@ -4,21 +4,27 @@ import kotlinx.serialization.json.*
 import kotlin.time.Clock
 
 /** Ephemeral catalogue selection. Do not persist it or use a display label as a product ID. */
-internal class WasherItem private constructor(val id: String, val amount: String) {
+internal class WasherItem private constructor(
+    val id: String,
+    val amount: String,
+    val quantity: Int,
+    val isTier: Boolean,
+) {
     companion object {
         private val money = Regex("""[0-9]{1,6}(?:\.[0-9]{1,2})?""")
         fun yuan(raw: String?): String? {
             val s = raw?.trim()?.takeIf(money::matches) ?: return null
             return "${s.substringBefore('.').toInt()}.${s.substringAfter('.', "").padEnd(2, '0')}"
         }
-        fun from(id: String?, price: String?): WasherItem? {
+        fun from(id: String?, price: String?, quantity: Int = 1, isTier: Boolean = quantity != 1): WasherItem? {
+            if (quantity !in 1..240 || (!isTier && quantity != 1)) return null
             val valid = id?.takeIf(PangguaiQrParser::isDeviceId) ?: return null
-            return WasherItem(valid, yuan(price) ?: return null)
+            return WasherItem(valid, yuan(price) ?: return null, quantity, isTier)
         }
     }
 }
 
-/** The only allowed purchase is one full-price, non-Bluetooth, prepaid wash.
+/** The only allowed purchase is one full-price, non-Bluetooth, prepaid service.
  * Keep both serialized fields from the validated preview, never rebuild them in the UI. */
 internal class WasherPurchase(
     val deviceId: String,
@@ -75,7 +81,9 @@ internal class WasherQuote(
             ?: return QuoteResult("暂时无法核对设备，请稍后重试。")
         val category = WasherCategory.fromCode(device.field("categoryCode"))
         if (device.field("goodsId") != goods || category == null ||
-            device.field("payment") != "before" || device.field("isBluetooth") !in listOf("0", "false", null)) {
+            (category.requiresAppointmentCheck && (mode.quantity != 1 || mode.isTier)) ||
+            (category == WasherCategory.HAIR_DRYER && !mode.isTier) ||
+            device.field("payment") != "before" || !device.optional("isBluetooth", "0", "false")) {
             return QuoteResult("此设备暂不支持在线下单，请用支付宝扫码。")
         }
         if (!device.optional("deviceErrorCode", "", "0", "0000") || !device.optional("deviceErrorMsg", "") ||
@@ -84,16 +92,19 @@ internal class WasherQuote(
             listOf("remainTime", "remainingSeconds", "remainingMinutes").any { !device.optional(it, "0") }) {
             return QuoteResult("设备当前不可用，请刷新状态后再试。")
         }
-        val usable = read("appoint/checkMachineCanUse", mapOf("skuId" to mode.id)) as? JsonPrimitive
-        if (usable == null || usable.isString || usable.booleanOrNull == null) return QuoteResult("暂时无法确认模式可用性。")
-        if (usable.booleanOrNull != true) return QuoteResult("当前模式暂不可用，请稍后再试。")
+        if (category.requiresAppointmentCheck) {
+            val usable = read("appoint/checkMachineCanUse", mapOf("skuId" to mode.id)) as? JsonPrimitive
+            if (usable == null || usable.isString || usable.booleanOrNull == null) return QuoteResult("暂时无法确认模式可用性。")
+            if (usable.booleanOrNull != true) return QuoteResult("当前模式暂不可用，请稍后再试。")
+        }
         val org = device.field("orgId")?.takeIf { it.matches(Regex("[0-9]{1,19}")) && it.toLongOrNull() != null }
+        val quantity = mode.quantity.toString()
         val request = buildJsonArray {
             addJsonObject {
                 put("goodsId", goods)
                 put("skuId", mode.id)
-                put("amount", "1")
-                put("num", "1")
+                put("amount", quantity)
+                put("num", quantity)
                 put("soldType", "1")
                 put("price", "")
             }
@@ -116,7 +127,7 @@ internal class WasherQuote(
         val quote = read("trade/preview/v4", fields) as? JsonObject ?: return QuoteResult("尚未取得报价，请在官方页面确认。")
         val item = (quote["items"] as? JsonArray)?.singleOrNull() as? JsonObject
         if (item == null || item.field("goodsId") != goods || item.field("skuId") != mode.id ||
-            item.field("amount") != "1" || !item.optional("num", "1") || !item.optional("soldType", "1")) {
+            item.field("amount") != quantity || !item.optional("num", quantity, "1") || !item.optional("soldType", "1")) {
             return QuoteResult("报价项目与所选模式不符，请重新扫码。")
         }
         if (!quote.optional("tradeType", "0", "1") || !noSelectedBenefits(quote, exclusion)) {
