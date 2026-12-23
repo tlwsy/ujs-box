@@ -22,7 +22,7 @@ final class UjsNotificationCenterDelegate: NSObject, UNUserNotificationCenterDel
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let id = notification.request.identifier
-        if id.hasPrefix(academicNotificationPrefix) || id.hasPrefix(pangguaiNotificationPrefix) {
+        if id.hasPrefix(academicNotificationPrefix) || id.hasPrefix(pangguaiNotificationPrefix) || id.hasPrefix(libraryNotificationPrefix) {
             return [.banner, .list, .sound]
         }
         return []
@@ -32,6 +32,12 @@ final class UjsNotificationCenterDelegate: NSObject, UNUserNotificationCenterDel
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
+        let identifier = response.notification.request.identifier
+        if identifier.hasPrefix(libraryNotificationPrefix),
+           let studyUrl = URL(string: "ujsbox://study") {
+            await onDeepLink(studyUrl)
+            return
+        }
         let userInfo = response.notification.request.content.userInfo
         if let raw = userInfo["deepLink"] as? String,
            let url = URL(string: raw),
@@ -39,10 +45,10 @@ final class UjsNotificationCenterDelegate: NSObject, UNUserNotificationCenterDel
             await onDeepLink(url)
             return
         }
-        if response.notification.request.identifier.hasPrefix(academicNotificationPrefix),
+        if identifier.hasPrefix(academicNotificationPrefix),
            let fallback = URL(string: "ujsbox://academic") {
             await onDeepLink(fallback)
-        } else if response.notification.request.identifier.hasPrefix(pangguaiNotificationPrefix),
+        } else if identifier.hasPrefix(pangguaiNotificationPrefix),
                   let fallback = URL(string: "ujsbox://laundry") {
             await onDeepLink(fallback)
         }

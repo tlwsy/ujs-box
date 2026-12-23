@@ -29,6 +29,13 @@ struct SystemActivitySubscriptions: ViewModifier {
                 }
             }
             .task {
+                guard !session.isFixtureSession else { return }
+                for await plan in session.libraryViewModel.reminderPlan {
+                    guard !Task.isCancelled else { return }
+                    session.libraryNotifications.receive(plan)
+                }
+            }
+            .task {
                 for await plan in session.academicViewModel.reminderPlan {
                     guard !Task.isCancelled else { return }
                     academicReminderReady = plan.ready
@@ -73,6 +80,10 @@ struct SystemActivitySubscriptions: ViewModifier {
                 if phase == .active {
                     session.pangguaiNotifications.retry()
                     session.academicNotifications.retry()
+                    if !session.isFixtureSession {
+                        session.libraryViewModel.onEvent(event: LibraryUiEventRefreshReminderPlan.shared)
+                        session.libraryNotifications.retry()
+                    }
                     session.academicViewModel.onEvent(event: AcademicUiEventRefreshTimeOutputs.shared)
                     session.liveActivities.refreshTrackedIdsFromSystem()
                     if autoSyncCourseLiveActivity {

@@ -22,6 +22,7 @@ import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.bus.BusViewModel
+import com.ujsbox.feature.library.LibraryUiEvent
 import com.ujsbox.feature.library.LibraryViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
@@ -69,6 +70,9 @@ class MainActivity : ComponentActivity() {
             academicViewModel.reminderPlan.collect(app.academicAlarms::reconcile)
         }
         lifecycleScope.launch {
+            libraryViewModel.reminderPlan.collect(app.libraryAlarms::reconcile)
+        }
+        lifecycleScope.launch {
             combine(academicViewModel.widgetSnapshot, academicViewModel.reminderPlan) { snapshot, plan ->
                 snapshot to plan.ready
             }.collect { (snapshot, ready) ->
@@ -84,6 +88,11 @@ class MainActivity : ComponentActivity() {
                 val academicPlan = academicViewModel.reminderPlan.value
                 if (academicPlan.ready && academicPlan.alerts.isNotEmpty()) {
                     app.academicAlarms.reconcile(academicPlan)
+                }
+                libraryViewModel.onEvent(LibraryUiEvent.RefreshReminderPlan)
+                val libraryPlan = libraryViewModel.reminderPlan.value
+                if (libraryPlan.ready && libraryPlan.alerts.isNotEmpty()) {
+                    app.libraryAlarms.reconcile(libraryPlan)
                 }
             }
         })

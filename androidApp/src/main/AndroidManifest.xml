@@ -45,6 +45,9 @@
             android:name=".PangguaiAlarmReceiver"
             android:exported="false" />
         <receiver
+            android:name=".LibraryAlarmReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".AcademicAlarmReceiver"
             android:exported="false" />
         <receiver

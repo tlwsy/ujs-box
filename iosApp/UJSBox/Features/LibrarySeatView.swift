@@ -20,6 +20,70 @@ enum LibraryDateFormatting {
     }
 }
 
+private struct ReservationTargetSnapshot: Equatable {
+    let libId: Int32
+    let seatKey: String?
+    let phase: LibraryReservationPhase
+    let deadlineEpochMillis: Int64?
+}
+
+private extension LibraryReservationSummary {
+    var targetSnapshot: ReservationTargetSnapshot {
+        ReservationTargetSnapshot(
+            libId: libId,
+            seatKey: seatKey,
+            phase: phase,
+            deadlineEpochMillis: deadlineEpochMillis?.int64Value
+        )
+    }
+}
+
+private enum PendingLibraryConfirm: Identifiable {
+    case reserve(libId: Int32, seatKey: String, hallName: String, seatDisplayName: String, quickFavorite: Bool)
+    case cancel(ReservationTargetSnapshot)
+    case away(LibraryAwayKind, ReservationTargetSnapshot)
+    case release(ReservationTargetSnapshot)
+
+    var id: String {
+        switch self {
+        case .reserve(let libId, let seatKey, _, _, let quick): "reserve_\(libId)_\(seatKey)_\(quick)"
+        case .cancel: "cancel"
+        case .away(let kind, _): "away_\(kind)"
+        case .release: "release"
+        }
+    }
+}
+
+private func isPendingConfirmValid(_ confirm: PendingLibraryConfirm, in content: LibraryUiStateContent?) -> Bool {
+    guard let content, !content.fromCache, !content.isRefreshing else { return false }
+    if case .submitting = onEnum(of: content.mutationState) { return false }
+    switch confirm {
+    case .reserve(let libId, let seatKey, _, _, let quickFavorite):
+        guard content.currentReservation == nil else { return false }
+        if quickFavorite {
+            return content.favoriteSeats.contains { $0.libId == libId && $0.seatKey == seatKey }
+        }
+        guard let mapState = content.seatMapState,
+              case .content(let map) = onEnum(of: mapState),
+              !map.fromCache,
+              !map.isRefreshing,
+              map.hall.libId == libId,
+              map.hall.isOpen else { return false }
+        return map.layout.seats.contains {
+            $0.key == seatKey && $0.cellKind == .seat && $0.seatStatus == .available
+        }
+    case .cancel(let target):
+        guard let res = content.currentReservation else { return false }
+        return res.canCancel && res.targetSnapshot == target
+    case .away(_, let target):
+        guard let res = content.currentReservation else { return false }
+        return res.canHoldAway && res.targetSnapshot == target
+    case .release(let target):
+        guard let res = content.currentReservation else { return false }
+        return res.canRelease && res.targetSnapshot == target
+    }
+}
+
 private func libraryCrowdingTint(_ level: LibraryCrowdingLevel) -> Color {
     switch level {
     case .relaxed: UjsSemanticColors.successTint
@@ -63,17 +127,47 @@ private func seatStatusTint(_ status: LibrarySeatStatus) -> Color {
     }
 }
 
+private func reservationPhaseLabel(_ phase: LibraryReservationPhase, awayKind: LibraryAwayKind?) -> String {
+    switch phase {
+    case .pendingCheckin: "待签到"
+    case .prereserved: "次日已预选"
+    case .checkedIn: "使用中（已签到）"
+    case .away:
+        switch awayKind {
+        case .meal: "用餐暂离（60分钟）"
+        case .regular: "普通暂离（30分钟）"
+        case nil: "暂离保留中"
+        }
+    case .unknown: "状态待核实"
+    }
+}
+
+private func mutationActionLabel(_ action: LibraryMutationAction) -> String {
+    switch action {
+    case .reserveSeat: "正在提交选座…"
+    case .cancelReservation: "正在取消预约…"
+    case .holdSeatAway: "正在申请暂离…"
+    case .releaseSeat: "正在退座释放…"
+    }
+}
+
 struct LibrarySeatView: View {
     @Environment(UjsSession.self) private var session
     let onOpenLibraryPortal: () -> Void
 
     @State private var state: LibraryUiState = LibraryUiStateLoading.shared
+    @State private var pendingConfirm: PendingLibraryConfirm?
+    @State private var reserveMode: LibraryReserveMode = .today
 
-    private var activeSeatMap: LibrarySeatMapUiState? {
+    private var contentState: LibraryUiStateContent? {
         if case .content(let value) = onEnum(of: state) {
-            return value.seatMapState
+            return value
         }
         return nil
+    }
+
+    private var activeSeatMap: LibrarySeatMapUiState? {
+        contentState?.seatMapState
     }
 
     var body: some View {
@@ -151,15 +245,64 @@ struct LibrarySeatView: View {
                 .background(UjsSemanticColors.surfaceGrouped)
 
             case .content(let value):
-                LibraryContentScrollView(content: value) { event in
-                    session.libraryViewModel.onEvent(event: event)
-                }
+                LibraryContentScrollView(
+                    content: value,
+                    reminderIssue: session.libraryNotifications.issue,
+                    onEvent: { session.libraryViewModel.onEvent(event: $0) },
+                    onRequestCancel: {
+                        guard let res = value.currentReservation, res.canCancel, !value.isRefreshing else { return }
+                        if case .submitting = onEnum(of: value.mutationState) { return }
+                        pendingConfirm = .cancel(res.targetSnapshot)
+                    },
+                    onRequestAway: { kind in
+                        guard let res = value.currentReservation, res.canHoldAway, !value.isRefreshing else { return }
+                        if case .submitting = onEnum(of: value.mutationState) { return }
+                        pendingConfirm = .away(kind, res.targetSnapshot)
+                    },
+                    onRequestRelease: {
+                        guard let res = value.currentReservation, res.canRelease, !value.isRefreshing else { return }
+                        if case .submitting = onEnum(of: value.mutationState) { return }
+                        pendingConfirm = .release(res.targetSnapshot)
+                    },
+                    onRequestQuickReserve: { fav in
+                        guard !value.fromCache, !value.isRefreshing, value.currentReservation == nil else { return }
+                        if case .submitting = onEnum(of: value.mutationState) { return }
+                        reserveMode = .today
+                        pendingConfirm = .reserve(
+                            libId: fav.libId,
+                            seatKey: fav.seatKey,
+                            hallName: fav.libName,
+                            seatDisplayName: fav.seatName.isEmpty ? "常用座位" : fav.seatName,
+                            quickFavorite: true
+                        )
+                    },
+                    onToggleReminderEnabled: { enabled in
+                        if enabled && !session.isFixtureSession {
+                            Task { await session.libraryNotifications.requestPermissionAndRetry() }
+                        }
+                        session.libraryViewModel.onEvent(
+                            event: LibraryUiEventUpdateReminderSettings(
+                                enabled: enabled,
+                                leadMinutesBeforeDeadline: value.reminderSettings.leadMinutesBeforeDeadline
+                            )
+                        )
+                    }
+                )
             }
         }
         .task {
             for await next in session.libraryViewModel.state {
                 guard !Task.isCancelled else { return }
                 state = next
+                if let pending = pendingConfirm {
+                    let nextContent: LibraryUiStateContent? = {
+                        if case .content(let value) = onEnum(of: next) { return value }
+                        return nil
+                    }()
+                    if !isPendingConfirmValid(pending, in: nextContent) {
+                        pendingConfirm = nil
+                    }
+                }
             }
         }
         .task {
@@ -175,14 +318,248 @@ struct LibrarySeatView: View {
                 }
             )
         ) {
-            if let seatMap = activeSeatMap {
+            if let seatMap = activeSeatMap, let content = contentState {
+                let isBusy: Bool = {
+                    if content.isRefreshing { return true }
+                    if case .submitting = onEnum(of: content.mutationState) { return true }
+                    return false
+                }()
                 LibrarySeatMapSheetView(
                     seatMapState: seatMap,
+                    hasActiveReservation: content.currentReservation != nil,
+                    favoriteSeats: content.favoriteSeats,
+                    isSubmitting: isBusy,
+                    mutationState: content.mutationState,
                     onRefresh: { session.libraryViewModel.onEvent(event: LibraryUiEventRefreshSeatMap.shared) },
                     onSelectSeat: { key in session.libraryViewModel.onEvent(event: LibraryUiEventSelectSeat(seatKey: key)) },
+                    onToggleFavoriteSeat: { libId, seatKey in
+                        session.libraryViewModel.onEvent(
+                            event: LibraryUiEventToggleFavoriteSeat(libId: libId, seatKey: seatKey)
+                        )
+                    },
+                    onRequestReserveSeat: { hall, seat, mode in
+                        guard let latest = contentState,
+                              isPendingConfirmValid(
+                                .reserve(
+                                    libId: hall.libId,
+                                    seatKey: seat.key,
+                                    hallName: hall.name,
+                                    seatDisplayName: seat.name,
+                                    quickFavorite: false
+                                ),
+                                in: latest
+                              ) else { return }
+                        if latest.reminderSettings.enabled && !session.isFixtureSession {
+                            Task { await session.libraryNotifications.requestPermissionAndRetry() }
+                        }
+                        session.libraryViewModel.onEvent(
+                            event: LibraryUiEventReserveSeat(
+                                libId: hall.libId,
+                                seatKey: seat.key,
+                                mode: mode
+                            )
+                        )
+                    },
+                    onDismissFeedback: {
+                        session.libraryViewModel.onEvent(event: LibraryUiEventDismissMutationFeedback.shared)
+                    },
                     onClose: { session.libraryViewModel.onEvent(event: LibraryUiEventCloseHallSeatMap.shared) }
                 )
             }
+        }
+        .sheet(item: $pendingConfirm) { confirm in
+            LibraryConfirmActionSheet(
+                confirm: confirm,
+                reserveMode: $reserveMode,
+                confirmEnabled: isPendingConfirmValid(confirm, in: contentState),
+                onConfirm: {
+                    guard let latest = contentState, isPendingConfirmValid(confirm, in: latest) else {
+                        pendingConfirm = nil
+                        return
+                    }
+                    switch confirm {
+                    case .reserve(let libId, let seatKey, _, _, let quickFavorite):
+                        if latest.reminderSettings.enabled && !session.isFixtureSession {
+                            Task { await session.libraryNotifications.requestPermissionAndRetry() }
+                        }
+                        if quickFavorite {
+                            session.libraryViewModel.onEvent(
+                                event: LibraryUiEventQuickReserveFavoriteSeat(
+                                    libId: libId,
+                                    seatKey: seatKey,
+                                    mode: reserveMode
+                                )
+                            )
+                        } else {
+                            session.libraryViewModel.onEvent(
+                                event: LibraryUiEventReserveSeat(
+                                    libId: libId,
+                                    seatKey: seatKey,
+                                    mode: reserveMode
+                                )
+                            )
+                        }
+                    case .cancel:
+                        session.libraryViewModel.onEvent(event: LibraryUiEventCancelReservation.shared)
+                    case .away(let kind, _):
+                        if latest.reminderSettings.enabled && !session.isFixtureSession {
+                            Task { await session.libraryNotifications.requestPermissionAndRetry() }
+                        }
+                        session.libraryViewModel.onEvent(event: LibraryUiEventHoldSeatAway(awayKind: kind))
+                    case .release:
+                        session.libraryViewModel.onEvent(event: LibraryUiEventReleaseSeat.shared)
+                    }
+                    pendingConfirm = nil
+                },
+                onCancel: { pendingConfirm = nil }
+            )
+        }
+    }
+}
+
+private struct LibraryConfirmActionSheet: View {
+    let confirm: PendingLibraryConfirm
+    @Binding var reserveMode: LibraryReserveMode
+    let confirmEnabled: Bool
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    private var titleText: String {
+        switch confirm {
+        case .reserve: "确认预约座位"
+        case .cancel: "确认取消预约"
+        case .away(let kind, _): kind == .meal ? "确认申请用餐暂离" : "确认申请普通暂离"
+        case .release: "确认退座释放"
+        }
+    }
+
+    private var bodyText: String {
+        switch confirm {
+        case .reserve(_, _, let hallName, let seatDisplay, _):
+            return "场馆：\(hallName)\n座位：\(seatDisplay)\n签到与保留截止时间以图书馆服务端返回为准，请按时到馆刷闸机或扫码签到；次日预选参考时段为 20:00–24:00。"
+        case .cancel:
+            return "取消后座位将立即释放给其他读者。是否继续取消本次预约？"
+        case .away(let kind, _):
+            if kind == .meal {
+                return "用餐暂离参考保留 60 分钟（参考时段 11:30–14:00、17:00–18:30）。每日最多暂离 5 次且间隔 ≥ 20 分钟，实际规则与截止时间以服务端为准。"
+            }
+            return "普通暂离参考保留 30 分钟。每日最多暂离 5 次且间隔 ≥ 20 分钟，请在服务端截止时间前返回扫码/入座。"
+        case .release:
+            return "退座后当前座位将立即释放，避免离馆未退导致违规占座。确认现在退座？"
+        }
+    }
+
+    private var confirmButtonText: String {
+        switch confirm {
+        case .reserve: reserveMode == .today ? "确认当日选座" : "确认次日预选"
+        case .cancel: "确认取消"
+        case .away(let kind, _): kind == .meal ? "确认用餐暂离" : "确认普通暂离"
+        case .release: "确认退座"
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: UjsSpacing.lg) {
+                Text(bodyText)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                if case .reserve = confirm {
+                    Picker("预约模式", selection: $reserveMode) {
+                        Text("当日选座").tag(LibraryReserveMode.today)
+                        Text("次日预选 (20:00–24:00)").tag(LibraryReserveMode.prereserve)
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: UjsSpacing.md) {
+                    Button("取消", action: onCancel)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                    Button(confirmButtonText, action: onConfirm)
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                        .disabled(!confirmEnabled)
+                }
+            }
+            .privacySensitive()
+            .padding(UjsSpacing.lg)
+            .navigationTitle(titleText)
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+private struct LibraryMutationBannerView: View {
+    let mutationState: LibraryMutationState
+    let onDismiss: () -> Void
+
+    var body: some View {
+        switch onEnum(of: mutationState) {
+        case .idle:
+            EmptyView()
+        case .submitting(let value):
+            HStack(spacing: UjsSpacing.sm) {
+                ProgressView()
+                Text(mutationActionLabel(value.action))
+                    .font(.footnote.weight(.medium))
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(UjsSpacing.md)
+            .background(UjsSemanticColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
+        case .succeeded(let value):
+            HStack(spacing: UjsSpacing.sm) {
+                Image(systemName: "checkmark.circle")
+                    .foregroundStyle(UjsSemanticColors.successTint)
+                Text(value.message)
+                    .font(.footnote)
+                Spacer(minLength: 0)
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭提示")
+            }
+            .padding(.leading, UjsSpacing.md)
+            .background(UjsSemanticColors.successTint.opacity(0.14), in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
+        case .failed(let value):
+            let isNetworkError: Bool = {
+                if case .networkOrServer = onEnum(of: value.error) { return true }
+                return false
+            }()
+            HStack(alignment: .top, spacing: UjsSpacing.sm) {
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(UjsSemanticColors.dangerTint)
+                    .padding(.top, UjsSpacing.xs)
+                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                    Text(value.error.message)
+                        .font(.footnote)
+                    if isNetworkError {
+                        Text("请先下拉刷新核对当前预约状态，切勿重复提交。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭错误提示")
+            }
+            .padding(.leading, UjsSpacing.md)
+            .padding(.vertical, UjsSpacing.xs)
+            .background(UjsSemanticColors.dangerTint.opacity(0.14), in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
         }
     }
 }
@@ -296,7 +673,19 @@ private struct LibraryHistoricalCachedCard: View {
 
 private struct LibraryContentScrollView: View {
     let content: LibraryUiStateContent
+    let reminderIssue: LibraryNotifications.Issue?
     let onEvent: (LibraryUiEvent) -> Void
+    let onRequestCancel: () -> Void
+    let onRequestAway: (LibraryAwayKind) -> Void
+    let onRequestRelease: () -> Void
+    let onRequestQuickReserve: (FavoriteLibrarySeat) -> Void
+    let onToggleReminderEnabled: (Bool) -> Void
+
+    private var isBusy: Bool {
+        if content.isRefreshing { return true }
+        if case .submitting = onEnum(of: content.mutationState) { return true }
+        return false
+    }
 
     private var hasActiveFilter: Bool {
         !content.selectedFloor.isEmpty || content.onlyOpenHalls || !content.searchQuery.isEmpty
@@ -315,16 +704,51 @@ private struct LibraryContentScrollView: View {
                     .padding(.horizontal, UjsSpacing.xs)
                 }
 
+                LibraryMutationBannerView(mutationState: content.mutationState) {
+                    onEvent(LibraryUiEventDismissMutationFeedback.shared)
+                }
+
                 // Overall crowding & seat availability card
                 LibraryOverviewHeroCard(content: content)
 
-                // Current reservation card
+                // Current reservation lifecycle card
                 if content.currentReservation != nil || content.fromCache {
                     LibraryReservationRowCard(
                         reservation: content.currentReservation,
-                        fromCache: content.fromCache
+                        fromCache: content.fromCache,
+                        isSubmitting: isBusy,
+                        onRequestCancel: onRequestCancel,
+                        onRequestAway: onRequestAway,
+                        onRequestRelease: onRequestRelease
                     )
                 }
+
+                // Favorite seats quick reserve card
+                if !content.favoriteSeats.isEmpty {
+                    LibraryFavoriteSeatsCardView(
+                        favoriteSeats: content.favoriteSeats,
+                        canQuickReserve: !content.fromCache && content.currentReservation == nil && !isBusy,
+                        onQuickReserve: onRequestQuickReserve,
+                        onRemove: { seat in
+                            onEvent(LibraryUiEventToggleFavoriteSeat(libId: seat.libId, seatKey: seat.seatKey))
+                        }
+                    )
+                }
+
+                // Reminder settings card
+                LibraryReminderSettingsCardView(
+                    settings: content.reminderSettings,
+                    reminderIssue: reminderIssue,
+                    onToggleEnabled: onToggleReminderEnabled,
+                    onSelectLeadMinutes: { mins in
+                        onEvent(
+                            LibraryUiEventUpdateReminderSettings(
+                                enabled: content.reminderSettings.enabled,
+                                leadMinutesBeforeDeadline: Int32(mins)
+                            )
+                        )
+                    }
+                )
 
                 // Filter controls card
                 LibraryFilterCard(
@@ -447,25 +871,79 @@ private struct LibraryOverviewHeroCard: View {
 private struct LibraryReservationRowCard: View {
     let reservation: LibraryReservationSummary?
     let fromCache: Bool
+    let isSubmitting: Bool
+    let onRequestCancel: () -> Void
+    let onRequestAway: (LibraryAwayKind) -> Void
+    let onRequestRelease: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-            Text("我的预约状态（只读）")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            HStack {
+                Text("我的当前预约")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let reservation {
+                    Text(reservationPhaseLabel(reservation.phase, awayKind: reservation.awayKind))
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, UjsSpacing.sm)
+                        .padding(.vertical, UjsSpacing.xs)
+                        .background(UjsSemanticColors.surfaceTertiary, in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous))
+                }
+            }
             if let reservation {
                 Text(reservation.summary)
                     .font(.headline)
                     .monospacedDigit()
+                let formattedDeadline = LibraryDateFormatting.dateTimeText(reservation.deadlineEpochMillis)
+                    ?? reservation.deadlineText.flatMap { $0.isEmpty ? nil : $0 }
                 let extra: [String] = [
                     reservation.timeText.flatMap { $0.isEmpty ? nil : $0 },
-                    reservation.deadlineText.flatMap { $0.isEmpty ? nil : "截止 \($0)" }
+                    formattedDeadline.map { "截止 \($0)" }
                 ].compactMap { $0 }
                 if !extra.isEmpty {
                     Text(extra.joined(separator: " · "))
                         .font(.footnote)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                }
+                if reservation.phase == .pendingCheckin || reservation.phase == .prereserved || reservation.phase == .away {
+                    Text("请本人到馆刷闸机或扫阅览室二维码完成签到/返回，完成后下拉刷新核对。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if reservation.canCancel || reservation.canHoldAway || reservation.canRelease {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: UjsSpacing.sm) {
+                            if reservation.canCancel {
+                                Button("取消预约", action: onRequestCancel)
+                                    .buttonStyle(.bordered)
+                                    .buttonBorderShape(.capsule)
+                                    .frame(minHeight: UjsTouchTarget.minimum)
+                                    .disabled(isSubmitting)
+                            }
+                            if reservation.canHoldAway {
+                                Button("普通暂离 (30分)") { onRequestAway(.regular) }
+                                    .buttonStyle(.bordered)
+                                    .buttonBorderShape(.capsule)
+                                    .frame(minHeight: UjsTouchTarget.minimum)
+                                    .disabled(isSubmitting)
+                                Button("用餐暂离 (60分)") { onRequestAway(.meal) }
+                                    .buttonStyle(.bordered)
+                                    .buttonBorderShape(.capsule)
+                                    .frame(minHeight: UjsTouchTarget.minimum)
+                                    .disabled(isSubmitting)
+                            }
+                            if reservation.canRelease {
+                                Button("退座释放", action: onRequestRelease)
+                                    .buttonStyle(.borderedProminent)
+                                    .buttonBorderShape(.capsule)
+                                    .frame(minHeight: UjsTouchTarget.minimum)
+                                    .disabled(isSubmitting)
+                            }
+                        }
+                    }
+                    .scrollIndicators(.hidden)
                 }
             } else if fromCache {
                 Text("离线缓存不包含本人预约记录，请在线刷新后核实。")
@@ -477,6 +955,119 @@ private struct LibraryReservationRowCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(UjsSpacing.lg)
         .background(UjsSemanticColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
+    }
+}
+
+private struct LibraryFavoriteSeatsCardView: View {
+    let favoriteSeats: [FavoriteLibrarySeat]
+    let canQuickReserve: Bool
+    let onQuickReserve: (FavoriteLibrarySeat) -> Void
+    let onRemove: (FavoriteLibrarySeat) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            Text("常用座位（单次确认选座）")
+                .font(.subheadline.weight(.semibold))
+            ForEach(favoriteSeats, id: \.uniqueSeatId) { seat in
+                HStack(spacing: UjsSpacing.sm) {
+                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                        Text("\(seat.libName) · \(seat.seatName.isEmpty ? "常用座位" : seat.seatName)")
+                            .font(.subheadline)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                        let tags = [
+                            seat.floor.isEmpty ? nil : seat.floor,
+                            seat.hasPower ? "电源" : nil,
+                            seat.nearWindow ? "靠窗" : nil
+                        ].compactMap { $0 }
+                        if !tags.isEmpty {
+                            Text(tags.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Button("选座") { onQuickReserve(seat) }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                        .disabled(!canQuickReserve)
+                    Button { onRemove(seat) } label: {
+                        Image(systemName: "star.fill")
+                            .foregroundStyle(Color.accentColor)
+                            .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("取消收藏常用座位")
+                }
+            }
+        }
+        .privacySensitive()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(UjsSpacing.lg)
+        .background(.background, in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
+    }
+}
+
+private struct LibraryReminderSettingsCardView: View {
+    let settings: LibraryReminderSettings
+    let reminderIssue: LibraryNotifications.Issue?
+    let onToggleEnabled: (Bool) -> Void
+    let onSelectLeadMinutes: (Int) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            Toggle(
+                isOn: Binding(
+                    get: { settings.enabled },
+                    set: { onToggleEnabled($0) }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                    Text("到馆签到与暂离返回提醒")
+                        .font(.subheadline.weight(.semibold))
+                    Text("本机本地通知提醒，避免超时触发违约。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if settings.enabled {
+                ScrollView(.horizontal) {
+                    HStack(spacing: UjsSpacing.sm) {
+                        ForEach([5, 10, 15, 20, 25], id: \.self) { mins in
+                            LibraryFilterPill(
+                                title: "提前 \(mins) 分钟",
+                                selected: Int(settings.leadMinutesBeforeDeadline) == mins
+                            ) {
+                                onSelectLeadMinutes(mins)
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                if settings.leadMinutesBeforeDeadline > 5 {
+                    Text("将在截止前 \(settings.leadMinutesBeforeDeadline) 分钟提醒，并在截止前 5 分钟追加最后提醒。")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                if let reminderIssue {
+                    let message: String = {
+                        switch reminderIssue {
+                        case .denied: "系统通知权限未开启，签到提醒当前无法送达，请在系统设置中允许通知。"
+                        case .authorizationFailed: "通知权限请求失败，请稍后重试或前往系统设置检查。"
+                        case .schedulingFailed: "本地提醒调度失败，请下拉刷新或重新切换提醒开关。"
+                        }
+                    }()
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(UjsSemanticColors.dangerTint)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(UjsSpacing.lg)
+        .background(.background, in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
     }
 }
 
@@ -560,6 +1151,7 @@ private struct LibraryFilterPill: View {
         Button(action: action) {
             Text(title)
                 .font(.subheadline.weight(selected ? .semibold : .regular))
+                .monospacedDigit()
                 .padding(.horizontal, UjsSpacing.md)
                 .frame(minHeight: UjsTouchTarget.minimum)
                 .foregroundStyle(selected ? Color.accentColor : Color.primary)
@@ -588,7 +1180,7 @@ private struct LibraryHallRowCard: View {
             list.append("已占 \(hall.seatsUsed)")
             if hall.seatsLeave > 0 { list.append("暂离 \(hall.seatsLeave)") }
         }
-        list.append("点此查看只读座位图")
+        list.append("点此打开座位图")
         return list
     }
 
@@ -641,9 +1233,19 @@ private struct LibraryHallRowCard: View {
 
 private struct LibrarySeatMapSheetView: View {
     let seatMapState: LibrarySeatMapUiState
+    let hasActiveReservation: Bool
+    let favoriteSeats: [FavoriteLibrarySeat]
+    let isSubmitting: Bool
+    let mutationState: LibraryMutationState
     let onRefresh: () -> Void
     let onSelectSeat: (String?) -> Void
+    let onToggleFavoriteSeat: (Int32, String) -> Void
+    let onRequestReserveSeat: (LibraryHallSummary, LibrarySeatCell, LibraryReserveMode) -> Void
+    let onDismissFeedback: () -> Void
     let onClose: () -> Void
+
+    @State private var pendingSeatReserve: (hall: LibraryHallSummary, seat: LibrarySeatCell)?
+    @State private var reserveMode: LibraryReserveMode = .today
 
     private var hall: LibraryHallSummary {
         switch onEnum(of: seatMapState) {
@@ -658,6 +1260,20 @@ private struct LibrarySeatMapSheetView: View {
             return value.canRetry
         }
         return true
+    }
+
+    private var isPendingSeatReserveValid: Bool {
+        guard let pending = pendingSeatReserve,
+              !isSubmitting,
+              !hasActiveReservation,
+              case .content(let map) = onEnum(of: seatMapState),
+              !map.fromCache,
+              !map.isRefreshing,
+              map.hall.libId == pending.hall.libId,
+              map.hall.isOpen else { return false }
+        return map.layout.seats.contains {
+            $0.key == pending.seat.key && $0.cellKind == .seat && $0.seatStatus == .available
+        }
     }
 
     var body: some View {
@@ -677,9 +1293,23 @@ private struct LibrarySeatMapSheetView: View {
                 case .content(let value):
                     LibrarySeatMapContentBody(
                         content: value,
-                        onSelectSeat: onSelectSeat
+                        hasActiveReservation: hasActiveReservation,
+                        favoriteSeats: favoriteSeats,
+                        isSubmitting: isSubmitting,
+                        mutationState: mutationState,
+                        onSelectSeat: onSelectSeat,
+                        onToggleFavoriteSeat: onToggleFavoriteSeat,
+                        onRequestReserveSeat: { hall, seat in
+                            guard !isSubmitting, !hasActiveReservation, !value.fromCache, !value.isRefreshing else { return }
+                            reserveMode = .today
+                            pendingSeatReserve = (hall, seat)
+                        },
+                        onDismissFeedback: onDismissFeedback
                     )
                 }
+            }
+            .onChange(of: isPendingSeatReserveValid) { _, valid in
+                if !valid { pendingSeatReserve = nil }
             }
             .background(UjsSemanticColors.surfaceGrouped)
             .navigationTitle(hall.name)
@@ -694,14 +1324,57 @@ private struct LibrarySeatMapSheetView: View {
                     }
                 }
             }
+            .sheet(
+                isPresented: Binding(
+                    get: { pendingSeatReserve != nil },
+                    set: { if !$0 { pendingSeatReserve = nil } }
+                )
+            ) {
+                if let pending = pendingSeatReserve {
+                    let display = pending.seat.name.isEmpty
+                        ? "第 \(Int(pending.seat.y) + 1) 排 \(Int(pending.seat.x) + 1) 列"
+                        : pending.seat.name
+                    LibraryConfirmActionSheet(
+                        confirm: .reserve(
+                            libId: pending.hall.libId,
+                            seatKey: pending.seat.key,
+                            hallName: pending.hall.name,
+                            seatDisplayName: display,
+                            quickFavorite: false
+                        ),
+                        reserveMode: $reserveMode,
+                        confirmEnabled: isPendingSeatReserveValid,
+                        onConfirm: {
+                            guard isPendingSeatReserveValid else {
+                                pendingSeatReserve = nil
+                                return
+                            }
+                            onRequestReserveSeat(pending.hall, pending.seat, reserveMode)
+                            pendingSeatReserve = nil
+                        },
+                        onCancel: { pendingSeatReserve = nil }
+                    )
+                }
+            }
         }
         .presentationDetents([.large])
     }
 }
 
+private extension FavoriteLibrarySeat {
+    var uniqueSeatId: String { "\(libId)_\(seatKey)" }
+}
+
 private struct LibrarySeatMapContentBody: View {
     let content: LibrarySeatMapUiStateContent
+    let hasActiveReservation: Bool
+    let favoriteSeats: [FavoriteLibrarySeat]
+    let isSubmitting: Bool
+    let mutationState: LibraryMutationState
     let onSelectSeat: (String?) -> Void
+    let onToggleFavoriteSeat: (Int32, String) -> Void
+    let onRequestReserveSeat: (LibraryHallSummary, LibrarySeatCell) -> Void
+    let onDismissFeedback: () -> Void
 
     private var selectedSeat: LibrarySeatCell? {
         guard let key = content.selectedSeatKey else { return nil }
@@ -711,12 +1384,14 @@ private struct LibrarySeatMapContentBody: View {
     var body: some View {
         let mapMeta: [String] = [
             "座位图更新于 \(LibraryDateFormatting.dateTimeText(content.updatedAtEpochMillis))",
-            content.fromCache ? "离线缓存（不含本人高亮）" : nil,
+            content.fromCache ? "离线缓存（不含本人高亮，暂不可选座）" : nil,
             "\(content.layout.rows) 行 × \(content.layout.cols) 列"
         ].compactMap { $0 }
 
         ScrollView {
             VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                LibraryMutationBannerView(mutationState: mutationState, onDismiss: onDismissFeedback)
+
                 if content.isRefreshing {
                     HStack(spacing: UjsSpacing.sm) {
                         ProgressView()
@@ -821,7 +1496,10 @@ private struct LibrarySeatMapContentBody: View {
 
                 if let seat = selectedSeat {
                     let seatDisplayName = seat.name.isEmpty ? "第 \(Int(seat.y) + 1) 排 \(Int(seat.x) + 1) 列" : seat.name
-                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                    let isFavSeat = favoriteSeats.contains { $0.libId == content.hall.libId && $0.seatKey == seat.key }
+                    let canReserve = content.hall.isOpen && seat.seatStatus == .available && !hasActiveReservation
+
+                    VStack(alignment: .leading, spacing: UjsSpacing.sm) {
                         HStack {
                             Text("座位 \(seatDisplayName) · \(seatStatusLabel(seat.seatStatus))")
                                 .font(.subheadline.weight(.semibold))
@@ -835,15 +1513,48 @@ private struct LibrarySeatMapContentBody: View {
                             seat.hasPower ? "带电源插座" : nil,
                             seat.nearWindow ? "靠窗" : nil
                         ].compactMap { $0 }
-                        Text((attrs.isEmpty ? "常规座位" : attrs.joined(separator: " · ")) + " · 只读预览（M3 授权接入后开放选座）")
+                        Text(attrs.isEmpty ? "常规座位" : attrs.joined(separator: " · "))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+
+                        if content.fromCache {
+                            Text("离线缓存座位图不支持选座或收藏，请先点击右上角在线刷新。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            HStack(spacing: UjsSpacing.sm) {
+                                Button {
+                                    onRequestReserveSeat(content.hall, seat)
+                                } label: {
+                                    Text(
+                                        hasActiveReservation ? "已有生效预约"
+                                        : !content.hall.isOpen ? "场馆已闭馆"
+                                        : seat.seatStatus != .available ? "该座位不可选"
+                                        : "预约此座"
+                                    )
+                                    .frame(minHeight: UjsTouchTarget.minimum)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .buttonBorderShape(.capsule)
+                                .disabled(!canReserve || isSubmitting)
+
+                                Button {
+                                    onToggleFavoriteSeat(content.hall.libId, seat.key)
+                                } label: {
+                                    Label(isFavSeat ? "取消常用座位" : "收藏常用座位", systemImage: isFavSeat ? "star.fill" : "star")
+                                        .frame(minHeight: UjsTouchTarget.minimum)
+                                }
+                                .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
+                                .disabled(isSubmitting)
+                            }
+                        }
                     }
                     .privacySensitive()
                     .padding(UjsSpacing.md)
                     .background(UjsSemanticColors.surfaceSecondary, in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
                 } else {
-                    Text("点击任意座位可查看只读详情。在线选座、暂离与退座将在 M3 正式授权后开放。")
+                    Text("点击任意座位可查看详情、收藏常用座位或单次确认预约。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

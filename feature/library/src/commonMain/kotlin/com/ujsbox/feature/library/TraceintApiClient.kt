@@ -24,15 +24,20 @@ class LibraryEndpointConfig(val graphqlUrl: String = "https://wechat.v2.traceint
     }
 }
 
-private const val INDEX = """query index {
+private const val RESERVATION_FIELDS = "lib_id lib_name seat_key seat_name status deadline time"
+
+private fun indexQuery(authorized: Boolean): String {
+    val fields = if (authorized) "$RESERVATION_FIELDS phase deadline_epoch_millis away_kind" else RESERVATION_FIELDS
+    return """query index {
   userAuth {
     reserve {
       libs { lib_id lib_name lib_floor is_open lib_rt { seats_total seats_used seats_booking seats_has seats_leave } }
-      current { lib_id lib_name seat_key seat_name status deadline time }
-      prereserve { lib_id lib_name seat_key seat_name status deadline time }
+      current { $fields }
+      prereserve { $fields }
     }
   }
 }"""
+}
 
 private const val LAYOUT = """query libLayout(${'$'}libId: Int!) {
   userAuth {
@@ -47,28 +52,73 @@ private const val LAYOUT = """query libLayout(${'$'}libId: Int!) {
 internal class TraceintApiClient(
     private val http: IsolatedHttpClient,
     private val diagnostics: DiagnosticLogStore?,
-    private val endpoint: LibraryEndpointConfig = LibraryEndpointConfig(),
+    private val authorization: LibraryAuthorization? = null,
 ) {
     init {
         require(http.namespace == NetworkNamespace.LIBRARY && http.cookies is ConstantCookiesStorage)
     }
 
+    private val endpoint = LibraryEndpointConfig()
+
     suspend fun overview(): LibraryOverview {
-        val body = request("index", INDEX, buildJsonObject {})
-        return TraceintParser.overview(body, Clock.System.now().toEpochMilliseconds()).also {
-            diagnostics?.record("Library", "index count=${it.summary.halls.size}")
-        }
+        val body = request("index", indexQuery(authorization != null), buildJsonObject {})
+        val now = Clock.System.now().toEpochMilliseconds()
+        val result = TraceintParser.overview(body, now)
+        val expiry = listOfNotNull(result.sessionInfo.expiresAtEpochMillis, authorization?.expiresAtEpochMillis)
+            .minOrNull() ?: return result
+        if (expiry <= now) libraryExpired()
+        return result.copy(sessionInfo = LibrarySessionInfo(expiry, expiry - now <= 900_000L))
     }
 
     suspend fun layout(libId: Int, mine: String?): LibrarySeatLayout {
         require(libId > 0)
         val body = request("libLayout", LAYOUT, buildJsonObject { put("libId", libId) })
-        return TraceintParser.layout(body, libId, mine).also {
-            diagnostics?.record("Library", "libLayout count=${it.seats.size}")
-        }
+        return TraceintParser.layout(body, libId, mine)
     }
 
-    // Fixed read operations only. No caller-supplied headers, documents, URLs or account identifiers.
+    suspend fun reserveSeat(libId: Int, seatKey: String, mode: LibraryReserveMode) {
+        require(libId > 0 && seatKey.isNotBlank())
+        val operation = if (mode == LibraryReserveMode.TODAY) Mutation.RESERVE else Mutation.PRERESERVE
+        mutate(operation, buildJsonObject {
+            put("libId", libId)
+            put("key", seatKey)
+        })
+    }
+
+    suspend fun cancelReservation(reservation: LibraryReservationSummary) {
+        require(reservation.canCancel)
+        mutate(if (reservation.phase == LibraryReservationPhase.PRERESERVED) Mutation.CANCEL_PRE else Mutation.CANCEL)
+    }
+
+    suspend fun holdSeatAway(awayKind: LibraryAwayKind) {
+        mutate(Mutation.LEAVE, buildJsonObject { put("kind", awayKind.name) })
+    }
+
+    suspend fun releaseSeat() = mutate(Mutation.RELEASE)
+
+    // Fixed schema assumptions for the provider adapter. No account IDs, dynamic documents or retry variants.
+    private enum class Mutation(val operation: String, val group: String, val field: String) {
+        RESERVE("reserveSeat", "reserve", "reserueSeat"),
+        PRERESERVE("prereserveSeat", "prereserve", "save"),
+        CANCEL("cancelReservation", "reserve", "cancel"),
+        CANCEL_PRE("cancelPrereservation", "prereserve", "cancel"),
+        LEAVE("holdSeatAway", "reserve", "leave"),
+        RELEASE("releaseSeat", "reserve", "release"),
+    }
+
+    private suspend fun mutate(mutation: Mutation, variables: JsonObject = buildJsonObject {}) {
+        if (authorization == null) libraryExpired()
+        val (parameters, arguments) = when (mutation) {
+            Mutation.RESERVE, Mutation.PRERESERVE ->
+                "(\$libId: Int!, \$key: String!)" to "(libId: \$libId, key: \$key)"
+            Mutation.LEAVE -> "(\$kind: String!)" to "(kind: \$kind)"
+            else -> "" to ""
+        }
+        val document = "mutation ${mutation.operation}$parameters { userAuth { ${mutation.group} { ${mutation.field}$arguments } } }"
+        val body = request(mutation.operation, document, variables)
+        TraceintParser.mutation(body, mutation.group, mutation.field)
+    }
+
     private suspend fun request(operation: String, document: String, variables: JsonObject): String {
         val payload = buildJsonObject {
             put("operationName", operation)
@@ -76,10 +126,12 @@ internal class TraceintApiClient(
             put("variables", variables)
         }
         try {
+            authorization?.checkExpiry()
             val response = http.client.post(endpoint.graphqlUrl) {
                 expectSuccess = false
                 contentType(ContentType.Application.Json)
                 header(HttpHeaders.CacheControl, "no-store")
+                authorization?.let { bearerAuth(it.token) }
                 setBody(payload.toString())
             }
             val code = response.status.value

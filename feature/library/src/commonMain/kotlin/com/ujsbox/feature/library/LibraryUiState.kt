@@ -60,6 +60,9 @@ sealed interface LibraryUiState {
         val fromCache: Boolean,
         val isRefreshing: Boolean,
         val inlineWarning: String?,
+        val favoriteSeats: List<FavoriteLibrarySeat> = emptyList(),
+        val mutationState: LibraryMutationState = LibraryMutationState.Idle,
+        val reminderSettings: LibraryReminderSettings = LibraryReminderSettings(),
     ) : LibraryUiState {
         override fun toString() = "LibraryUiState.Content([REDACTED])"
     }

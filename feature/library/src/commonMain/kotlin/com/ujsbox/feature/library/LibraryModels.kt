@@ -67,7 +67,14 @@ data class LibraryReservationSummary(
     val status: String,
     val deadlineText: String?,
     val timeText: String?,
+    val phase: LibraryReservationPhase = LibraryReservationPhase.UNKNOWN,
+    val deadlineEpochMillis: Long? = null,
+    val awayKind: LibraryAwayKind? = null,
 ) {
+    val canCancel: Boolean get() = phase == LibraryReservationPhase.PENDING_CHECKIN ||
+        phase == LibraryReservationPhase.PRERESERVED
+    val canHoldAway: Boolean get() = phase == LibraryReservationPhase.CHECKED_IN
+    val canRelease: Boolean get() = phase == LibraryReservationPhase.CHECKED_IN || phase == LibraryReservationPhase.AWAY
     val summary: String get() = listOfNotNull(libName, seatName, status).joinToString(" · ")
     override fun toString() = "LibraryReservationSummary([REDACTED])"
 }
@@ -96,4 +103,37 @@ data class LibraryHeadline(
     val fromCache: Boolean = false,
 ) {
     override fun toString() = "LibraryHeadline(available=$available, fromCache=$fromCache)"
+}
+
+enum class LibraryReserveMode { TODAY, PRERESERVE }
+enum class LibraryAwayKind { REGULAR, MEAL }
+enum class LibraryReservationPhase { PENDING_CHECKIN, PRERESERVED, CHECKED_IN, AWAY, UNKNOWN }
+
+@Serializable
+data class FavoriteLibrarySeat(
+    val libId: Int, val libName: String, val floor: String, val seatKey: String,
+    val seatName: String, val hasPower: Boolean, val nearWindow: Boolean,
+) {
+    override fun toString() = "FavoriteLibrarySeat([REDACTED])"
+}
+
+enum class LibraryMutationAction { RESERVE_SEAT, CANCEL_RESERVATION, HOLD_SEAT_AWAY, RELEASE_SEAT }
+
+sealed interface LibraryMutationState {
+    data object Idle : LibraryMutationState
+    data class Submitting(val action: LibraryMutationAction) : LibraryMutationState
+    data class Succeeded(val action: LibraryMutationAction, val message: String) : LibraryMutationState
+    data class Failed(val action: LibraryMutationAction, val error: LibraryActionError) : LibraryMutationState
+}
+
+sealed interface LibraryActionError {
+    val message: String
+    data class SeatAlreadyTaken(override val message: String) : LibraryActionError
+    data class HallClosed(override val message: String) : LibraryActionError
+    data class OutsideBookingWindow(override val message: String) : LibraryActionError
+    data class AlreadyHasReservation(override val message: String) : LibraryActionError
+    data class AwayLimitReached(override val message: String) : LibraryActionError
+    data class BlacklistRestricted(override val message: String) : LibraryActionError
+    data class SessionExpired(override val message: String) : LibraryActionError
+    data class NetworkOrServer(val error: DomainError, override val message: String) : LibraryActionError
 }

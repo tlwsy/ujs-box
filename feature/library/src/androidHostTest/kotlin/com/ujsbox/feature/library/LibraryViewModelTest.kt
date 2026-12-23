@@ -223,7 +223,8 @@ class LibraryViewModelTest {
                 LibraryDebugPreset.MAINTENANCE -> assertIs<LibraryUiState.Maintenance>(vm.state.value)
                 LibraryDebugPreset.EMPTY -> assertIs<LibraryUiState.Empty>(vm.state.value)
                 LibraryDebugPreset.ERROR -> assertIs<LibraryUiState.Error>(vm.state.value)
-                LibraryDebugPreset.CONTENT -> assertTrue(vm.headline.value.available)
+                LibraryDebugPreset.RESERVED_PENDING_CHECKIN, LibraryDebugPreset.CHECKED_IN,
+                LibraryDebugPreset.AWAY, LibraryDebugPreset.CONTENT -> assertTrue(vm.headline.value.available)
                 LibraryDebugPreset.SEAT_MAP -> assertIs<LibrarySeatMapUiState.Content>(
                     assertIs<LibraryUiState.Content>(vm.state.value).seatMapState)
             }
