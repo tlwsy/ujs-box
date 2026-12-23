@@ -16,7 +16,7 @@ final class UjsSession {
     }
 
     enum ServiceRoute: String, Hashable {
-        case mail, volunteer, water, laundry, bus
+        case mail, volunteer, water, laundry, parcel, bus
     }
 
     var selectedTab: AppTab = .today
@@ -38,6 +38,7 @@ final class UjsSession {
     let liveActivities = LiveActivityCoordinator()
     let quzhiViewModel: QuzhiViewModel
     let busViewModel: BusViewModel
+    let parcelViewModel: ParcelViewModel
     @ObservationIgnored private var notificationDelegate: UjsNotificationCenterDelegate?
 
     convenience init() {
@@ -64,6 +65,7 @@ final class UjsSession {
             : appContainer.makePangguaiViewModel()
         self.quzhiViewModel = appContainer.makeQuzhiViewModel()
         self.busViewModel = appContainer.makeBusViewModel()
+        self.parcelViewModel = appContainer.makeParcelViewModel()
 
         if !useFixtures {
             let delegate = UjsNotificationCenterDelegate { [weak self] url in

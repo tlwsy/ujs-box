@@ -48,6 +48,9 @@ struct RootTabStack: View {
                 .navigationTitle("实时公交")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { diagnosticsToolbarItem }
+        case .parcel:
+            ParcelView(model: session.parcelViewModel)
+                .toolbar { diagnosticsToolbarItem }
         }
     }
 

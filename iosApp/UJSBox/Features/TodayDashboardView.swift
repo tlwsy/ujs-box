@@ -27,7 +27,7 @@ struct TodayDashboardView: View {
                     } else if !dashboard.connected || dashboard.authConflict != nil {
                         signInCard
                     }
-                    let cards = hub.cards.filter { $0.visible && (dashboard.hasCampusAccess || $0.key == "bus") }
+                    let cards = hub.cards.filter { $0.visible && (dashboard.hasCampusAccess || $0.key == "bus" || $0.key == "parcel") }
                     ForEach(rows(cards), id: \.id) { row in
                         if let second = row.second {
                             HStack(alignment: .top, spacing: UjsSpacing.md) {
@@ -142,6 +142,7 @@ struct TodayDashboardView: View {
         case "volunteer": DashboardMetricCard(route: .volunteer, title: card.title, onLogin: onLogin)
         case "mail": DashboardMetricCard(route: .mail, title: card.title, onLogin: onLogin)
         case "bus": DashboardBusCard()
+        case "parcel": DashboardParcelCard()
         default: EmptyView()
         }
     }
@@ -161,6 +162,7 @@ struct TodayDashboardView: View {
         if hub?.cards.contains(where: { $0.key == "bus" && $0.visible }) == true {
             session.busViewModel.onEvent(event: BusUiEventRefresh.shared)
         }
+        session.parcelViewModel.onEvent(event: ParcelUiEventRefresh.shared)
         await dashboard.refreshCampusBadges(using: session)
     }
 }

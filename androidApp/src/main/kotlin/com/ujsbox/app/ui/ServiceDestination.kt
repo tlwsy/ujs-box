@@ -29,6 +29,7 @@ internal fun ServiceDestination(
             }
         }
         ServicePage.BUS -> BusScreen(models.busViewModel, onBack = { navigation.navigateUp(access.canViewRecords) })
+        ServicePage.PARCEL -> ParcelScreen(models.parcelViewModel)
         ServicePage.PORTAL, ServicePage.WEB -> PortalScreen(
             viewModel = models.portalViewModel,
             campusSessionClient = models.campusSessionClient,

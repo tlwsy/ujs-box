@@ -142,3 +142,64 @@ struct DashboardBusCard: View {
         return line.arrivalNotice ?? "进入地图查看到站预报"
     }
 }
+
+struct DashboardParcelCard: View {
+    @Environment(DashboardSnapshot.self) private var dashboard
+
+    var body: some View {
+        NavigationLink(value: UjsSession.ServiceRoute.parcel) {
+            VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                HStack {
+                    Label("驿站取件", systemImage: "shippingbox")
+                        .font(.headline)
+                        .foregroundStyle(isOverdue ? UjsSemanticColors.dangerTint : Color.accentColor)
+                    Spacer(minLength: UjsSpacing.xs)
+                    Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+                }
+
+                if let parcel = dashboard.parcel {
+                    if parcel.isMaintenance {
+                        Text("驿站取件维护中，点此查看公告或打开官方页面。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else if parcel.pendingCount == 0 {
+                        Text("暂无待取包裹，点此出示动态身份码或粘贴取件短信。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        let overdueText = parcel.overdueCount > 0 ? " · \(parcel.overdueCount) 件滞留预警" : ""
+                        Text("\(parcel.pendingCount) 件待取\(overdueText)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isOverdue ? UjsSemanticColors.dangerTint : .primary)
+                        if let latest = parcel.latestParcel {
+                            Text(latest.pickupCode)
+                                .font(.title2.bold())
+                            let meta = [latest.stationName, latest.courier, latest.shelfOrLocker]
+                                .filter { !$0.isEmpty }
+                                .joined(separator: " · ")
+                            if !meta.isEmpty {
+                                Text(meta)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } else {
+                    Text("点此出示动态身份码或管理取件码。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+            .dashboardCard()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .monospacedDigit()
+    }
+
+    private var isOverdue: Bool {
+        guard let parcel = dashboard.parcel, !parcel.isMaintenance else { return false }
+        return parcel.overdueCount > 0
+    }
+}

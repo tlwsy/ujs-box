@@ -32,6 +32,9 @@ import com.ujsbox.feature.pangguai.PangguaiAuthState
 import com.ujsbox.feature.pangguai.PangguaiUiEvent
 import com.ujsbox.feature.pangguai.PangguaiUiState
 import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.parcel.ParcelHeadlineSnapshot
+import com.ujsbox.feature.parcel.ParcelUiEvent
+import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.CampusService
 import com.ujsbox.feature.quzhi.QuzhiViewModel
@@ -59,6 +62,7 @@ internal fun TodayDashboardScreen(
     water: QuzhiViewModel,
     laundry: PangguaiViewModel,
     bus: BusViewModel,
+    parcel: ParcelViewModel,
     onLogin: () -> Unit,
     onReconnect: () -> Unit,
     onAcademic: () -> Unit,
@@ -74,8 +78,9 @@ internal fun TodayDashboardScreen(
     val devices by laundry.state.collectAsStateWithLifecycle()
     val laundryAuth by laundry.authState.collectAsStateWithLifecycle()
     val routes by bus.state.collectAsStateWithLifecycle()
+    val parcelHeadline by parcel.headline.collectAsStateWithLifecycle()
     val canViewRecords = signedIn || offline
-    val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry)
+    val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry, parcel)
     val cards = prefs.cards.filter { it.visible }.map { it.key }
     val showBus = "bus" in cards
     val linkedLaundry = laundryAuth == PangguaiAuthState.SignedIn && devices !is PangguaiUiState.Maintenance
@@ -129,6 +134,7 @@ internal fun TodayDashboardScreen(
         }
         if (showBus && routes !is BusUiState.Maintenance) bus.onEvent(BusUiEvent.Refresh)
         if (linkedLaundry) laundry.onEvent(PangguaiUiEvent.Refresh)
+        parcel.onEvent(ParcelUiEvent.Refresh)
         // Water orders are driven exclusively by the session controller, never by pulling this feed.
     }
 
@@ -199,6 +205,7 @@ internal fun TodayDashboardScreen(
             cards.forEachIndexed { index, key ->
                 when {
                     key == "bus" -> item(key = key) { BusOverview(routes, bus) { onNative("bus") } }
+                    key == "parcel" -> item(key = key) { ParcelOverview(parcelHeadline) { onNative("parcel") } }
                     !canViewRecords -> Unit
                     key == "academic" -> item(key = key) {
                         CourseOverview(classes, now.toEpochSecond(), academic, onLogin, onAcademic)
@@ -461,6 +468,40 @@ private fun BusOverview(state: BusUiState, viewModel: BusViewModel, onOpen: () -
                             else -> line.arrivalNotice ?: "打开地图查看车辆和到站预报"
                         })
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ParcelOverview(headline: ParcelHeadlineSnapshot, onOpen: () -> Unit) {
+    DashboardCardView(
+        label = "驿站取件",
+        icon = R.drawable.ic_inventory_2,
+        onOpen = onOpen,
+        warning = !headline.isMaintenance && headline.overdueCount > 0,
+    ) {
+        when {
+            headline.isMaintenance -> Caption("驿站取件维护中，点击查看公告或打开官方页面。")
+            headline.pendingCount == 0 -> Caption("暂无待取包裹，点此出示动态身份码或粘贴取件短信。")
+            else -> {
+                val overdueSuffix = if (headline.overdueCount > 0) " · ${headline.overdueCount} 件滞留预警" else ""
+                Text(
+                    text = "${headline.pendingCount} 件待取$overdueSuffix",
+                    style = MaterialTheme.typography.titleMedium.tabularNumbers(),
+                )
+                headline.latestParcel?.let { latest ->
+                    Text(
+                        text = latest.pickupCode,
+                        style = MaterialTheme.typography.headlineSmall.tabularNumbers(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val meta = listOf(latest.stationName, latest.courier, latest.shelfOrLocker)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                    if (meta.isNotBlank()) Caption(meta)
                 }
             }
         }

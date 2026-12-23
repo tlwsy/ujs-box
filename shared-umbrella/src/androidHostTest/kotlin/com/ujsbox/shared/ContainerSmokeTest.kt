@@ -6,6 +6,7 @@ import com.ujsbox.core.common.*
 import com.ujsbox.core.network.*
 import com.ujsbox.core.storage.*
 import com.ujsbox.core.storage.db.UjsBoxCache
+import com.ujsbox.feature.parcel.ParcelModuleEntry
 import com.ujsbox.feature.quzhi.*
 import com.ujsbox.schoolauth.*
 import io.ktor.http.*
@@ -13,6 +14,20 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class ContainerSmokeTest {
+    @Test fun parcelNamespaceDoesNotOverlapPortalOrCampusAuth() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        UjsBoxCache.Schema.create(driver)
+        val cache = NamespacedCacheStore(driver)
+        try {
+            for (namespace in listOf(StorageNamespace.PORTAL, StorageNamespace.SCHOOL_AUTH, StorageNamespace.PARCEL)) {
+                cache.write(namespace, "parcels.v1", namespace.name)
+            }
+            cache.clear(StorageNamespace.PARCEL)
+            assertNull(cache.read(StorageNamespace.PARCEL, "parcels.v1"))
+            assertEquals("PORTAL", cache.read(StorageNamespace.PORTAL, "parcels.v1"))
+            assertEquals("SCHOOL_AUTH", cache.read(StorageNamespace.SCHOOL_AUTH, "parcels.v1"))
+        } finally { cache.close() }
+    }
     @Test fun dashboardPreferencesSurviveViewModelRecreationAndDoNotClearOtherModules() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         UjsBoxCache.Schema.create(driver)
@@ -43,6 +58,9 @@ class ContainerSmokeTest {
             StubBleClient(BleState.Unsupported), OfflineWaterGateway))
         try {
             assertEquals(ModuleId.entries.toSet(), container.moduleEntries.map { it.id }.toSet())
+            val parcel = assertIs<ParcelModuleEntry>(container.moduleEntries.single { it.id == ModuleId.PARCEL })
+            assertNull(container.remoteConfigStore.applyJson("""{"modules":[{"key":"parcel","active":false}]}"""))
+            assertIs<ModuleAvailability.Maintenance>(parcel.availability.value)
             assertEquals(NetworkNamespace.entries.size, container.httpClientIdentityMap().values.toSet().size)
             val url = Url("https://example.invalid/")
             val auth = container.clients.getValue(NetworkNamespace.SCHOOL_AUTH)

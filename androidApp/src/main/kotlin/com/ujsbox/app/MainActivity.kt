@@ -23,6 +23,8 @@ import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.parcel.ParcelUiEvent
+import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.PortalViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
@@ -55,6 +57,7 @@ class MainActivity : ComponentActivity() {
         val pangguaiViewModel = provider[PangguaiViewModel::class.java]
         val quzhiViewModel = provider[QuzhiViewModel::class.java]
         val busViewModel = provider[BusViewModel::class.java]
+        val parcelViewModel = provider[ParcelViewModel::class.java]
         val campusAuthViewModel = provider[CampusAuthViewModel::class.java]
 
         // A plan can change after leaving Life, even while the activity is stopped.
@@ -77,6 +80,7 @@ class MainActivity : ComponentActivity() {
                 val plan = pangguaiViewModel.reminderPlan.value
                 if (plan.alerts.isNotEmpty()) app.pangguaiAlarms.reconcile(plan)
                 academicViewModel.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+                parcelViewModel.onEvent(ParcelUiEvent.Refresh)
                 val academicPlan = academicViewModel.reminderPlan.value
                 if (academicPlan.ready && academicPlan.alerts.isNotEmpty()) {
                     app.academicAlarms.reconcile(academicPlan)
@@ -97,6 +101,7 @@ class MainActivity : ComponentActivity() {
             pangguaiViewModel = pangguaiViewModel,
             quzhiViewModel = quzhiViewModel,
             busViewModel = busViewModel,
+            parcelViewModel = parcelViewModel,
         )
         setContent {
             UjsBoxTheme {
@@ -137,6 +142,7 @@ private class SharedViewModelFactory(
         PangguaiViewModel::class.java -> container.makePangguaiViewModel() as T
         QuzhiViewModel::class.java -> container.makeQuzhiViewModel() as T
         BusViewModel::class.java -> container.makeBusViewModel() as T
+        ParcelViewModel::class.java -> container.makeParcelViewModel() as T
         CampusAuthViewModel::class.java -> container.makeCampusAuthViewModel() as T
         else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }

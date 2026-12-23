@@ -33,6 +33,7 @@ final class DashboardSnapshot {
     var waterAccount: QuzhiAccountState?
     var laundryAccount: PangguaiAuthState?
     var bus: BusUiState?
+    var parcel: ParcelHeadlineSnapshot?
 
     func setCampusScope(_ scope: String?, offline: Bool) {
         self.offline = scope != nil && offline
@@ -150,6 +151,11 @@ final class DashboardSnapshot {
             if !laundryActivities.isEmpty { return "计时中" }
         case "bus":
             if let bus, case .maintenance = onEnum(of: bus) { return "维护中" }
+        case "parcel":
+            if let parcel {
+                if parcel.isMaintenance { return "维护中" }
+                if parcel.pendingCount > 0 { return "\(parcel.pendingCount) 件待取" }
+            }
         default: break
         }
         return nil
@@ -235,6 +241,12 @@ struct DashboardSubscriptions: ViewModifier {
                 for await value in session.busViewModel.state {
                     guard !Task.isCancelled else { return }
                     dashboard.bus = value
+                }
+            }
+            .task {
+                for await value in session.parcelViewModel.headline {
+                    guard !Task.isCancelled else { return }
+                    dashboard.parcel = value
                 }
             }
     }
