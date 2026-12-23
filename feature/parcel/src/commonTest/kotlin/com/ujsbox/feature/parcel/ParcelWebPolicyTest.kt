@@ -50,6 +50,36 @@ class ParcelWebPolicyTest {
         }
         assertFalse(policy.isAuthOrChallengeUrl("https://login.invalid/login"))
         assertFalse(policy.isAuthOrChallengeUrl("https://taobao.com/path?q=/login#verify"))
+        assertTrue(policy.isAllowedNavigationUrl("https://terms.alicdn.com/legal-agreement/terms/a.html"))
+        assertTrue(policy.isAllowedNavigationUrl("https://ynuf.aliapp.org/check"))
+        assertTrue(policy.isAllowedNavigationUrl("https://a.alipayobjects.com/auth"))
+        assertEquals(
+            ParcelNavigationDecision.ALLOW_AUTH_OR_CHALLENGE,
+            policy.classifyNavigation("https://pass.fliggy.com/addsitecookies?redirectURL=https://pages-fast.m.taobao.com/"),
+        )
+        assertEquals(
+            ParcelNavigationDecision.ALLOW_AUTH_OR_CHALLENGE,
+            policy.classifyNavigation("https://pass.1688.com/addsitecookies"),
+        )
+    }
+
+    @Test fun upgradesAllowlistedHttpAndDescribesBlockedWithoutLeakingQuery() {
+        assertEquals(
+            "https://pages-fast.m.taobao.com/wow/test?a=1",
+            policy.upgradeAllowedHttpUrl("http://pages-fast.m.taobao.com/wow/test?a=1"),
+        )
+        assertNull(policy.upgradeAllowedHttpUrl("http://evil.example/steal"))
+        assertNull(policy.upgradeAllowedHttpUrl("tbopen://m.taobao.com/open?token=secret"))
+
+        val appSummary = policy.describeBlockedTarget("tbopen://m.taobao.com/tbopen/index.html?token=secret123")
+        assertEquals(ParcelBlockedKind.EXTERNAL_APP_SCHEME, appSummary.kind)
+        assertEquals("tbopen://", appSummary.label)
+        assertFalse(policy.formatBlockedNotice("tbopen://m.taobao.com/?token=secret123").contains("secret123"))
+
+        val hostSummary = policy.describeBlockedTarget("https://m.tb.cn/h.abc?cookie=secret456")
+        assertEquals(ParcelBlockedKind.DISALLOWED_HOST, hostSummary.kind)
+        assertEquals("m.tb.cn", hostSummary.label)
+        assertFalse(policy.formatBlockedNotice("https://m.tb.cn/h.abc?cookie=secret456").contains("secret456"))
     }
 
     @Test fun bridgeExposesOnlyFixedProbeFieldsAndNoDataChannels() {

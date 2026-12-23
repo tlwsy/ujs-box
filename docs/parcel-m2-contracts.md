@@ -1,31 +1,26 @@
-# 驿站取件 M2 已实现的隐私与生命周期契约
+# 驿站取件 M2 纯原生展示、自动提取与隔离授权契约
 
-本次增量沿用 [M1 共享层接口](parcel-m1-contracts.md)。身份码和官方包裹列表仍由隔离的官方 H5 展示。共享层不读取网页 Cookie，不接收身份码值，不写入运单数据，也没有原生同步客户端。后续原生接入需要服务方为本应用提供正式授权的 SDK 或 API。
+本次交付承接 [Issue #11](https://github.com/tlwsy/ujs-box/issues/11) M2 与模拟器实测反馈：
 
-## 前后台事件
+## 1. 产品形态与边界
 
-包名为 `com.ujsbox.feature.parcel`，iOS 聚合框架为 `UJSBoxShared`。新增事件位于 `ParcelUiEvent` 内。
+- **仅保留淘宝身份码**：移除菜鸟身份码来源切换，聚焦单一淘宝身份码。
+- **纯原生展示**：身份码页仅在原生 UI 渲染高清 Code128 条形码 + QR 二维码、等宽倒计时进度条（60s 周期、≤ 10s 静默换码、过期零展示）与 90° 横屏全屏扫码弹窗；隔离官方 WebView 仅作为未登录或触发安全验证时的临时弹窗，授权完成后自动关闭并返回原生页面。
+- **取件码自动提取原生展示**：移除取件码页内嵌网页卡片；登录成功或手动点击同步后，自动提取官方待取包裹（含入库菜鸟驿站的京东等非淘系包裹）并直接合并进原生驿站分组列表。
 
-```kotlin
-data class SetIdentityForegroundActive(val active: Boolean) : ParcelUiEvent
+## 2. 双层提取引擎（KMP MTOP + 静默同源兜底）
 
-viewModel.onEvent(ParcelUiEvent.SetIdentityForegroundActive(active = false))
-```
+1. **主通道（KMP `DefaultParcelMtopClient`）**：
+   - 使用独立 `NetworkNamespace.PARCEL` 与 `SecureCookiesStorage(StorageNamespace.PARCEL)`。
+   - 对齐官方 `lib-mtop/2.7.3`：`jsv=2.7.3`、`appKey=12574478`、`Origin`/`Referer`、`miniappSrc=ST`、`asac=2A24C032ASAUX2BUE25HHF`、`productType=XY`，请求体携带 `stationType="XY"`，支持 `_m_h5_tk` 空令牌/过期令牌自动单次重试。
+   - 会话判定通过 `ParcelWebPolicy.hasAuthenticatedTaobaoCookie` 识别真实登录态 Cookie（`unb`/`sgcookie`/`csg`/`_nk_`/`tracknick`/`lgc`/`uc1`/`uc3` 等），避免未登录访客 `cookie2` 误判。
+2. **静默兜底通道（`ParcelSilentExtractorEffect` / `ParcelSilentWebExtractor`）**：
+   - 当直连 HTTP MTOP 遇到 WAF/风控或网络瞬时异常时，由共享层递增 `silentIdentityExtractionToken` / `silentParcelsExtractionToken`，双端在隔离 WebView 会话内无界面静默调用同源 `lib-mtop`，并将原始 MTOP JSON 交回共享层 `DefaultParcelMtopClient.parseRawIdentityJson` / `parseRawParcelsJson` 统一解析，用户全程停留在原生页面。
+   - 仅当确实需要人工登录或滑块验证时，引导弹出隔离授权弹窗，并在检测到认证 Cookie 后立即自动关闭。
 
-Swift 侧预期调用形式如下，待 macOS 构建验证导出名称。
+## 3. 安全与隐私红线
 
-```swift
-model.onEvent(event: ParcelUiEventSetIdentityForegroundActive(active: false))
-```
-
-- 身份码页面失去前台、切换到其他页面或销毁前发送 `false`，并由壳工程停止网页探测、恢复亮度、废弃旧导航回调。共享层立即重置身份码网页阶段和提示，清除 `scanCodeVisible`，忽略非活动期间的身份码阶段和可见性上报。
-- 回到身份码页前台发送 `true`，随后由当前网页重新报告 `READY` 和可见性。单独恢复前台不会恢复之前的扫码状态。旧壳未派发该事件时继续由 M1 的平台生命周期控制。
-- 本事件只管理身份码页。官方包裹页的前后台控制仍由对应网页宿主负责。共享层不会启动后台网页轮询。
-
-## 退出、维护与数据隔离
-
-收到 `RequestLogoutOfficialSession` 后，立即重置两页网页阶段、消息及扫码可见性。原生端仍按 M1 契约清理专属网页存储，只发送 `CompleteLogoutOfficialSession(token, success, message)`，消息限固定本地文案。共享层仅接受本实例正在等待的令牌一次。
-
-若清理期间切换至维护态，仍接受该次清理结果，保持维护页面和空首页摘要。维护结束时，尚未完成的请求继续使用原令牌，失败提示恢复显示。成功只清除本地布尔提示 `official_session_hint.v1`，保留 `parcels.v1`。本地提示位不能用于判断登录授权。
-
-含用户输入、记录标识和消息的事件、分组及页面状态提供脱敏字符串表示。禁止另外打印字段、短信、网页数据或序列化内容。
+- `:feature:parcel` 零依赖 `:school-auth` 及其他 `:feature:*` 模块。
+- Android 隔离 `ujsbox_parcel` Multi-Profile WebView，iOS 隔离 `WKWebsiteDataStore(forIdentifier:)`；绝不读写默认 Cookie 容器。
+- 所有敏感字段（Cookie、身份码值、取件码、运单号）零日志、零上传、全模型 `toString()` 脱敏。
+- Android `FLAG_SECURE` 仅在 Release 包且真正展示动态身份码时生效（Debug 包放行投屏便于调试，Android 13+ 同步开启 `setRecentsScreenshotEnabled(false)`）。

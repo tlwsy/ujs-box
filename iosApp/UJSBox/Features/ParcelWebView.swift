@@ -32,6 +32,38 @@ final class ParcelWebSessionStore {
         liveWebViews.remove(webView)
     }
 
+    /// Reads session cookies ONLY from the isolated named WKWebsiteDataStore for allowlisted
+    /// Taobao/Cainiao domains. Never reads `.default()` or `HTTPCookieStorage.shared`, and never logs values.
+    func extractIsolatedTaobaoCookies() async -> [ParcelSessionCookie] {
+        let store = WKWebsiteDataStore(forIdentifier: Self.identifier)
+        let cookies = await store.httpCookieStore.allCookies()
+        var dedup: [String: ParcelSessionCookie] = [:]
+        for cookie in cookies {
+            let normalizedDomain = cookie.domain.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                .lowercased()
+            let allowed = normalizedDomain == "taobao.com" || normalizedDomain.hasSuffix(".taobao.com") ||
+                normalizedDomain == "cainiao.com" || normalizedDomain.hasSuffix(".cainiao.com")
+            guard allowed, !cookie.name.isEmpty, !cookie.value.isEmpty else { continue }
+            let expiresMillis: Int64 = cookie.expiresDate.flatMap { date in
+                let ms = date.timeIntervalSince1970 * 1000.0
+                guard ms.isFinite, ms > 0, ms < Double(Int64.max / 2) else { return nil }
+                return Int64(ms)
+            } ?? 0
+            let mapped = ParcelSessionCookie(
+                name: cookie.name,
+                value: cookie.value,
+                domain: cookie.domain,
+                path: cookie.path.isEmpty ? "/" : cookie.path,
+                secure: cookie.isSecure,
+                httpOnly: cookie.isHTTPOnly,
+                expiresEpochMillis: expiresMillis
+            )
+            dedup["\(normalizedDomain)|\(cookie.name)"] = mapped
+        }
+        return Array(dedup.values)
+    }
+
     /// Starts or reuses the view-independent cleanup task for `(model, token)` and always completes
     /// the ViewModel even if the view disappears while cleanup is running.
     func requestLogoutCleanup(for model: ParcelViewModel, token: Int64) {
@@ -131,6 +163,7 @@ struct ParcelIsolatedWebView: View {
     var active: Bool = true
     var onReportPhase: (ParcelWebSessionPhase, String?) -> Void = { _, _ in }
     var onReportScanVisibility: (Bool) -> Void = { _ in }
+    var onSessionReadyCookies: ([ParcelSessionCookie]) -> Void = { _ in }
 
     @State private var blockedNotice: String?
     @State private var lastPhase: ParcelWebSessionPhase = .idle
@@ -194,7 +227,8 @@ struct ParcelIsolatedWebView: View {
                         lastPhase = phase
                         onReportPhase(phase, message)
                     },
-                    onScanVisibilityChange: onScanVisibilityChange
+                    onScanVisibilityChange: onScanVisibilityChange,
+                    onSessionReadyCookies: onSessionReadyCookies
                 )
                 .id("\(targetUrl)-\(reloadNonce)")
 
@@ -228,6 +262,7 @@ private struct ParcelWKWebViewRepresentable: UIViewRepresentable {
     let onBlockedNotice: (String?) -> Void
     let onPhaseChange: (ParcelWebSessionPhase, String?) -> Void
     let onScanVisibilityChange: (Bool) -> Void
+    let onSessionReadyCookies: ([ParcelSessionCookie]) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -238,7 +273,8 @@ private struct ParcelWKWebViewRepresentable: UIViewRepresentable {
             reducedMotion: reducedMotion,
             onBlockedNotice: onBlockedNotice,
             onPhaseChange: onPhaseChange,
-            onScanVisibilityChange: onScanVisibilityChange
+            onScanVisibilityChange: onScanVisibilityChange,
+            onSessionReadyCookies: onSessionReadyCookies
         )
     }
 
@@ -281,6 +317,7 @@ private struct ParcelWKWebViewRepresentable: UIViewRepresentable {
         private let onBlockedNotice: (String?) -> Void
         private let onPhaseChange: (ParcelWebSessionPhase, String?) -> Void
         private let onScanVisibilityChange: (Bool) -> Void
+        private let onSessionReadyCookies: ([ParcelSessionCookie]) -> Void
 
         private weak var webView: WKWebView?
         private weak var activeNavigation: WKNavigation?
@@ -290,6 +327,7 @@ private struct ParcelWKWebViewRepresentable: UIViewRepresentable {
         private var active: Bool = false
         private var errorLocked: Bool = false
         private var renderTerminated: Bool = false
+        private var cookiesDispatchedForSession: Bool = false
         private var loadingSince: Date?
         private var probeTask: Task<Void, Never>?
 
@@ -301,7 +339,8 @@ private struct ParcelWKWebViewRepresentable: UIViewRepresentable {
             reducedMotion: Bool,
             onBlockedNotice: @escaping (String?) -> Void,
             onPhaseChange: @escaping (ParcelWebSessionPhase, String?) -> Void,
-            onScanVisibilityChange: @escaping (Bool) -> Void
+            onScanVisibilityChange: @escaping (Bool) -> Void,
+            onSessionReadyCookies: @escaping ([ParcelSessionCookie]) -> Void
         ) {
             self.mode = mode
             self.identitySource = identitySource
@@ -311,6 +350,7 @@ private struct ParcelWKWebViewRepresentable: UIViewRepresentable {
             self.onBlockedNotice = onBlockedNotice
             self.onPhaseChange = onPhaseChange
             self.onScanVisibilityChange = onScanVisibilityChange
+            self.onSessionReadyCookies = onSessionReadyCookies
         }
 
         func attach(webView: WKWebView, active: Bool, refreshToken: Int) {
@@ -526,6 +566,17 @@ private struct ParcelWKWebViewRepresentable: UIViewRepresentable {
             }
             let copy = message ?? defaultPhaseCopy(phase)
             onPhaseChange(phase, copy)
+            if phase == .loginRequired || phase == .expired {
+                cookiesDispatchedForSession = false
+            } else if phase == .ready && !cookiesDispatchedForSession {
+                cookiesDispatchedForSession = true
+                let dispatchCookies = onSessionReadyCookies
+                Task { @MainActor [weak self] in
+                    let extracted = await ParcelWebSessionStore.shared.extractIsolatedTaobaoCookies()
+                    guard let self, self.active, !extracted.isEmpty else { return }
+                    dispatchCookies(extracted)
+                }
+            }
             if mode == .identity {
                 let scan = phase == .ready ? (visible ?? false) : false
                 onScanVisibilityChange(scan)
@@ -594,16 +645,31 @@ private struct ParcelWKWebViewRepresentable: UIViewRepresentable {
                 onBlockedNotice("已拦截空目标链接")
                 return .cancel
             }
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            let trimmedLower = candidate.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmedLower == "javascript:void(0)" || trimmedLower == "javascript:void(0);" ||
+                trimmedLower == "javascript:;" || trimmedLower == "javascript:" {
+                return .cancel
+            }
+            if !isMainFrame {
+                if trimmedLower == "about:blank" { return .allow }
+                return ParcelWebPolicy.shared.classifyNavigation(raw: candidate) == .blockExternal ? .cancel : .allow
+            }
+            if let upgraded = ParcelWebPolicy.shared.upgradeAllowedHttpUrl(raw: candidate),
+               let upgradedUrl = URL(string: upgraded) {
+                onBlockedNotice(nil)
+                activeNavigation = webView.load(URLRequest(url: upgradedUrl))
+                return .cancel
+            }
             let decision = ParcelWebPolicy.shared.classifyNavigation(raw: candidate)
             if decision == .blockExternal {
-                onBlockedNotice("已拦截非淘宝/菜鸟官方页面跳转，应用内不会拉起外部 App")
+                onBlockedNotice(ParcelWebPolicy.shared.formatBlockedNotice(raw: candidate))
                 return .cancel
             }
             onBlockedNotice(nil)
 
             // Prevent iOS Universal Links from handing user-tapped links off to external Taobao/Cainiao apps:
             // programmatic `webView.load(...)` keeps navigation strictly inside WKWebView using public API only.
-            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
             let isGet = (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET"
             if isMainFrame && isGet && navigationAction.navigationType == .linkActivated {
                 activeNavigation = webView.load(navigationAction.request)
@@ -700,9 +766,21 @@ private struct ParcelWKWebViewRepresentable: UIViewRepresentable {
         ) -> WKWebView? {
             guard self.webView === webView else { return nil }
             let isGet = (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET"
-            if isGet, let url = navigationAction.request.url,
-               ParcelWebPolicy.shared.classifyNavigation(raw: url.absoluteString) != .blockExternal {
-                activeNavigation = webView.load(URLRequest(url: url))
+            if isGet, let url = navigationAction.request.url {
+                let raw = url.absoluteString
+                let trimmedLower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if trimmedLower == "javascript:void(0)" || trimmedLower == "javascript:void(0);" ||
+                    trimmedLower == "javascript:;" || trimmedLower == "javascript:" || trimmedLower == "about:blank" {
+                    return nil
+                }
+                if let upgraded = ParcelWebPolicy.shared.upgradeAllowedHttpUrl(raw: raw),
+                   let upgradedUrl = URL(string: upgraded) {
+                    activeNavigation = webView.load(URLRequest(url: upgradedUrl))
+                } else if ParcelWebPolicy.shared.classifyNavigation(raw: raw) != .blockExternal {
+                    activeNavigation = webView.load(URLRequest(url: url))
+                } else {
+                    onBlockedNotice(ParcelWebPolicy.shared.formatBlockedNotice(raw: raw))
+                }
             } else {
                 onBlockedNotice("已拦截非淘宝/菜鸟官方弹窗跳转")
             }
@@ -753,6 +831,350 @@ struct ParcelIsolatedFallbackSheet: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Isolated official Taobao Login / Security Challenge modal sheet.
+/// Automatically extracts isolated cookies and dismisses back to native UI as soon as login completes.
+struct ParcelTaobaoAuthSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let initialUrl: String
+    let title: String
+    let onAuthenticated: ([ParcelSessionCookie]) -> Void
+
+    @State private var reloadNonce = 0
+    @State private var statusCopy = "请在淘宝官方页面完成登录或安全验证，完成后将自动返回原生页面"
+    @State private var blockedNotice: String?
+    @State private var completed = false
+
+    private var safeUrl: String {
+        ParcelWebPolicy.shared.isAllowedNavigationUrl(raw: initialUrl)
+            ? initialUrl
+            : ParcelWebPolicy.shared.TAOBAO_LOGIN_URL
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Text(blockedNotice ?? statusCopy)
+                    .font(.footnote)
+                    .foregroundStyle(blockedNotice == nil ? .secondary : UjsSemanticColors.warningTint)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, UjsSpacing.lg)
+                    .padding(.vertical, UjsSpacing.sm)
+                    .background(UjsSemanticColors.surfaceSecondary)
+
+                ParcelTaobaoAuthWebView(
+                    targetUrl: safeUrl,
+                    onBlockedNotice: { blockedNotice = $0 },
+                    onStatusChange: { statusCopy = $0 },
+                    onAuthenticated: { cookies in
+                        guard !completed else { return }
+                        completed = true
+                        onAuthenticated(cookies)
+                        dismiss()
+                    }
+                )
+                .id("\(safeUrl)-\(reloadNonce)")
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text("关闭")
+                            .frame(minHeight: UjsTouchTarget.minimum)
+                    }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        blockedNotice = nil
+                        reloadNonce += 1
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .accessibilityLabel("刷新登录页")
+                }
+            }
+        }
+    }
+}
+
+private struct ParcelTaobaoAuthWebView: UIViewRepresentable {
+    let targetUrl: String
+    let onBlockedNotice: (String?) -> Void
+    let onStatusChange: (String) -> Void
+    let onAuthenticated: ([ParcelSessionCookie]) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            targetUrl: targetUrl,
+            onBlockedNotice: onBlockedNotice,
+            onStatusChange: onStatusChange,
+            onAuthenticated: onAuthenticated
+        )
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = ParcelWebSessionStore.shared.makeDataStore()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        ParcelWebSessionStore.shared.register(webView)
+        context.coordinator.attach(webView)
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.detach(webView)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        private let targetUrl: String
+        private let onBlockedNotice: (String?) -> Void
+        private let onStatusChange: (String) -> Void
+        private let onAuthenticated: ([ParcelSessionCookie]) -> Void
+        private weak var webView: WKWebView?
+        private var pollTask: Task<Void, Never>?
+        private var completed = false
+
+        init(
+            targetUrl: String,
+            onBlockedNotice: @escaping (String?) -> Void,
+            onStatusChange: @escaping (String) -> Void,
+            onAuthenticated: @escaping ([ParcelSessionCookie]) -> Void
+        ) {
+            self.targetUrl = targetUrl
+            self.onBlockedNotice = onBlockedNotice
+            self.onStatusChange = onStatusChange
+            self.onAuthenticated = onAuthenticated
+        }
+
+        func attach(_ webView: WKWebView) {
+            self.webView = webView
+            if let url = URL(string: targetUrl) {
+                webView.load(URLRequest(url: url))
+            }
+            pollTask = Task { @MainActor [weak self] in
+                while let self, !Task.isCancelled, !self.completed {
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    guard !Task.isCancelled, !self.completed else { break }
+                    await self.checkAuthenticated(currentUrl: self.webView?.url?.absoluteString)
+                }
+            }
+        }
+
+        func detach(_ webView: WKWebView) {
+            pollTask?.cancel()
+            pollTask = nil
+            ParcelWebSessionStore.shared.unregister(webView)
+            webView.stopLoading()
+            webView.navigationDelegate = nil
+            webView.uiDelegate = nil
+            self.webView = nil
+        }
+
+        private func checkAuthenticated(currentUrl: String?) async {
+            guard !completed, let currentUrl, !currentUrl.isEmpty,
+                  !ParcelWebPolicy.shared.isAuthOrChallengeUrl(raw: currentUrl) else { return }
+            let cookies = await ParcelWebSessionStore.shared.extractIsolatedTaobaoCookies()
+            if ParcelWebPolicy.shared.hasAuthenticatedTaobaoCookie(cookieNames: cookies.map { $0.name }) {
+                completed = true
+                pollTask?.cancel()
+                onAuthenticated(cookies)
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
+            guard let candidate = navigationAction.request.url?.absoluteString else { return .cancel }
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            let trimmedLower = candidate.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if trimmedLower == "javascript:void(0)" || trimmedLower == "javascript:void(0);" ||
+                trimmedLower == "javascript:;" || trimmedLower == "javascript:" {
+                return .cancel
+            }
+            if !isMainFrame {
+                if trimmedLower == "about:blank" { return .allow }
+                return ParcelWebPolicy.shared.classifyNavigation(raw: candidate) == .blockExternal ? .cancel : .allow
+            }
+            if let upgraded = ParcelWebPolicy.shared.upgradeAllowedHttpUrl(raw: candidate),
+               let upgradedUrl = URL(string: upgraded) {
+                onBlockedNotice(nil)
+                webView.load(URLRequest(url: upgradedUrl))
+                return .cancel
+            }
+            if ParcelWebPolicy.shared.classifyNavigation(raw: candidate) == .blockExternal {
+                onBlockedNotice(ParcelWebPolicy.shared.formatBlockedNotice(raw: candidate))
+                return .cancel
+            }
+            let isGet = (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET"
+            if isMainFrame && navigationAction.navigationType == .linkActivated && isGet {
+                webView.load(navigationAction.request)
+                return .cancel
+            }
+            return .allow
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            onBlockedNotice(nil)
+            let url = webView.url?.absoluteString ?? ""
+            if ParcelWebPolicy.shared.isAuthOrChallengeUrl(raw: url) {
+                onStatusChange("请完成淘宝官方登录或安全验证，完成后将自动返回")
+            } else {
+                onStatusChange("正在确认淘宝授权状态…")
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            let url = webView.url?.absoluteString
+            guard let url, !ParcelWebPolicy.shared.isAuthOrChallengeUrl(raw: url) else { return }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                guard let self, !self.completed else { return }
+                await self.checkAuthenticated(currentUrl: self.webView?.url?.absoluteString ?? url)
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            let isGet = (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET"
+            if isGet, let url = navigationAction.request.url {
+                let raw = url.absoluteString
+                let trimmedLower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if trimmedLower == "javascript:void(0)" || trimmedLower == "javascript:void(0);" ||
+                    trimmedLower == "javascript:;" || trimmedLower == "javascript:" || trimmedLower == "about:blank" {
+                    return nil
+                }
+                if let upgraded = ParcelWebPolicy.shared.upgradeAllowedHttpUrl(raw: raw),
+                   let upgradedUrl = URL(string: upgraded) {
+                    webView.load(URLRequest(url: upgradedUrl))
+                } else if ParcelWebPolicy.shared.classifyNavigation(raw: raw) != .blockExternal {
+                    webView.load(URLRequest(url: url))
+                } else {
+                    onBlockedNotice(ParcelWebPolicy.shared.formatBlockedNotice(raw: raw))
+                }
+            } else {
+                onBlockedNotice("已拦截非淘宝官方弹窗跳转")
+            }
+            return nil
+        }
+    }
+}
+
+/// Headless isolated WKWebView fallback that runs in-origin `lib-mtop` requests when direct HTTP hits
+/// WAF/baxia checks. Never displays any webpage to the user.
+@MainActor
+enum ParcelSilentWebExtractor {
+    static func extract(startScript: String, pollScript: String) async -> (String?, ParcelSilentExtractFailure?) {
+        let runner = Runner()
+        return await runner.run(startScript: startScript, pollScript: pollScript)
+    }
+
+    @MainActor
+    private final class Runner: NSObject, WKNavigationDelegate {
+        private var pageLoaded = false
+        private var redirectFailure: ParcelSilentExtractFailure?
+        private var loadFailed = false
+
+        func run(startScript: String, pollScript: String) async -> (String?, ParcelSilentExtractFailure?) {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = ParcelWebSessionStore.shared.makeDataStore()
+            config.defaultWebpagePreferences.allowsContentJavaScript = true
+            let webView = WKWebView(frame: .zero, configuration: config)
+            webView.navigationDelegate = self
+            ParcelWebSessionStore.shared.register(webView)
+            defer {
+                ParcelWebSessionStore.shared.unregister(webView)
+                webView.stopLoading()
+                webView.navigationDelegate = nil
+            }
+
+            guard let url = URL(string: ParcelWebPolicy.shared.TAOBAO_IDENTITY_URL) else {
+                return (nil, .networkError)
+            }
+            webView.load(URLRequest(url: url))
+
+            let loadDeadline = Date().addingTimeInterval(12)
+            while !pageLoaded && redirectFailure == nil && !loadFailed && Date() < loadDeadline {
+                if Task.isCancelled { return (nil, nil) }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            if let failure = redirectFailure { return (nil, failure) }
+            guard pageLoaded && !loadFailed else { return (nil, .networkError) }
+
+            _ = try? await webView.evaluateJavaScript(startScript)
+            let pollDeadline = Date().addingTimeInterval(12)
+            while Date() < pollDeadline {
+                if Task.isCancelled { return (nil, nil) }
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                if let failure = redirectFailure { return (nil, failure) }
+                if let raw = try? await webView.evaluateJavaScript(pollScript) as? String,
+                   let data = raw.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let status = obj["status"] as? String,
+                   status != "pending" {
+                    if status == "ok", let payloadObj = obj["payload"],
+                       JSONSerialization.isValidJSONObject(payloadObj),
+                       let payloadData = try? JSONSerialization.data(withJSONObject: payloadObj),
+                       let payloadStr = String(data: payloadData, encoding: .utf8) {
+                        return (payloadStr, nil)
+                    }
+                    return (nil, .networkError)
+                }
+            }
+            return (nil, .networkError)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
+            guard let candidate = navigationAction.request.url?.absoluteString else { return .cancel }
+            if ParcelWebPolicy.shared.classifyNavigation(raw: candidate) == .blockExternal {
+                return .cancel
+            }
+            if ParcelWebPolicy.shared.isAuthOrChallengeUrl(raw: candidate) {
+                let lower = candidate.lowercased()
+                if lower.contains("punish") || lower.contains("verify") || lower.contains("baxia") {
+                    redirectFailure = .riskControl
+                } else {
+                    redirectFailure = .loginRequired
+                }
+                return .cancel
+            }
+            return .allow
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if let current = webView.url?.absoluteString,
+               !ParcelWebPolicy.shared.isAuthOrChallengeUrl(raw: current),
+               ParcelWebPolicy.shared.isAllowedNavigationUrl(raw: current) {
+                pageLoaded = true
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            loadFailed = true
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if redirectFailure == nil { loadFailed = true }
         }
     }
 }

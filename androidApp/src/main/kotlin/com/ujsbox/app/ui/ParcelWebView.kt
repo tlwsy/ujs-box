@@ -64,6 +64,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.R
 import com.ujsbox.app.design.LocalUjsSemanticColors
 import com.ujsbox.app.design.UjsEmptyStateView
@@ -72,6 +73,8 @@ import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.feature.parcel.ParcelIdentitySource
 import com.ujsbox.feature.parcel.ParcelNavigationDecision
 import com.ujsbox.feature.parcel.ParcelProjectionScripts
+import com.ujsbox.feature.parcel.ParcelSessionCookie
+import com.ujsbox.feature.parcel.ParcelSilentExtractFailure
 import com.ujsbox.feature.parcel.ParcelUiEvent
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.parcel.ParcelWebPolicy
@@ -133,6 +136,47 @@ internal object ParcelWebSessionCoordinator {
         synchronized(liveWebViews) {
             liveWebViews.remove(webView)
         }
+    }
+
+    /**
+     * Reads session cookies ONLY from the isolated [PARCEL_WEB_PROFILE] profile for allowlisted
+     * Taobao/Cainiao origins. Never reads the default CookieManager or logs cookie values.
+     */
+    fun extractIsolatedTaobaoCookies(): List<ParcelSessionCookie> {
+        if (!isParcelIsolatedProfileSupported()) return emptyList()
+        return runCatching {
+            val cookieManager = ProfileStore.getInstance().getProfile(PARCEL_WEB_PROFILE)?.cookieManager
+                ?: return@runCatching emptyList()
+            cookieManager.flush()
+            val origins = listOf(
+                "https://h5api.m.taobao.com/" to ".taobao.com",
+                "https://acs.m.taobao.com/" to ".taobao.com",
+                "https://pages-fast.m.taobao.com/" to ".taobao.com",
+                "https://m.taobao.com/" to ".taobao.com",
+                "https://login.m.taobao.com/" to ".taobao.com",
+                "https://taobao.com/" to ".taobao.com",
+                "https://page.cainiao.com/" to ".cainiao.com",
+            )
+            val dedup = LinkedHashMap<Pair<String, String>, ParcelSessionCookie>()
+            for ((origin, domain) in origins) {
+                val rawHeader = cookieManager.getCookie(origin) ?: continue
+                rawHeader.split(';').forEach { segment ->
+                    val eq = segment.indexOf('=')
+                    if (eq <= 0) return@forEach
+                    val name = segment.substring(0, eq).trim()
+                    val value = segment.substring(eq + 1).trim()
+                    if (name.isEmpty() || value.isEmpty()) return@forEach
+                    dedup[domain to name] = ParcelSessionCookie(
+                        name = name,
+                        value = value,
+                        domain = domain,
+                        path = "/",
+                        secure = true,
+                    )
+                }
+            }
+            dedup.values.toList()
+        }.getOrDefault(emptyList())
     }
 
     fun requestLogoutCleanup(viewModel: ParcelViewModel, token: Long) {
@@ -292,6 +336,7 @@ internal fun ParcelIsolatedWebView(
     active: Boolean = true,
     onReportPhase: (ParcelWebSessionPhase, String?) -> Unit = { _, _ -> },
     onReportScanVisibility: (Boolean) -> Unit = {},
+    onSessionReadyCookies: (List<ParcelSessionCookie>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -329,6 +374,7 @@ internal fun ParcelIsolatedWebView(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var popupCleanerRef by remember { mutableStateOf<(() -> Unit)?>(null) }
     var lastAppliedRefresh by remember(targetUrl) { mutableIntStateOf(refreshToken) }
+    var cookiesDispatchedForSession by remember(targetUrl) { mutableStateOf(false) }
     val generation = remember { AtomicInteger(0) }
     var recreateNonce by remember { mutableIntStateOf(0) }
 
@@ -339,6 +385,7 @@ internal fun ParcelIsolatedWebView(
     val latestSource by rememberUpdatedState(identitySource)
     val latestReportPhase by rememberUpdatedState(onReportPhase)
     val latestReportScanVisibility by rememberUpdatedState(onReportScanVisibility)
+    val latestSessionReadyCookies by rememberUpdatedState(onSessionReadyCookies)
 
     // Invalidate in-flight callbacks on inactive transition, and surface deferred render termination on resume.
     LaunchedEffect(effectiveActive, renderTerminated) {
@@ -388,6 +435,15 @@ internal fun ParcelIsolatedWebView(
             null
         }
         latestReportPhase(phase, customMessage ?: phaseCopyFor(phase, mode == ParcelWebMode.IDENTITY))
+        if (phase == ParcelWebSessionPhase.LOGIN_REQUIRED || phase == ParcelWebSessionPhase.EXPIRED) {
+            cookiesDispatchedForSession = false
+        } else if (phase == ParcelWebSessionPhase.READY && !cookiesDispatchedForSession) {
+            val extracted = ParcelWebSessionCoordinator.extractIsolatedTaobaoCookies()
+            if (extracted.isNotEmpty()) {
+                cookiesDispatchedForSession = true
+                latestSessionReadyCookies(extracted)
+            }
+        }
         if (mode == ParcelWebMode.IDENTITY) {
             val scan = visible ?: false
             latestReportScanVisibility(if (phase == ParcelWebSessionPhase.READY) scan else false)
@@ -605,9 +661,9 @@ internal fun ParcelIsolatedWebView(
                         val (created, cleanupPopups) = createIsolatedParcelWebView(
                             context = viewContext,
                             initialUrl = targetUrl,
-                            onBlockedExternal = { view ->
+                            onBlockedExternal = { view, notice ->
                                 if (webViewRef === view && latestActive) {
-                                    blockedNotice = "已拦截非淘宝/菜鸟官方页面跳转，应用内不会拉起外部 App"
+                                    blockedNotice = notice
                                 }
                             },
                             onPageStarted = { view, startedUrl ->
@@ -763,11 +819,19 @@ internal fun ParcelIsolatedWebView(
     }
 }
 
+private fun isNoOpJavascriptHref(raw: String): Boolean {
+    val normalized = raw.trim().lowercase()
+    return normalized == "javascript:void(0)" ||
+        normalized == "javascript:void(0);" ||
+        normalized == "javascript:;" ||
+        normalized == "javascript:"
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 private fun createIsolatedParcelWebView(
     context: Context,
     initialUrl: String,
-    onBlockedExternal: (WebView) -> Unit,
+    onBlockedExternal: (WebView, String) -> Unit,
     onPageStarted: (WebView, String) -> Unit,
     onPageFinished: (WebView, String) -> Unit,
     onError: (WebView, String?, String) -> Unit,
@@ -832,10 +896,15 @@ private fun createIsolatedParcelWebView(
                     hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
                 val hitExtra = hit.extra
                 if (isAnchorLink && !hitExtra.isNullOrBlank()) {
-                    if (ParcelWebPolicy.classifyNavigation(hitExtra) != ParcelNavigationDecision.BLOCK_EXTERNAL) {
-                        hostView.loadUrl(hitExtra)
-                    } else {
-                        onBlockedExternal(hostView)
+                    if (isNoOpJavascriptHref(hitExtra) || hitExtra.equals("about:blank", ignoreCase = true)) {
+                        return false
+                    }
+                    val upgraded = ParcelWebPolicy.upgradeAllowedHttpUrl(hitExtra)
+                    when {
+                        upgraded != null -> hostView.loadUrl(upgraded)
+                        ParcelWebPolicy.classifyNavigation(hitExtra) != ParcelNavigationDecision.BLOCK_EXTERNAL ->
+                            hostView.loadUrl(hitExtra)
+                        else -> onBlockedExternal(hostView, ParcelWebPolicy.formatBlockedNotice(hitExtra))
                     }
                     return false
                 }
@@ -858,12 +927,19 @@ private fun createIsolatedParcelWebView(
                             proxyView.stopLoading()
                             val candidate = request?.url?.toString()
                             val isVerifiedGet = request?.method.equals("GET", ignoreCase = true)
-                            if (isVerifiedGet && !candidate.isNullOrBlank() &&
+                            if (candidate != null && (isNoOpJavascriptHref(candidate) || candidate.equals("about:blank", true))) {
+                                destroyPopup(proxyView)
+                                return true
+                            }
+                            val upgraded = candidate?.let(ParcelWebPolicy::upgradeAllowedHttpUrl)
+                            if (isVerifiedGet && upgraded != null) {
+                                hostView.loadUrl(upgraded)
+                            } else if (isVerifiedGet && !candidate.isNullOrBlank() &&
                                 ParcelWebPolicy.classifyNavigation(candidate) != ParcelNavigationDecision.BLOCK_EXTERNAL
                             ) {
                                 hostView.loadUrl(candidate)
                             } else {
-                                onBlockedExternal(hostView)
+                                onBlockedExternal(hostView, ParcelWebPolicy.formatBlockedNotice(candidate.orEmpty()))
                             }
                             destroyPopup(proxyView)
                             return true
@@ -878,12 +954,17 @@ private fun createIsolatedParcelWebView(
                                 val isVerifiedGet = request.method.equals("GET", ignoreCase = true)
                                 mainHandler.post {
                                     proxyView.stopLoading()
-                                    if (isVerifiedGet &&
-                                        ParcelWebPolicy.classifyNavigation(candidate) != ParcelNavigationDecision.BLOCK_EXTERNAL
-                                    ) {
-                                        hostView.loadUrl(candidate)
-                                    } else {
-                                        onBlockedExternal(hostView)
+                                    if (!isNoOpJavascriptHref(candidate) && !candidate.equals("about:blank", true)) {
+                                        val upgraded = ParcelWebPolicy.upgradeAllowedHttpUrl(candidate)
+                                        if (isVerifiedGet && upgraded != null) {
+                                            hostView.loadUrl(upgraded)
+                                        } else if (isVerifiedGet &&
+                                            ParcelWebPolicy.classifyNavigation(candidate) != ParcelNavigationDecision.BLOCK_EXTERNAL
+                                        ) {
+                                            hostView.loadUrl(candidate)
+                                        } else {
+                                            onBlockedExternal(hostView, ParcelWebPolicy.formatBlockedNotice(candidate))
+                                        }
                                     }
                                     destroyPopup(proxyView)
                                 }
@@ -907,7 +988,7 @@ private fun createIsolatedParcelWebView(
                             if (url.isNullOrBlank() || url == "about:blank") return
                             // onPageStarted does not expose HTTP method; never forward blindly.
                             proxyView.stopLoading()
-                            onBlockedExternal(hostView)
+                            onBlockedExternal(hostView, ParcelWebPolicy.formatBlockedNotice(url))
                             destroyPopup(proxyView)
                         }
                     }
@@ -924,8 +1005,19 @@ private fun createIsolatedParcelWebView(
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val candidate = request?.url?.toString().orEmpty()
+                val isMainFrame = request?.isForMainFrame ?: true
+                if (isNoOpJavascriptHref(candidate)) return true
+                if (!isMainFrame) {
+                    if (candidate.equals("about:blank", ignoreCase = true)) return false
+                    return ParcelWebPolicy.classifyNavigation(candidate) == ParcelNavigationDecision.BLOCK_EXTERNAL
+                }
+                val upgraded = ParcelWebPolicy.upgradeAllowedHttpUrl(candidate)
+                if (upgraded != null) {
+                    view?.loadUrl(upgraded)
+                    return true
+                }
                 return if (ParcelWebPolicy.classifyNavigation(candidate) == ParcelNavigationDecision.BLOCK_EXTERNAL) {
-                    onBlockedExternal(isolatedWebView)
+                    onBlockedExternal(isolatedWebView, ParcelWebPolicy.formatBlockedNotice(candidate))
                     true
                 } else {
                     false
@@ -934,9 +1026,15 @@ private fun createIsolatedParcelWebView(
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 val target = url ?: return
+                val upgraded = ParcelWebPolicy.upgradeAllowedHttpUrl(target)
+                if (upgraded != null) {
+                    view?.stopLoading()
+                    view?.loadUrl(upgraded)
+                    return
+                }
                 if (ParcelWebPolicy.classifyNavigation(target) == ParcelNavigationDecision.BLOCK_EXTERNAL) {
                     view?.stopLoading()
-                    onBlockedExternal(isolatedWebView)
+                    onBlockedExternal(isolatedWebView, ParcelWebPolicy.formatBlockedNotice(target))
                     return
                 }
                 onPageStarted(isolatedWebView, target)
@@ -979,7 +1077,7 @@ private fun createIsolatedParcelWebView(
         }
 
         if (ParcelWebPolicy.classifyNavigation(initialUrl) == ParcelNavigationDecision.BLOCK_EXTERNAL) {
-            onBlockedExternal(isolatedWebView)
+            onBlockedExternal(isolatedWebView, ParcelWebPolicy.formatBlockedNotice(initialUrl))
         }
     }
     return webView to ::cleanupAllPopups
@@ -1002,12 +1100,16 @@ internal fun ParcelIsolatedFallbackDialog(
             dismissOnClickOutside = false,
         ),
     ) {
-        // Protect fallback identity page in screenshots and Android Recents snapshots.
+        // Protect fallback identity page in release screenshots and Android Recents snapshots.
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         DisposableEffect(dialogWindow) {
-            dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (!BuildConfig.DEBUG) {
+                dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
             onDispose {
-                dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                if (!BuildConfig.DEBUG) {
+                    dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
             }
         }
         ParcelWindowProtectionEffect(secureEnabled = true, boostBrightness = false)
@@ -1047,4 +1149,374 @@ internal fun ParcelIsolatedFallbackDialog(
             }
         }
     }
+}
+
+/**
+ * Isolated official Taobao Login / Security Challenge modal dialog.
+ * Detects authenticated Taobao cookies immediately upon redirect off login/verify hosts,
+ * exports allowlisted isolated cookies, and auto-closes back to 100% native UI.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ParcelTaobaoAuthDialog(
+    initialUrl: String,
+    title: String,
+    onAuthenticated: (List<ParcelSessionCookie>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val safeUrl = remember(initialUrl) {
+        initialUrl.takeIf(ParcelWebPolicy::isAllowedNavigationUrl) ?: ParcelWebPolicy.TAOBAO_LOGIN_URL
+    }
+    val multiProfileSupported = remember { isParcelIsolatedProfileSupported() }
+    var refreshNonce by remember { mutableIntStateOf(0) }
+    var blockedNotice by remember { mutableStateOf<String?>(null) }
+    var statusCopy by remember { mutableStateOf("请在淘宝官方页面完成登录或安全验证，完成后将自动返回原生页面") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var popupCleanerRef by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var completed by remember { mutableStateOf(false) }
+
+    val latestOnAuthenticated by rememberUpdatedState(onAuthenticated)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+
+    fun tryCompleteIfAuthenticated(currentUrl: String?, forceCheck: Boolean = false): Boolean {
+        if (completed) return true
+        val url = currentUrl.orEmpty()
+        if (!forceCheck && (url.isBlank() || ParcelWebPolicy.isAuthOrChallengeUrl(url))) {
+            return false
+        }
+        val cookies = ParcelWebSessionCoordinator.extractIsolatedTaobaoCookies()
+        if (ParcelWebPolicy.hasAuthenticatedTaobaoCookie(cookies.map { it.name })) {
+            completed = true
+            latestOnAuthenticated(cookies)
+            latestOnDismiss()
+            return true
+        }
+        return false
+    }
+
+    // Periodically check isolated cookies after login redirects so SPA logins never miss completion.
+    LaunchedEffect(multiProfileSupported, webViewRef, completed) {
+        if (!multiProfileSupported || completed) return@LaunchedEffect
+        while (!completed) {
+            delay(900L)
+            val currentUrl = webViewRef?.url
+            if (tryCompleteIfAuthenticated(currentUrl)) break
+        }
+    }
+
+    DisposableEffect(refreshNonce) {
+        onDispose {
+            popupCleanerRef?.invoke()
+            popupCleanerRef = null
+            webViewRef?.let { view ->
+                ParcelWebSessionCoordinator.unregister(view)
+                runCatching {
+                    view.stopLoading()
+                    view.webChromeClient = null
+                    view.webViewClient = WebViewClient()
+                    view.destroy()
+                }
+            }
+            webViewRef = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                TopAppBar(
+                    title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.defaultMinSize(UjsTouchTarget.minimum, UjsTouchTarget.minimum),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_close), stringResource(R.string.cd_close))
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                blockedNotice = null
+                                refreshNonce += 1
+                            },
+                            modifier = Modifier.defaultMinSize(UjsTouchTarget.minimum, UjsTouchTarget.minimum),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_refresh), stringResource(R.string.cd_refresh))
+                        }
+                    },
+                )
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                val semantic = LocalUjsSemanticColors.current
+                Surface(
+                    color = if (blockedNotice != null) semantic.warningContainer
+                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = if (blockedNotice != null) semantic.onWarningContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = blockedNotice ?: statusCopy,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
+                    )
+                }
+
+                if (!multiProfileSupported) {
+                    UjsEmptyStateView(
+                        iconRes = R.drawable.ic_warning,
+                        title = "需要支持隔离会话的 WebView",
+                        description = "请先更新系统 Android System WebView 后再进行淘宝账号授权。",
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        androidx.compose.runtime.key(safeUrl, refreshNonce) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { viewContext ->
+                                    val (created, cleanupPopups) = createIsolatedParcelWebView(
+                                        context = viewContext,
+                                        initialUrl = safeUrl,
+                                        onBlockedExternal = { _, notice ->
+                                            blockedNotice = notice
+                                        },
+                                        onPageStarted = { _, startedUrl ->
+                                            blockedNotice = null
+                                            statusCopy = if (ParcelWebPolicy.isAuthOrChallengeUrl(startedUrl)) {
+                                                "请完成淘宝官方登录或安全验证，完成后将自动返回"
+                                            } else {
+                                                "正在确认淘宝授权状态…"
+                                            }
+                                        },
+                                        onPageFinished = { view, finishedUrl ->
+                                            runCatching {
+                                                ProfileStore.getInstance().getProfile(PARCEL_WEB_PROFILE)?.cookieManager?.flush()
+                                            }
+                                            if (!ParcelWebPolicy.isAuthOrChallengeUrl(finishedUrl)) {
+                                                // Small grace window so initial page script populates _m_h5_tk before handoff.
+                                                Handler(Looper.getMainLooper()).postDelayed({
+                                                    tryCompleteIfAuthenticated(view.url ?: finishedUrl)
+                                                }, 600L)
+                                            }
+                                        },
+                                        onError = { _, _, msg ->
+                                            statusCopy = msg
+                                        },
+                                        onRenderGone = {
+                                            statusCopy = "登录页面组件已停止，请点击右上角刷新"
+                                        },
+                                    )
+                                    webViewRef = created
+                                    popupCleanerRef = cleanupPopups
+                                    ParcelWebSessionCoordinator.register(created)
+                                    created.loadUrl(safeUrl)
+                                    created
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Headless isolated WebView fallback that executes in-origin `lib-mtop` calls when direct HTTP MTOP
+ * hits WAF/baxia checks. Never displays a webpage to the user; reports parsed JSON directly to ViewModel.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+internal fun ParcelSilentExtractorEffect(
+    identityToken: Long,
+    parcelsToken: Long,
+    waybillToken: Long = 0L,
+    waybillQuery: String = "",
+    onIdentityResult: (Long, String?, ParcelSilentExtractFailure?) -> Unit,
+    onParcelsResult: (Long, String?, ParcelSilentExtractFailure?) -> Unit,
+    onWaybillResult: (Long, String?, ParcelSilentExtractFailure?) -> Unit = { _, _, _ -> },
+) {
+    val context = LocalContext.current
+    val multiProfileSupported = remember { isParcelIsolatedProfileSupported() }
+    val latestIdentityResult by rememberUpdatedState(onIdentityResult)
+    val latestParcelsResult by rememberUpdatedState(onParcelsResult)
+    val latestWaybillResult by rememberUpdatedState(onWaybillResult)
+    val latestWaybillQuery by rememberUpdatedState(waybillQuery)
+
+    suspend fun runSilentExtract(startScript: String, pollScript: String): Pair<String?, ParcelSilentExtractFailure?> {
+        if (!multiProfileSupported) return null to ParcelSilentExtractFailure.NETWORK_ERROR
+        return withContext(Dispatchers.Main.immediate) {
+            var pageLoaded = false
+            var redirectFailure: ParcelSilentExtractFailure? = null
+            var loadFailed = false
+
+            val webView = WebView(context).apply {
+                val isolated = this
+                WebViewCompat.setProfile(isolated, PARCEL_WEB_PROFILE)
+                ProfileStore.getInstance().getOrCreateProfile(PARCEL_WEB_PROFILE).cookieManager.apply {
+                    setAcceptCookie(true)
+                    setAcceptThirdPartyCookies(isolated, true)
+                }
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                webChromeClient = object : WebChromeClient() {
+                    override fun onPermissionRequest(request: PermissionRequest?) { request?.deny() }
+                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        val candidate = request?.url?.toString().orEmpty()
+                        return ParcelWebPolicy.classifyNavigation(candidate) == ParcelNavigationDecision.BLOCK_EXTERNAL
+                    }
+
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        val target = url.orEmpty()
+                        if (ParcelWebPolicy.isAuthOrChallengeUrl(target)) {
+                            redirectFailure = if (target.contains("punish", true) ||
+                                target.contains("verify", true) || target.contains("baxia", true)
+                            ) {
+                                ParcelSilentExtractFailure.RISK_CONTROL
+                            } else {
+                                ParcelSilentExtractFailure.LOGIN_REQUIRED
+                            }
+                        }
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        val target = url.orEmpty()
+                        if (!ParcelWebPolicy.isAuthOrChallengeUrl(target) &&
+                            ParcelWebPolicy.isAllowedNavigationUrl(target)
+                        ) {
+                            pageLoaded = true
+                        }
+                    }
+
+                    override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                        handler?.cancel()
+                        val failing = error?.url.orEmpty()
+                        if (failing.isBlank() ||
+                            failing.contains("pages-fast.m.taobao.com", ignoreCase = true) ||
+                            failing.contains("pages.m.taobao.com", ignoreCase = true) ||
+                            failing.contains("h5api.m.taobao.com", ignoreCase = true)
+                        ) {
+                            loadFailed = true
+                        }
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?,
+                    ) {
+                        if (request?.isForMainFrame == true) loadFailed = true
+                    }
+                }
+            }
+            ParcelWebSessionCoordinator.register(webView)
+            try {
+                webView.loadUrl(ParcelWebPolicy.TAOBAO_IDENTITY_URL)
+                val waitStart = SystemClock.elapsedRealtime()
+                while (!pageLoaded && redirectFailure == null && !loadFailed &&
+                    SystemClock.elapsedRealtime() - waitStart < 15_000L
+                ) {
+                    delay(200L)
+                }
+                redirectFailure?.let { return@withContext null to it }
+                if (loadFailed || !pageLoaded) return@withContext null to ParcelSilentExtractFailure.NETWORK_ERROR
+
+                webView.evaluateJavascript(startScript, null)
+                val pollStart = SystemClock.elapsedRealtime()
+                while (SystemClock.elapsedRealtime() - pollStart < 15_000L) {
+                    delay(350L)
+                    redirectFailure?.let { return@withContext null to it }
+                    val raw = suspendCancellableCoroutine<String?> { cont ->
+                        webView.evaluateJavascript(pollScript) { result ->
+                            if (cont.isActive) cont.resume(result)
+                        }
+                    }
+                    val parsed = parseSilentExtractEnvelope(raw)
+                    if (parsed != null) {
+                        val (status, payloadJson) = parsed
+                        if (status == "ok") return@withContext payloadJson to null
+                        if (status == "error") return@withContext null to ParcelSilentExtractFailure.NETWORK_ERROR
+                    }
+                }
+                null to ParcelSilentExtractFailure.NETWORK_ERROR
+            } finally {
+                ParcelWebSessionCoordinator.unregister(webView)
+                runCatching {
+                    webView.stopLoading()
+                    webView.webChromeClient = null
+                    webView.webViewClient = WebViewClient()
+                    webView.destroy()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(identityToken) {
+        if (identityToken == 0L) return@LaunchedEffect
+        val (payload, failure) = runSilentExtract(
+            ParcelProjectionScripts.START_SILENT_IDENTITY_EXTRACT_SCRIPT,
+            ParcelProjectionScripts.POLL_SILENT_IDENTITY_SCRIPT,
+        )
+        latestIdentityResult(identityToken, payload, failure)
+    }
+
+    LaunchedEffect(parcelsToken) {
+        if (parcelsToken == 0L) return@LaunchedEffect
+        val (payload, failure) = runSilentExtract(
+            ParcelProjectionScripts.START_SILENT_PARCELS_EXTRACT_SCRIPT,
+            ParcelProjectionScripts.POLL_SILENT_PARCELS_SCRIPT,
+        )
+        latestParcelsResult(parcelsToken, payload, failure)
+    }
+
+    LaunchedEffect(waybillToken) {
+        if (waybillToken == 0L) return@LaunchedEffect
+        val (payload, failure) = runSilentExtract(
+            ParcelProjectionScripts.buildSilentWaybillExtractScript(latestWaybillQuery),
+            ParcelProjectionScripts.POLL_SILENT_WAYBILL_SCRIPT,
+        )
+        latestWaybillResult(waybillToken, payload, failure)
+    }
+}
+
+private fun parseSilentExtractEnvelope(rawEvaluation: String?): Pair<String, String?>? {
+    if (rawEvaluation.isNullOrBlank() || rawEvaluation == "null" || rawEvaluation == "\"\"") return null
+    return runCatching {
+        val decoded = JSONTokener(rawEvaluation).nextValue()
+        val jsonText = when (decoded) {
+            is String -> decoded
+            is JSONObject -> decoded.toString()
+            else -> return null
+        }
+        if (jsonText.isBlank()) return null
+        val obj = JSONObject(jsonText)
+        val status = obj.optString("status")
+        if (status == "pending" || status.isBlank()) return null
+        val payload = obj.optJSONObject("payload")?.toString()
+        status to payload
+    }.getOrNull()
 }

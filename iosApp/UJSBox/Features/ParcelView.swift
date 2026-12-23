@@ -11,13 +11,9 @@ struct ParcelView: View {
     @State private var editorItem: ParcelEditorItem?
     @State private var showLogoutConfirm = false
     @State private var showClearPickedUpConfirm = false
+    @State private var authSheetItem: ParcelAuthSheetItem?
     @State private var fallbackUrlItem: ParcelFallbackUrlItem?
-    @State private var identityRefreshToken = 0
-    @State private var autoRefreshCountdown = 60
     @State private var isScreenVisible = false
-    @State private var officialExpanded = false
-    @State private var officialRefreshToken = 0
-    @State private var officialOverrideUrl: String?
     @State private var savedBrightness: CGFloat?
 
     private var identityForegroundActive: Bool {
@@ -27,12 +23,39 @@ struct ParcelView: View {
         return content.activeTab == .identityCode && !content.isLoggingOutOfficialSession
     }
 
-    private var autoRefreshKey: String {
-        guard identityForegroundActive, case .content(let content) = onEnum(of: uiState),
-              content.identityWebPhase == .ready else {
-            return "inactive"
-        }
-        return "active-\(content.identitySource.name)-\(identityRefreshToken)"
+    private var silentIdentityToken: Int64 {
+        guard case .content(let content) = onEnum(of: uiState), !content.isLoggingOutOfficialSession else { return 0 }
+        return content.silentIdentityExtractionToken
+    }
+
+    private var silentParcelsToken: Int64 {
+        guard case .content(let content) = onEnum(of: uiState), !content.isLoggingOutOfficialSession else { return 0 }
+        return content.silentParcelsExtractionToken
+    }
+
+    private var silentWaybillToken: Int64 {
+        guard case .content(let content) = onEnum(of: uiState), !content.isLoggingOutOfficialSession else { return 0 }
+        return content.silentWaybillExtractionToken
+    }
+
+    private var silentWaybillQuery: String {
+        guard case .content(let content) = onEnum(of: uiState) else { return "" }
+        return content.silentWaybillQuery
+    }
+
+    private var expandedBarcodePresented: Binding<Bool> {
+        Binding(
+            get: {
+                guard case .content(let content) = onEnum(of: uiState) else { return false }
+                return content.nativeIdentity.isExpanded && content.nativeIdentity.isRenderable
+            },
+            set: { isPresented in
+                if case .content(let content) = onEnum(of: uiState),
+                   content.nativeIdentity.isExpanded != isPresented {
+                    model.onEvent(event: ParcelUiEventToggleNativeCodeExpanded.shared)
+                }
+            }
+        )
     }
 
     var body: some View {
@@ -60,6 +83,49 @@ struct ParcelView: View {
                 syncScreenBrightness()
             }
         }
+        .task(id: silentIdentityToken) {
+            let token = silentIdentityToken
+            guard token != 0 else { return }
+            let (payload, failure) = await ParcelSilentWebExtractor.extract(
+                startScript: ParcelProjectionScripts.shared.START_SILENT_IDENTITY_EXTRACT_SCRIPT,
+                pollScript: ParcelProjectionScripts.shared.POLL_SILENT_IDENTITY_SCRIPT
+            )
+            guard !Task.isCancelled else { return }
+            model.onEvent(event: ParcelUiEventReportSilentIdentityResult(
+                token: token,
+                rawMtopJson: payload,
+                failure: failure
+            ))
+        }
+        .task(id: silentParcelsToken) {
+            let token = silentParcelsToken
+            guard token != 0 else { return }
+            let (payload, failure) = await ParcelSilentWebExtractor.extract(
+                startScript: ParcelProjectionScripts.shared.START_SILENT_PARCELS_EXTRACT_SCRIPT,
+                pollScript: ParcelProjectionScripts.shared.POLL_SILENT_PARCELS_SCRIPT
+            )
+            guard !Task.isCancelled else { return }
+            model.onEvent(event: ParcelUiEventReportSilentParcelsResult(
+                token: token,
+                rawMtopJson: payload,
+                failure: failure
+            ))
+        }
+        .task(id: silentWaybillToken) {
+            let token = silentWaybillToken
+            guard token != 0 else { return }
+            let query = silentWaybillQuery
+            let (payload, failure) = await ParcelSilentWebExtractor.extract(
+                startScript: ParcelProjectionScripts.shared.buildSilentWaybillExtractScript(rawWaybillNo: query),
+                pollScript: ParcelProjectionScripts.shared.POLL_SILENT_WAYBILL_SCRIPT
+            )
+            guard !Task.isCancelled else { return }
+            model.onEvent(event: ParcelUiEventReportSilentWaybillResult(
+                token: token,
+                rawMtopJson: payload,
+                failure: failure
+            ))
+        }
         .onAppear {
             isScreenVisible = true
             model.onEvent(event: ParcelUiEventSetIdentityForegroundActive(active: identityForegroundActive))
@@ -67,18 +133,6 @@ struct ParcelView: View {
         .onChange(of: identityForegroundActive) { _, active in
             model.onEvent(event: ParcelUiEventSetIdentityForegroundActive(active: active))
             syncScreenBrightness()
-        }
-        .task(id: autoRefreshKey) {
-            autoRefreshCountdown = 60
-            guard autoRefreshKey != "inactive" else { return }
-            while autoRefreshCountdown > 0 && !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard !Task.isCancelled else { return }
-                autoRefreshCountdown -= 1
-            }
-            if !Task.isCancelled && identityForegroundActive {
-                identityRefreshToken += 1
-            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -123,8 +177,22 @@ struct ParcelView: View {
                 }
             }
         }
+        .fullScreenCover(item: $authSheetItem) { item in
+            ParcelTaobaoAuthSheet(initialUrl: item.url, title: item.title) { cookies in
+                model.onEvent(event: ParcelUiEventSyncOfficialSessionCookies(cookies: cookies))
+            }
+        }
         .fullScreenCover(item: $fallbackUrlItem) { item in
             ParcelIsolatedFallbackSheet(url: item.url, title: "官方取件页面")
+        }
+        .fullScreenCover(isPresented: expandedBarcodePresented) {
+            if case .content(let content) = onEnum(of: uiState) {
+                ParcelFullscreenBarcodeSheet(identity: content.nativeIdentity) {
+                    if case .content(let latest) = onEnum(of: uiState), latest.nativeIdentity.isExpanded {
+                        model.onEvent(event: ParcelUiEventToggleNativeCodeExpanded.shared)
+                    }
+                }
+            }
         }
         .confirmationDialog("退出淘宝官方登录？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
             Button("确认退出", role: .destructive) {
@@ -132,7 +200,7 @@ struct ParcelView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将清除驿站取件专属网页会话与缓存，不会删除本机取件码，也不会影响校内服务。")
+            Text("将清除淘宝授权会话与官方同步包裹，不会删除本机手动或短信录入的取件码，也不会影响校内服务。")
         }
         .confirmationDialog("清空已取记录？", isPresented: $showClearPickedUpConfirm, titleVisibility: .visible) {
             Button("清空已取", role: .destructive) {
@@ -175,10 +243,11 @@ struct ParcelView: View {
                     set: { model.onEvent(event: ParcelUiEventSelectTab(tab: $0)) }
                 )
             ) {
-                Text("身份码").tag(ParcelTab.identityCode)
-                Text(state.pendingCount > 0 ? "取件码 (\(state.pendingCount))" : "取件码")
+                let totalActive = state.pendingCount + state.inTransitCount
+                Text(totalActive > 0 ? "取件码 (\(totalActive))" : "取件码")
                     .monospacedDigit()
                     .tag(ParcelTab.pickupCodes)
+                Text("身份码").tag(ParcelTab.identityCode)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, UjsSpacing.lg)
@@ -210,10 +279,10 @@ struct ParcelView: View {
             }
 
             switch state.activeTab {
-            case .identityCode:
-                identityTab(state)
             case .pickupCodes:
                 pickupCodesTab(state)
+            case .identityCode:
+                identityTab(state)
             }
         }
         .background(UjsSemanticColors.surfaceGrouped)
@@ -221,35 +290,25 @@ struct ParcelView: View {
 
     @ViewBuilder
     private func identityTab(_ state: ParcelUiStateContent) -> some View {
+        let isChallenge = state.nativeIdentityPhase == .riskControlFallback
         VStack(spacing: UjsSpacing.sm) {
             HStack(spacing: UjsSpacing.sm) {
-                UjsGlassContainer(spacing: UjsSpacing.sm) {
-                    HStack(spacing: UjsSpacing.sm) {
-                        sourceButton(
-                            title: "淘宝身份码",
-                            selected: state.identitySource == .taobao
-                        ) {
-                            model.onEvent(event: ParcelUiEventSelectIdentitySource(source: .taobao))
-                        }
-                        sourceButton(
-                            title: "菜鸟身份码",
-                            selected: state.identitySource == .cainiao
-                        ) {
-                            model.onEvent(event: ParcelUiEventSelectIdentitySource(source: .cainiao))
-                        }
-                    }
-                }
+                Text("淘宝身份码")
+                    .font(.headline)
                 Spacer(minLength: 0)
-                Button {
-                    identityRefreshToken += 1
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                if state.hasNativeSession {
+                    Button {
+                        model.onEvent(event: ParcelUiEventRefreshNativeIdentity.shared)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .disabled(state.isLoggingOutOfficialSession)
+                    .accessibilityLabel("刷新身份码")
                 }
-                .disabled(state.isLoggingOutOfficialSession)
-                .accessibilityLabel("刷新身份码")
 
-                if state.hasOfficialSessionHint || state.identityWebPhase == .ready {
+                if state.hasNativeSession || state.hasOfficialSessionHint ||
+                    state.nativeIdentityPhase == .ready {
                     Button {
                         showLogoutConfirm = true
                     } label: {
@@ -265,7 +324,7 @@ struct ParcelView: View {
             Text(identityStatusBanner(state))
                 .font(.footnote)
                 .monospacedDigit()
-                .foregroundStyle(identityBannerColor(state.identityWebPhase))
+                .foregroundStyle(identityBannerColor(state))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, UjsSpacing.md)
                 .padding(.vertical, UjsSpacing.sm)
@@ -279,22 +338,24 @@ struct ParcelView: View {
                 if state.isLoggingOutOfficialSession {
                     UjsLoadingSkeletonView(count: 2)
                 } else {
-                    ParcelIsolatedWebView(
-                        mode: .identity,
-                        identitySource: state.identitySource,
-                        refreshToken: identityRefreshToken,
-                        active: state.activeTab == .identityCode && scenePhase == .active,
-                        onReportPhase: { phase, message in
-                            model.onEvent(event: ParcelUiEventReportIdentityWebPhase(phase: phase, message: message))
+                    ParcelNativeIdentityCard(
+                        phase: state.nativeIdentityPhase,
+                        message: state.nativeIdentityMessage,
+                        identity: state.nativeIdentity,
+                        onRefresh: {
+                            model.onEvent(event: ParcelUiEventRefreshNativeIdentity.shared)
                         },
-                        onReportScanVisibility: { visible in
-                            model.onEvent(event: ParcelUiEventReportScanCodeVisibility(visible: visible))
+                        onExpandBarcode: {
+                            model.onEvent(event: ParcelUiEventToggleNativeCodeExpanded.shared)
+                        },
+                        onOpenTaobaoAuth: {
+                            openTaobaoAuth(isChallenge: isChallenge)
                         }
                     )
                 }
 
                 // Prevent dynamic identity codes from leaking in app-switcher snapshots or lock screen.
-                if scenePhase != .active {
+                if scenePhase != .active && state.nativeIdentity.isRenderable {
                     VStack(spacing: UjsSpacing.sm) {
                         Image(systemName: "lock.shield")
                             .font(.largeTitle)
@@ -307,6 +368,7 @@ struct ParcelView: View {
                 }
             }
             .privacySensitive()
+            .background(Color(.systemBackground))
             .clipShape(RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
             .padding(.horizontal, UjsSpacing.lg)
             .padding(.bottom, UjsSpacing.md)
@@ -314,20 +376,17 @@ struct ParcelView: View {
     }
 
     @ViewBuilder
-    private func sourceButton(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(.medium))
-                .padding(.horizontal, UjsSpacing.md)
-                .frame(minHeight: UjsTouchTarget.minimum)
-        }
-        .ujsGlassButton(prominent: selected)
-    }
-
-    @ViewBuilder
     private func pickupCodesTab(_ state: ParcelUiStateContent) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                ParcelInlineWaybillSearchCard(
+                    searchState: state.waybillSearch,
+                    hasNativeSession: state.hasNativeSession,
+                    isLoggingOut: state.isLoggingOutOfficialSession,
+                    onEvent: { model.onEvent(event: $0) },
+                    onOpenTaobaoAuth: { openTaobaoAuth(isChallenge: $0) }
+                )
+
                 HStack(spacing: UjsSpacing.sm) {
                     Button {
                         showSmsImportSheet = true
@@ -346,16 +405,20 @@ struct ParcelView: View {
                     .ujsGlassButton(prominent: false)
                 }
 
-                officialParcelsCard(state)
+                officialSyncBar(state)
 
-                if state.stationGroups.isEmpty {
+                if state.stationGroups.isEmpty && state.inTransitParcels.isEmpty {
                     UjsEmptyStateView(
                         systemImage: "shippingbox",
-                        title: "暂无本机待取件",
-                        description: "粘贴快递短信即可自动提取取件码与驿站位置，离线或账号受限时也能随时查看。",
-                        actionTitle: "粘贴短信导入"
+                        title: "暂无待取件",
+                        description: "输入运单号自动查取件码或在途物流；登录淘宝后可同步官方待取包裹，也可粘贴短信导入。",
+                        actionTitle: state.hasNativeSession ? "同步官方包裹" : "粘贴短信导入"
                     ) {
-                        showSmsImportSheet = true
+                        if state.hasNativeSession {
+                            model.onEvent(event: ParcelUiEventSyncOfficialParcels.shared)
+                        } else {
+                            showSmsImportSheet = true
+                        }
                     }
                 } else {
                     ForEach(state.stationGroups, id: \.stationName) { group in
@@ -372,6 +435,32 @@ struct ParcelView: View {
                             }
                             ForEach(group.parcels, id: \.id) { record in
                                 parcelRecordCard(record, isPickedUp: false)
+                            }
+                        }
+                    }
+
+                    if !state.inTransitParcels.isEmpty {
+                        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                            HStack {
+                                Text("在途快递")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(state.inTransitParcels.count) 件")
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            ForEach(state.inTransitParcels, id: \.id) { record in
+                                ParcelInTransitCardView(
+                                    record: record,
+                                    onRefresh: {
+                                        model.onEvent(event: ParcelUiEventSearchWaybill(waybillNo: record.waybillNo))
+                                    },
+                                    onDelete: {
+                                        model.onEvent(event: ParcelUiEventDeleteParcel(id: record.id))
+                                    }
+                                )
                             }
                         }
                     }
@@ -414,60 +503,34 @@ struct ParcelView: View {
     }
 
     @ViewBuilder
-    private func officialParcelsCard(_ state: ParcelUiStateContent) -> some View {
-        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
-            HStack(spacing: UjsSpacing.sm) {
-                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                    Text("官方待取包裹")
-                        .font(.headline)
-                    Text(officialParcelsSubtitle(state.officialParcelsPhase, message: state.officialParcelsMessage))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                if officialExpanded {
-                    Button {
-                        officialRefreshToken += 1
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
-                    }
-                    .accessibilityLabel("刷新官方包裹")
-                }
+    private func officialSyncBar(_ state: ParcelUiStateContent) -> some View {
+        HStack(spacing: UjsSpacing.sm) {
+            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                Text("官方包裹自动提取")
+                    .font(.headline)
+                Text(officialParcelsSubtitle(state))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if state.hasNativeSession {
                 Button {
-                    officialExpanded.toggle()
+                    model.onEvent(event: ParcelUiEventSyncOfficialParcels.shared)
                 } label: {
-                    Text(officialExpanded ? "收起" : "展开查看")
+                    Label(state.officialSyncPhase == .syncing ? "同步中…" : "同步", systemImage: "arrow.clockwise")
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
                 .ujsGlassButton(prominent: false)
-            }
-
-            if officialExpanded && !state.isLoggingOutOfficialSession {
-                HStack(spacing: UjsSpacing.sm) {
-                    sourceButton(title: "全部待取（含京东入站）", selected: officialOverrideUrl == nil) {
-                        officialOverrideUrl = nil
-                    }
-                    sourceButton(
-                        title: "运单号查包裹",
-                        selected: officialOverrideUrl == ParcelWebPolicy.shared.TAOBAO_ADD_PACKAGE_URL
-                    ) {
-                        officialOverrideUrl = ParcelWebPolicy.shared.TAOBAO_ADD_PACKAGE_URL
-                    }
+                .disabled(state.officialSyncPhase == .syncing || state.isLoggingOutOfficialSession)
+            } else {
+                Button {
+                    openTaobaoAuth(isChallenge: false)
+                } label: {
+                    Text("登录同步")
+                        .frame(minHeight: UjsTouchTarget.minimum)
                 }
-
-                ParcelIsolatedWebView(
-                    mode: .officialParcels,
-                    identitySource: state.identitySource,
-                    overrideUrl: officialOverrideUrl,
-                    refreshToken: officialRefreshToken,
-                    active: officialExpanded && state.activeTab == .pickupCodes && scenePhase == .active,
-                    onReportPhase: { phase, message in
-                        model.onEvent(event: ParcelUiEventReportOfficialParcelsPhase(phase: phase, message: message))
-                    }
-                )
-                .frame(height: UjsSpacing.xxxl * 12)
-                .clipShape(RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous))
+                .ujsGlassButton(prominent: false)
+                .disabled(state.isLoggingOutOfficialSession)
             }
         }
         .padding(UjsSpacing.lg)
@@ -482,6 +545,14 @@ struct ParcelView: View {
                     .font(.title2.bold())
                     .monospacedDigit()
                 Spacer(minLength: 0)
+                if record.source == .officialSync || record.source == .waybillSearch {
+                    Text(record.source == .officialSync ? "官方同步" : "运单查得")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .padding(.horizontal, UjsSpacing.sm)
+                        .padding(.vertical, UjsSpacing.xs)
+                        .background(UjsSemanticColors.surfaceSecondary, in: Capsule())
+                }
                 if !isPickedUp && record.overdueLevel != .normal {
                     let isOverdue = record.overdueLevel == .overdue
                     Text(isOverdue ? "滞留预警 · 避免退回" : "已入库超 48 小时")
@@ -490,13 +561,24 @@ struct ParcelView: View {
                 }
             }
 
-            let meta = [record.stationName, record.courier, record.shelfOrLocker]
+            let meta = [record.stationName, record.courier, record.shelfOrLocker, record.waybillNo]
                 .filter { !$0.isEmpty }
                 .joined(separator: " · ")
             if !meta.isEmpty {
                 Text(meta)
                     .font(.subheadline)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
+            }
+
+            if let latest = record.traces.first {
+                let traceText = latest.formatTime.isEmpty
+                    ? (latest.detail.isEmpty ? latest.actionDesc : latest.detail)
+                    : "\(latest.formatTime) · \(latest.detail.isEmpty ? latest.actionDesc : latest.detail)"
+                Text(traceText)
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .lineLimit(2)
             }
 
             let timeText: String = {
@@ -509,6 +591,14 @@ struct ParcelView: View {
                 .font(.footnote)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
+
+            if !record.traces.isEmpty {
+                DisclosureGroup("查看物流轨迹 (\(record.traces.count))") {
+                    ParcelWaybillTimelineBlockView(traces: record.traces)
+                        .padding(.top, UjsSpacing.xs)
+                }
+                .font(.footnote.weight(.semibold))
+            }
 
             HStack(spacing: UjsSpacing.xs) {
                 Button {
@@ -527,6 +617,16 @@ struct ParcelView: View {
                 .ujsGlassButton(prominent: false)
 
                 Spacer(minLength: 0)
+
+                if !record.waybillNo.isEmpty {
+                    Button {
+                        model.onEvent(event: ParcelUiEventSearchWaybill(waybillNo: record.waybillNo))
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .accessibilityLabel("查询运单物流")
+                }
 
                 Button {
                     UIPasteboard.general.string = record.pickupCode
@@ -560,11 +660,26 @@ struct ParcelView: View {
         )
     }
 
+    private func openTaobaoAuth(isChallenge: Bool) {
+        if isChallenge {
+            authSheetItem = ParcelAuthSheetItem(
+                url: ParcelWebPolicy.shared.TAOBAO_IDENTITY_URL,
+                title: "淘宝安全验证"
+            )
+        } else {
+            authSheetItem = ParcelAuthSheetItem(
+                url: ParcelWebPolicy.shared.TAOBAO_LOGIN_URL,
+                title: "淘宝账号授权登录"
+            )
+        }
+    }
+
     private func handleLogoutIfNeeded(_ next: ParcelUiState) {
         guard case .content(let content) = onEnum(of: next),
               content.isLoggingOutOfficialSession,
               content.logoutRequestToken != 0 else { return }
         fallbackUrlItem = nil
+        authSheetItem = nil
         ParcelWebSessionStore.shared.requestLogoutCleanup(for: model, token: content.logoutRequestToken)
     }
 
@@ -607,43 +722,47 @@ struct ParcelView: View {
     }
 
     private func identityStatusBanner(_ state: ParcelUiStateContent) -> String {
-        if state.isLoggingOutOfficialSession { return "正在清除官方网页会话…" }
-        switch state.identityWebPhase {
-        case .ready:
-            return state.scanCodeVisible
-                ? "动态身份码已就绪 · 约 \(autoRefreshCountdown)s 后自动换码 · 已提亮，点击条码横屏放大"
-                : "动态身份码已加载 · 约 \(autoRefreshCountdown)s 后自动换码 · 点击条码可横屏放大"
+        if state.isLoggingOutOfficialSession { return "正在清除淘宝授权会话…" }
+        switch state.nativeIdentityPhase {
+        case .ready where state.nativeIdentity.isRenderable:
+            return "淘宝动态身份码已就绪 · \(state.nativeIdentity.remainingSeconds)s 后自动换码 · 已提亮"
         case .expired:
-            return state.identityWebMessage ?? "身份码已过期，请点击刷新获取新码"
+            return state.nativeIdentityMessage ?? "身份码已过期，已自动隐藏旧码，请点击刷新"
         case .loginRequired:
-            return state.identityWebMessage ?? "请在下方官方登录页完成淘宝授权（凭据不经由本应用保存）"
-        case .challengeRequired:
-            return state.identityWebMessage ?? "触发官方安全验证，请在下方完成后自动恢复"
-        case .error:
-            return state.identityWebMessage ?? "官方页面暂不可用，请重试或切换至取件码"
-        case .idle, .loading:
-            return "正在连接官方身份码页面…"
+            return state.nativeIdentityMessage ?? "登录淘宝后即可原生展示动态身份码，并自动同步待取包裹"
+        case .riskControlFallback:
+            return state.nativeIdentityMessage ?? "触发淘宝安全验证，完成后自动恢复原生展示"
+        case .errorFallback:
+            return state.nativeIdentityMessage ?? "网络连接异常，请检查网络后重试"
+        default:
+            return state.nativeIdentityMessage ?? "正在获取淘宝动态身份码…"
         }
     }
 
-    private func identityBannerColor(_ phase: ParcelWebSessionPhase) -> Color {
-        switch phase {
-        case .expired, .challengeRequired: UjsSemanticColors.warningTint
-        case .error: UjsSemanticColors.dangerTint
-        case .ready: .accentColor
-        case .idle, .loading: .secondary
-        case .loginRequired: .primary
+    private func identityBannerColor(_ state: ParcelUiStateContent) -> Color {
+        switch state.nativeIdentityPhase {
+        case .ready: return .accentColor
+        case .expired, .riskControlFallback: return UjsSemanticColors.warningTint
+        case .errorFallback: return UjsSemanticColors.dangerTint
+        case .loginRequired: return .primary
+        case .idle, .loading: return .secondary
         }
     }
 
-    private func officialParcelsSubtitle(_ phase: ParcelWebSessionPhase, message: String?) -> String {
-        switch phase {
-        case .ready: "已同步官方菜鸟/淘宝待取列表（含京东入站包裹）"
-        case .loginRequired: message ?? "展开后登录淘宝即可同步官方待取列表"
-        case .challengeRequired: message ?? "需要完成官方安全验证"
-        case .error: message ?? "官方列表暂不可用，可先使用下方本机取件码"
-        case .loading: "正在加载官方包裹列表…"
-        case .idle, .expired: "内嵌淘宝官方待取包裹，含京东等已入菜鸟驿站包裹"
+    private func officialParcelsSubtitle(_ state: ParcelUiStateContent) -> String {
+        switch state.officialSyncPhase {
+        case .syncing:
+            return state.officialSyncMessage ?? "正在自动提取待取包裹（含京东入站）…"
+        case .ready:
+            return state.officialSyncMessage ?? "已自动提取菜鸟驿站待取包裹（含京东入站）"
+        case .loginRequired:
+            return state.officialSyncMessage ?? "登录淘宝后将自动提取并原生展示待取包裹"
+        case .fallbackH5, .error:
+            return state.officialSyncMessage ?? "同步失败，请检查网络后点击右侧重试"
+        case .idle:
+            return state.hasNativeSession
+                ? "支持自动提取菜鸟驿站待取包裹（含京东入站）"
+                : "登录淘宝后自动提取待取包裹，无需再进网页"
         }
     }
 
@@ -668,6 +787,12 @@ private struct ParcelEditorItem: Identifiable {
         self.record = record
         self.id = record?.id ?? "new-\(UUID().uuidString)"
     }
+}
+
+private struct ParcelAuthSheetItem: Identifiable {
+    let id = UUID().uuidString
+    let url: String
+    let title: String
 }
 
 private struct ParcelFallbackUrlItem: Identifiable {

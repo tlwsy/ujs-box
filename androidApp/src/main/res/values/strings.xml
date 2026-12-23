@@ -52,6 +52,8 @@
     <string name="cd_restore_pending">恢复为待取件</string>
     <string name="cd_edit_parcel">编辑取件记录</string>
     <string name="cd_delete_parcel">删除取件记录</string>
+    <string name="cd_expand_identity_barcode">横屏放大动态身份码条形码</string>
+    <string name="cd_sync_official_parcels">同步官方待取包裹</string>
     <string name="widget_timetable_label">UJS Box 课表</string>
     <string name="widget_timetable_description">实时显示今日江大错峰课程、下节教室与晚间明日预告。</string>
 </resources>

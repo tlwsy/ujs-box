@@ -55,12 +55,17 @@ class ParcelScreenUiTest {
         }
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithText("查快递 / 添加运单").assertIsDisplayed()
+        composeRule.onNodeWithText("暂无待取件").assertIsDisplayed()
+
+        composeRule.onNodeWithText("身份码").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("淘宝身份码").assertIsDisplayed()
-        composeRule.onNodeWithText("菜鸟身份码").assertIsDisplayed()
+        composeRule.onNodeWithText("前往淘宝授权登录").assertIsDisplayed()
 
         composeRule.onNodeWithText("取件码").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("暂无本机待取件").assertIsDisplayed()
+        composeRule.onNodeWithText("暂无待取件").assertIsDisplayed()
 
         composeRule.runOnIdle {
             viewModel.onEvent(
@@ -74,7 +79,7 @@ class ParcelScreenUiTest {
 
         composeRule.onNodeWithText("标记已取").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("暂无本机待取件").assertIsDisplayed()
+        composeRule.onNodeWithText("暂无待取件").assertIsDisplayed()
         composeRule.onNodeWithText("已取历史 (1)").assertIsDisplayed()
 
         composeRule.runOnIdle {
@@ -93,5 +98,81 @@ class ParcelScreenUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("驿站取件维护中").assertIsDisplayed()
         composeRule.onNodeWithText("在隔离网页中打开官方页面").assertIsDisplayed()
+    }
+
+    @Test
+    fun parcelScreenRendersNativeBarcodeCountdownAndSyncedJdParcel() {
+        val now = System.currentTimeMillis()
+        val gateway = object : com.ujsbox.feature.parcel.ParcelNativeGateway {
+            override suspend fun hasSession(): Boolean = true
+            override suspend fun importSessionCookies(cookies: List<com.ujsbox.feature.parcel.ParcelSessionCookie>) = true
+            override suspend fun clearSession() = Unit
+            override suspend fun fetchIdentityCode() = com.ujsbox.feature.parcel.ParcelMtopResult.Success(
+                com.ujsbox.feature.parcel.NativeIdentityPayload("CN-TEST-987654321", now, now + 60_000L, 60),
+            )
+            override suspend fun fetchPendingParcels() = com.ujsbox.feature.parcel.ParcelMtopResult.Success(
+                listOf(
+                    com.ujsbox.feature.parcel.OfficialParcelItem(
+                        externalId = "ord-jd-ui-1",
+                        pickupCode = "5-2-9901",
+                        waybillNo = "JD1234567890",
+                        stationName = "江苏大学西山菜鸟驿站",
+                        courier = "京东物流",
+                        shelfOrLocker = "5号架",
+                        arrivedAtEpochMillis = now,
+                    ),
+                ),
+            )
+            override suspend fun searchWaybill(waybillNo: String) = com.ujsbox.feature.parcel.ParcelMtopResult.Success(
+                com.ujsbox.feature.parcel.WaybillSearchResult(
+                    waybillNo = waybillNo,
+                    courier = "京东物流",
+                    statusLabel = "派送中",
+                    autoTrackOnArrival = true,
+                    traces = listOf(
+                        com.ujsbox.feature.parcel.WaybillTraceNode(
+                            actionDesc = "派送中",
+                            formatTime = "12-23 15:00",
+                            detail = "快递员正在派送至江苏大学西山驿站",
+                        ),
+                    ),
+                ),
+            )
+        }
+        val entry = com.ujsbox.feature.parcel.ParcelModuleEntry(container.remoteConfigStore)
+        val driver = app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver(
+            app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver.IN_MEMORY,
+        )
+        com.ujsbox.core.storage.db.UjsBoxCache.Schema.create(driver)
+        val cache = com.ujsbox.core.storage.NamespacedCacheStore(driver)
+        val repo = com.ujsbox.feature.parcel.ParcelRepository(cache)
+        val viewModel = com.ujsbox.feature.parcel.ParcelViewModel(entry, repo, gateway)
+
+        try {
+            composeRule.setContent {
+                UjsBoxTheme(darkTheme = false, dynamicColor = false) {
+                    ParcelScreen(viewModel = viewModel)
+                }
+            }
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText("5-2-9901").assertIsDisplayed()
+            composeRule.onNodeWithText("官方同步").assertIsDisplayed()
+            composeRule.onAllNodesWithText("京东物流", substring = true).onFirst().assertIsDisplayed()
+
+            composeRule.runOnIdle {
+                viewModel.onEvent(ParcelUiEvent.SearchWaybill("JD9988776655"))
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("在途快递").assertIsDisplayed()
+            composeRule.onAllNodesWithText("派送中", substring = true).onFirst().assertIsDisplayed()
+
+            composeRule.onNodeWithText("身份码").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("淘宝动态身份码").assertIsDisplayed()
+            composeRule.onNodeWithText("横屏放大条码").assertIsDisplayed()
+        } finally {
+            cache.close()
+        }
     }
 }

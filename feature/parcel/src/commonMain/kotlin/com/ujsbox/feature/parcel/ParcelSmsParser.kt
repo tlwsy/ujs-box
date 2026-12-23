@@ -12,7 +12,7 @@ object ParcelSmsParser {
     private val segmented = Regex("""[A-Z0-9]{1,4}(?:-[A-Z0-9]{1,4})?-[A-Z0-9]{2,8}""")
     private val plain = Regex("[A-Z0-9]{4,8}")
     private val pickupInstruction = Regex("取件|提货|取货|领取")
-    private val stationCode = Regex("""(?:^|[\s，,：:【])([A-Za-z0-9]{1,3}-\d{1,3}-\d{2,5})(?=$|[\s】,，。]|取件|取货)""")
+    private val stationCode = Regex("""(?:^|[\s，,：:【（(])([A-Za-z0-9]{1,4}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,6})(?=$|[\s】）),，。]|取件|取货)""")
     private val locker = Regex("""([零〇一二两三四五六七八九十]{1,3}|\d{1,3})\s*号柜""")
     private val slot = Regex("""(\d{1,4}(?:-\d{1,4})?)\s*(?:号?格口|号?格子|号格)""")
     private val shelf = Regex("""(?:货架|架位)\s*[:：]?\s*([A-Za-z0-9]{1,4}(?:-[A-Za-z0-9]{1,4}){0,2})""")

@@ -99,6 +99,7 @@ class ParcelViewModelTest {
     }
 
     @Test fun webVisibilityRequiresActiveReadySource() {
+        vm.onEvent(SelectTab(ParcelTab.IDENTITY_CODE))
         vm.onEvent(ReportScanCodeVisibility(true))
         assertFalse(content.scanCodeVisible)
         vm.onEvent(ReportIdentityWebPhase(READY))
@@ -173,6 +174,7 @@ class ParcelViewModelTest {
     }
 
     @Test fun hidingIdentityRejectsLateVisibilityAndRequiresAFreshReadyReport() {
+        vm.onEvent(SelectTab(ParcelTab.IDENTITY_CODE))
         vm.onEvent(ReportIdentityWebPhase(READY))
         vm.onEvent(ReportScanCodeVisibility(true))
         assertTrue(content.scanCodeVisible)
@@ -252,8 +254,242 @@ class ParcelViewModelTest {
         )
         vm.onEvent(ReportIdentityWebPhase(ERROR, marker))
         val values = listOf(content, content.stationGroups.single(), vm.headline.value,
+            NativeIdentityCodeState(codeValue = marker, remainingSeconds = 40),
+            ParcelSessionCookie("cookie2", marker, ".taobao.com"),
+            SyncOfficialSessionCookies(listOf(ParcelSessionCookie("cookie2", marker, ".taobao.com"))),
             ParcelUiState.Maintenance(MaintenanceNotice(marker, marker, marker)),
             ParcelUiState.Error(DomainError.Unknown(marker)))
         (events + values).forEach { assertFalse(marker in it.toString()) }
+    }
+
+    private class FakeParcelNativeGateway(
+        var session: Boolean = false,
+        var identityResult: () -> ParcelMtopResult<NativeIdentityPayload> = {
+            ParcelMtopResult.SessionExpired("expired")
+        },
+        var parcelsResult: () -> ParcelMtopResult<List<OfficialParcelItem>> = {
+            ParcelMtopResult.Success(emptyList())
+        },
+        var waybillResult: (String) -> ParcelMtopResult<WaybillSearchResult?> = {
+            ParcelMtopResult.Success(null)
+        },
+    ) : ParcelNativeGateway {
+        var clearedCount = 0
+        override suspend fun hasSession(): Boolean = session
+        override suspend fun importSessionCookies(cookies: List<ParcelSessionCookie>): Boolean {
+            session = cookies.isNotEmpty()
+            return session
+        }
+        override suspend fun clearSession() {
+            clearedCount++
+            session = false
+        }
+        override suspend fun fetchIdentityCode(): ParcelMtopResult<NativeIdentityPayload> = identityResult()
+        override suspend fun fetchPendingParcels(): ParcelMtopResult<List<OfficialParcelItem>> = parcelsResult()
+        override suspend fun searchWaybill(waybillNo: String): ParcelMtopResult<WaybillSearchResult?> = waybillResult(waybillNo)
+    }
+
+    @Test fun nativeIdentityFetchesRendersWipesOnBackgroundAndFallsBackOnRiskControl() {
+        val gateway = FakeParcelNativeGateway(
+            session = true,
+            identityResult = {
+                ParcelMtopResult.Success(
+                    NativeIdentityPayload("CN-LIVE-123456", now, now + 60_000L, 60),
+                )
+            },
+            parcelsResult = {
+                ParcelMtopResult.Success(
+                    listOf(
+                        OfficialParcelItem("ord-jd-1", "2-1-8899", "JD12345678", "西山菜鸟驿站", "京东物流", "2号架", now - 49 * 3_600_000L),
+                    ),
+                )
+            },
+        )
+        val nativeVm = ParcelViewModel(entry, repository(), gateway, { now }, scope)
+        nativeVm.onEvent(SelectTab(ParcelTab.IDENTITY_CODE))
+        val state1 = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertEquals(ParcelIdentityDisplayMode.NATIVE, state1.identityDisplayMode)
+        assertEquals(ParcelNativeIdentityPhase.READY, state1.nativeIdentityPhase)
+        assertEquals("CN-LIVE-123456", state1.nativeIdentity.codeValue)
+        assertTrue(state1.nativeIdentity.isRenderable)
+        assertTrue(state1.scanCodeVisible)
+        assertEquals(1, state1.pendingCount)
+        assertEquals(ParcelRecordSource.OFFICIAL_SYNC, state1.pendingParcels.single().source)
+        assertEquals(ParcelOverdueLevel.SOON, state1.pendingParcels.single().overdueLevel)
+        assertFalse(state1.toString().contains("CN-LIVE-123456"))
+
+        // Backgrounding MUST wipe live identity code immediately so snapshots never leak it.
+        nativeVm.onEvent(SetIdentityForegroundActive(false))
+        val bg = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertEquals("", bg.nativeIdentity.codeValue)
+        assertFalse(bg.scanCodeVisible)
+
+        // Risk control on direct MTOP first triggers silent in-origin lib-mtop extraction;
+        // if silent extraction also reports risk control, native UI shows explicit verification prompt.
+        gateway.identityResult = { ParcelMtopResult.RiskControlRequired("检测到安全验证") }
+        nativeVm.onEvent(SetIdentityForegroundActive(true))
+        val silentReq = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertEquals(ParcelIdentityDisplayMode.NATIVE, silentReq.identityDisplayMode)
+        assertTrue(silentReq.silentIdentityExtractionToken > 0L)
+
+        // When silent extraction succeeds, native barcode renders directly without any webpage!
+        nativeVm.onEvent(
+            ReportSilentIdentityResult(
+                token = silentReq.silentIdentityExtractionToken,
+                rawMtopJson = """{"ret":["SUCCESS::调用成功"],"data":{"identityCode":"CN-SILENT-8899","validTime":50}}""",
+            ),
+        )
+        val recovered = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertEquals(ParcelNativeIdentityPhase.READY, recovered.nativeIdentityPhase)
+        assertEquals("CN-SILENT-8899", recovered.nativeIdentity.codeValue)
+        assertTrue(recovered.scanCodeVisible)
+
+        // If silent extraction ALSO reports risk control, show verification prompt (still native-only mode).
+        nativeVm.onEvent(RefreshNativeIdentity)
+        val req2 = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        nativeVm.onEvent(ReportSilentIdentityResult(req2.silentIdentityExtractionToken, failure = ParcelSilentExtractFailure.RISK_CONTROL))
+        val riskState = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertEquals(ParcelIdentityDisplayMode.NATIVE, riskState.identityDisplayMode)
+        assertEquals(ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK, riskState.nativeIdentityPhase)
+        assertEquals("", riskState.nativeIdentity.codeValue)
+        assertFalse(riskState.scanCodeVisible)
+    }
+
+    @Test fun silentParcelExtractionPopulatesNativeListWhenDirectMtopFails() {
+        val gateway = FakeParcelNativeGateway(
+            session = true,
+            identityResult = {
+                ParcelMtopResult.Success(NativeIdentityPayload("CN-LIVE-111", now, now + 60_000L, 60))
+            },
+            parcelsResult = { ParcelMtopResult.TransientFailure("direct blocked") },
+        )
+        val nativeVm = ParcelViewModel(entry, repository(), gateway, { now }, scope)
+        val pending = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertTrue(pending.silentParcelsExtractionToken > 0L)
+
+        nativeVm.onEvent(
+            ReportSilentParcelsResult(
+                token = pending.silentParcelsExtractionToken,
+                rawMtopJson = """{"ret":["SUCCESS::调用成功"],"data":{"multiStationPackageList":[{"stationInfo":{"stationName":"江苏大学西山驿站"},"certainPkgList":[{"pkgType":"normal","pickupCode":"7-1-3022","waybillNo":"JD887766","staOrderCode":"ORD-JD-7","collectionTime":$now,"status":3}]}]}}""",
+            ),
+        )
+        val synced = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertEquals(ParcelOfficialSyncPhase.READY, synced.officialSyncPhase)
+        assertEquals(1, synced.pendingCount)
+        assertEquals("7-1-3022", synced.pendingParcels.single().pickupCode)
+        assertEquals("京东物流", synced.pendingParcels.single().courier)
+    }
+
+    @Test fun expiredNativeIdentityPayloadIsNeverRendered() {
+        val gateway = FakeParcelNativeGateway(
+            session = true,
+            identityResult = {
+                ParcelMtopResult.Success(
+                    NativeIdentityPayload("STALE-CODE", now - 70_000L, now - 1_000L, 60),
+                )
+            },
+        )
+        val nativeVm = ParcelViewModel(entry, repository(), gateway, { now }, scope)
+        nativeVm.onEvent(SelectTab(ParcelTab.IDENTITY_CODE))
+        val state = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertEquals(ParcelNativeIdentityPhase.EXPIRED, state.nativeIdentityPhase)
+        assertEquals("", state.nativeIdentity.codeValue)
+        assertFalse(state.nativeIdentity.isRenderable)
+        assertFalse(state.scanCodeVisible)
+    }
+
+    @Test fun cookieSyncSwitchesToNativeAndLogoutClearsOfficialParcelsOnly() {
+        val repo = repository()
+        val gateway = FakeParcelNativeGateway(
+            session = false,
+            identityResult = {
+                ParcelMtopResult.Success(NativeIdentityPayload("CN-FRESH-7788", now, now + 60_000L, 60))
+            },
+            parcelsResult = {
+                ParcelMtopResult.Success(
+                    listOf(OfficialParcelItem("ord-1", "6-3-1024", "YT1122", "东山驿站", "圆通速递", "6号架", now)),
+                )
+            },
+        )
+        val nativeVm = ParcelViewModel(entry, repo, gateway, { now }, scope)
+        // Add a local manual record first. Native-only flow starts in NATIVE + LOGIN_REQUIRED.
+        nativeVm.onEvent(AddManualParcel("1-1-0001", "三江驿站", "顺丰速运", "1号架", ""))
+        val initial = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertEquals(ParcelIdentityDisplayMode.NATIVE, initial.identityDisplayMode)
+        assertEquals(ParcelNativeIdentityPhase.LOGIN_REQUIRED, initial.nativeIdentityPhase)
+
+        // Importing Taobao cookies from isolated login modal immediately fetches native identity and parcels.
+        nativeVm.onEvent(SelectTab(ParcelTab.IDENTITY_CODE))
+        nativeVm.onEvent(SyncOfficialSessionCookies(listOf(ParcelSessionCookie("unb", "12345", ".taobao.com"))))
+        val afterSync = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertEquals(ParcelIdentityDisplayMode.NATIVE, afterSync.identityDisplayMode)
+        assertEquals("CN-FRESH-7788", afterSync.nativeIdentity.codeValue)
+        assertEquals(2, afterSync.pendingCount)
+
+        // Logout clears gateway cookies and official synced parcels while preserving local manual records.
+        nativeVm.onEvent(RequestLogoutOfficialSession)
+        val token = (nativeVm.state.value as ParcelUiState.Content).logoutRequestToken
+        nativeVm.onEvent(CompleteLogoutOfficialSession(token, true))
+        val afterLogout = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertEquals(1, gateway.clearedCount)
+        assertFalse(afterLogout.hasNativeSession)
+        assertEquals(ParcelIdentityDisplayMode.NATIVE, afterLogout.identityDisplayMode)
+        assertEquals(ParcelNativeIdentityPhase.LOGIN_REQUIRED, afterLogout.nativeIdentityPhase)
+        assertEquals(1, afterLogout.pendingCount)
+        assertEquals("1-1-0001", afterLogout.pendingParcels.single().pickupCode)
+    }
+
+    @Test fun waybillSearchAutoAddsInTransitAndUpgradesToPendingOnArrival() {
+        val repo = repository()
+        var arrived = false
+        val gateway = FakeParcelNativeGateway(
+            session = true,
+            waybillResult = { wb ->
+                if (!arrived) {
+                    ParcelMtopResult.Success(
+                        WaybillSearchResult(
+                            waybillNo = wb,
+                            courier = "京东物流",
+                            statusLabel = "派送中",
+                            traces = listOf(WaybillTraceNode("派送中", "12-23 14:00", "正在派送至江苏大学")),
+                        ),
+                    )
+                } else {
+                    ParcelMtopResult.Success(
+                        WaybillSearchResult(
+                            waybillNo = wb,
+                            courier = "京东物流",
+                            statusLabel = "已到达驿站 · 待取件",
+                            stationParcel = OfficialParcelItem(
+                                externalId = "ord-jd-arrived",
+                                pickupCode = "8-2-3044",
+                                waybillNo = wb,
+                                stationName = "江苏大学西山菜鸟驿站",
+                                courier = "京东物流",
+                                shelfOrLocker = "8号架",
+                                arrivedAtEpochMillis = now,
+                            ),
+                        ),
+                    )
+                }
+            },
+        )
+        val nativeVm = ParcelViewModel(entry, repo, gateway, { now }, scope)
+        nativeVm.onEvent(SearchWaybill("JD0274468459819"))
+        val inTransitState = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertEquals(ParcelTab.PICKUP_CODES, inTransitState.activeTab)
+        assertEquals(0, inTransitState.pendingCount)
+        assertEquals(1, inTransitState.inTransitCount)
+        assertEquals("JD0274468459819", inTransitState.inTransitParcels.single().waybillNo)
+        assertEquals("派送中", inTransitState.inTransitParcels.single().transitStatusLabel)
+
+        // When the same waybill arrives at the station, re-querying upgrades it in place to PENDING with pickup code.
+        arrived = true
+        nativeVm.onEvent(SearchWaybill("JD0274468459819"))
+        val arrivedState = assertIs<ParcelUiState.Content>(nativeVm.state.value)
+        assertEquals(0, arrivedState.inTransitCount)
+        assertEquals(1, arrivedState.pendingCount)
+        assertEquals("8-2-3044", arrivedState.pendingParcels.single().pickupCode)
+        assertEquals(ParcelRecordSource.WAYBILL_SEARCH, arrivedState.pendingParcels.single().source)
     }
 }

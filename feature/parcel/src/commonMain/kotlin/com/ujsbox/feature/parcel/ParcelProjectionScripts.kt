@@ -168,14 +168,240 @@ object ParcelProjectionScripts {
             style.id='ujs-parcel-style';
             document.head.appendChild(style);
           }
-          style.textContent=`
-            :root {color-scheme:${if (dark) "dark" else "light"};}
-            body { margin:0; background:Canvas !important; color:CanvasText !important; }
-            [class*="identity-card" i],[class*="identityCard" i],[class*="parcel-card" i],[class*="package-card" i] {
-              background-color:Canvas !important; color:CanvasText !important; border-radius:16px;
+            style.textContent=`
+              :root {color-scheme:${if (dark) "dark" else "light"};}
+              body { margin:0; background:Canvas !important; color:CanvasText !important; }
+              [class*="identity-card" i],[class*="identityCard" i],[class*="parcel-card" i],[class*="package-card" i] {
+                background-color:Canvas !important; color:CanvasText !important; border-radius:16px;
+              }
+            `;
+            $project
+          })()
+      """.trimIndent()
+
+    /**
+     * Triggers an in-origin `lib-mtop` identity code request inside the isolated offscreen Taobao WebView
+     * when direct HTTP hits WAF/baxia checks. Result is polled via [POLL_SILENT_IDENTITY_SCRIPT].
+     */
+    val START_SILENT_IDENTITY_EXTRACT_SCRIPT: String = """
+        (function(){
+          'use strict';
+          if (window!==window.top || !/(^|\.)taobao\.com$/i.test(location.hostname)) {
+            window.__ujsSilentId = JSON.stringify({status:'error'});
+            return 'dispatched';
+          }
+          window.__ujsSilentId = JSON.stringify({status:'pending'});
+          function ensureMtop(cb) {
+            if (window.lib && window.lib.mtop) return cb(window.lib.mtop);
+            var existing = document.getElementById('ujs-silent-mtop');
+            if (existing) {
+              var tries = 0;
+              var timer = setInterval(function(){
+                tries++;
+                if (window.lib && window.lib.mtop) { clearInterval(timer); cb(window.lib.mtop); }
+                else if (tries > 40) { clearInterval(timer); window.__ujsSilentId = JSON.stringify({status:'error'}); }
+              }, 150);
+              return;
             }
-          `;
-          $project
+            var s = document.createElement('script');
+            s.id = 'ujs-silent-mtop';
+            s.src = 'https://g.alicdn.com/mtb/lib-mtop/2.7.3/mtop.js';
+            s.onload = function(){
+              if (window.lib && window.lib.mtop) cb(window.lib.mtop);
+              else window.__ujsSilentId = JSON.stringify({status:'error'});
+            };
+            s.onerror = function(){ window.__ujsSilentId = JSON.stringify({status:'error'}); };
+            (document.head || document.documentElement).appendChild(s);
+          }
+          ensureMtop(function(mtop){
+            try {
+              mtop.config.subDomain = 'm';
+              mtop.request({
+                api: 'mtop.cainiao.pickup.identity.getIdentityMessage',
+                v: '1.0',
+                H5Request: true,
+                valueType: 'original',
+                data: { stationType: 'XY' },
+                ext_headers: {
+                  miniappSrc: 'ST',
+                  asac: '2A24C032ASAUX2BUE25HHF',
+                  productType: 'XY',
+                  sourceUrl: location.href
+                }
+              }).then(function(res){
+                window.__ujsSilentId = JSON.stringify({status:'ok', payload: res});
+              }, function(err){
+                window.__ujsSilentId = JSON.stringify({status:'ok', payload: err || {}});
+              });
+            } catch (e) {
+              window.__ujsSilentId = JSON.stringify({status:'error'});
+            }
+          });
+          return 'dispatched';
         })()
     """.trimIndent()
+
+    val POLL_SILENT_IDENTITY_SCRIPT: String = "(function(){return window.__ujsSilentId || '';})()"
+
+    /**
+     * Triggers in-origin `lib-mtop` pending parcel queries (including JD stocked at Cainiao stations)
+     * inside the isolated offscreen Taobao WebView. Result is polled via [POLL_SILENT_PARCELS_SCRIPT].
+     */
+    val START_SILENT_PARCELS_EXTRACT_SCRIPT: String = """
+        (function(){
+          'use strict';
+          if (window!==window.top || !/(^|\.)taobao\.com$/i.test(location.hostname)) {
+            window.__ujsSilentPkgs = JSON.stringify({status:'error'});
+            return 'dispatched';
+          }
+          window.__ujsSilentPkgs = JSON.stringify({status:'pending'});
+          function ensureMtop(cb) {
+            if (window.lib && window.lib.mtop) return cb(window.lib.mtop);
+            var s = document.getElementById('ujs-silent-mtop');
+            if (s) {
+              var tries = 0;
+              var timer = setInterval(function(){
+                tries++;
+                if (window.lib && window.lib.mtop) { clearInterval(timer); cb(window.lib.mtop); }
+                else if (tries > 40) { clearInterval(timer); window.__ujsSilentPkgs = JSON.stringify({status:'error'}); }
+              }, 150);
+              return;
+            }
+            s = document.createElement('script');
+            s.id = 'ujs-silent-mtop';
+            s.src = 'https://g.alicdn.com/mtb/lib-mtop/2.7.3/mtop.js';
+            s.onload = function(){
+              if (window.lib && window.lib.mtop) cb(window.lib.mtop);
+              else window.__ujsSilentPkgs = JSON.stringify({status:'error'});
+            };
+            s.onerror = function(){ window.__ujsSilentPkgs = JSON.stringify({status:'error'}); };
+            (document.head || document.documentElement).appendChild(s);
+          }
+          ensureMtop(function(mtop){
+            try {
+              mtop.config.subDomain = 'm';
+              var hdrs = {
+                miniappSrc: 'ST',
+                asac: '2A24C032ASAUX2BUE25HHF',
+                productType: 'XY',
+                sourceUrl: location.href
+              };
+              mtop.request({
+                api: 'mtop.cainiao.pickup.plus.queryMultiStaPackages4Xy',
+                v: '1.0',
+                H5Request: true,
+                valueType: 'original',
+                data: { productType: 'XY', bizVersion: '5.2', stationType: 'XY', stationCode: '' },
+                ext_headers: hdrs
+              }).then(function(res){
+                window.__ujsSilentPkgs = JSON.stringify({status:'ok', payload: res});
+              }, function(primaryErr){
+                var retText = JSON.stringify(primaryErr && primaryErr.ret || '');
+                if (/SESSION_EXPIRED|RGV587|PUNISH|BAXIA|VALIDATE/i.test(retText)) {
+                  window.__ujsSilentPkgs = JSON.stringify({status:'ok', payload: primaryErr || {}});
+                  return;
+                }
+                mtop.request({
+                  api: 'mtop.cainiao.pickup.xiaoyuan.queryMultisitePkgs',
+                  v: '1.0',
+                  H5Request: true,
+                  valueType: 'original',
+                  data: { pageSize: 50, pageNum: 1, source: 'ST', stationType: 'XY', stVersion: '1.1' },
+                  ext_headers: hdrs
+                }).then(function(res2){
+                  window.__ujsSilentPkgs = JSON.stringify({status:'ok', payload: res2});
+                }, function(err2){
+                  window.__ujsSilentPkgs = JSON.stringify({status:'ok', payload: err2 || {}});
+                });
+              });
+            } catch (e) {
+              window.__ujsSilentPkgs = JSON.stringify({status:'error'});
+            }
+          });
+          return 'dispatched';
+        })()
+    """.trimIndent()
+
+    val POLL_SILENT_PARCELS_SCRIPT: String = "(function(){return window.__ujsSilentPkgs || '';})()"
+
+    /**
+     * Triggers an in-origin `lib-mtop` waybill lookup (`queryMultisiteWaybill`) inside the isolated
+     * offscreen Taobao WebView when direct HTTP hits WAF/baxia checks.
+     */
+    fun buildSilentWaybillExtractScript(rawWaybillNo: String): String {
+        val safeWaybill = ParcelWaybillParser.extractWaybillNo(rawWaybillNo)
+            .filter { it.isLetterOrDigit() || it == '-' }
+            .take(32)
+        if (safeWaybill.isEmpty()) {
+            return "(function(){window.__ujsSilentWaybill = JSON.stringify({status:'error'}); return 'dispatched';})()"
+        }
+        return """
+            (function(){
+              'use strict';
+              if (window!==window.top || !/(^|\.)taobao\.com$/i.test(location.hostname)) {
+                window.__ujsSilentWaybill = JSON.stringify({status:'error'});
+                return 'dispatched';
+              }
+              window.__ujsSilentWaybill = JSON.stringify({status:'pending'});
+              function ensureMtop(cb) {
+                if (window.lib && window.lib.mtop) return cb(window.lib.mtop);
+                var s = document.getElementById('ujs-silent-mtop');
+                if (s) {
+                  var tries = 0;
+                  var timer = setInterval(function(){
+                    tries++;
+                    if (window.lib && window.lib.mtop) { clearInterval(timer); cb(window.lib.mtop); }
+                    else if (tries > 40) { clearInterval(timer); window.__ujsSilentWaybill = JSON.stringify({status:'error'}); }
+                  }, 150);
+                  return;
+                }
+                s = document.createElement('script');
+                s.id = 'ujs-silent-mtop';
+                s.src = 'https://g.alicdn.com/mtb/lib-mtop/2.7.3/mtop.js';
+                s.onload = function(){
+                  if (window.lib && window.lib.mtop) cb(window.lib.mtop);
+                  else window.__ujsSilentWaybill = JSON.stringify({status:'error'});
+                };
+                s.onerror = function(){ window.__ujsSilentWaybill = JSON.stringify({status:'error'}); };
+                (document.head || document.documentElement).appendChild(s);
+              }
+              ensureMtop(function(mtop){
+                try {
+                  mtop.config.subDomain = 'm';
+                  mtop.request({
+                    api: 'mtop.cainiao.pickup.xiaoyuan.queryMultisiteWaybill',
+                    v: '1.0',
+                    H5Request: true,
+                    valueType: 'original',
+                    data: {
+                      searchTypes: '["03"]',
+                      searchValue: '$safeWaybill',
+                      source: 'XY',
+                      stationType: 'XY',
+                      stVersion: '1.1',
+                      searchFrom: 'SY',
+                      bizVersion: '4.0',
+                      terminal: 'ST'
+                    },
+                    ext_headers: {
+                      miniappSrc: 'ST',
+                      asac: '2A24C032ASAUX2BUE25HHF',
+                      productType: 'XY',
+                      sourceUrl: location.href
+                    }
+                  }).then(function(res){
+                    window.__ujsSilentWaybill = JSON.stringify({status:'ok', payload: res});
+                  }, function(err){
+                    window.__ujsSilentWaybill = JSON.stringify({status:'ok', payload: err || {}});
+                  });
+                } catch (e) {
+                  window.__ujsSilentWaybill = JSON.stringify({status:'error'});
+                }
+              });
+              return 'dispatched';
+            })()
+        """.trimIndent()
+    }
+
+    val POLL_SILENT_WAYBILL_SCRIPT: String = "(function(){return window.__ujsSilentWaybill || '';})()"
 }

@@ -3,19 +3,19 @@ package com.ujsbox.app.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
 import android.view.WindowManager
 import android.widget.Toast
+import com.ujsbox.app.BuildConfig
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,7 +25,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,7 +41,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,16 +64,18 @@ import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.core.common.MaintenanceNotice
-import com.ujsbox.feature.parcel.ParcelIdentitySource
+import com.ujsbox.feature.parcel.ParcelIdentityDisplayMode
+import com.ujsbox.feature.parcel.ParcelNativeIdentityPhase
+import com.ujsbox.feature.parcel.ParcelOfficialSyncPhase
 import com.ujsbox.feature.parcel.ParcelOverdueLevel
 import com.ujsbox.feature.parcel.ParcelRecord
+import com.ujsbox.feature.parcel.ParcelRecordSource
 import com.ujsbox.feature.parcel.ParcelTab
 import com.ujsbox.feature.parcel.ParcelUiEvent
 import com.ujsbox.feature.parcel.ParcelUiState
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.parcel.ParcelWebPolicy
 import com.ujsbox.feature.parcel.ParcelWebSessionPhase
-import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -93,6 +93,7 @@ internal fun ParcelScreen(
     var editorTarget by remember { mutableStateOf<ParcelEditorMode?>(null) }
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showClearPickedUpDialog by remember { mutableStateOf(false) }
+    var authDialogTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var fallbackWebUrl by remember { mutableStateOf<String?>(null) }
     var isScreenResumed by remember { mutableStateOf(true) }
 
@@ -100,11 +101,17 @@ internal fun ParcelScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { isScreenResumed = false }
 
     val contentState = state as? ParcelUiState.Content
-    val shouldProtectIdentityWindow = contentState != null &&
+    val isOnIdentityTab = contentState != null &&
         contentState.activeTab == ParcelTab.IDENTITY_CODE &&
         !contentState.isLoggingOutOfficialSession
-    val identityForegroundActive = shouldProtectIdentityWindow && isScreenResumed
-    val shouldBoostBrightness = shouldProtectIdentityWindow && contentState.scanCodeVisible
+    val isDisplayingIdentityCode = isOnIdentityTab && (
+        (contentState.identityDisplayMode == ParcelIdentityDisplayMode.NATIVE &&
+            (contentState.nativeIdentity.isRenderable || contentState.nativeIdentityPhase == ParcelNativeIdentityPhase.READY)) ||
+            (contentState.identityDisplayMode == ParcelIdentityDisplayMode.H5_FALLBACK &&
+                (contentState.identityWebPhase == ParcelWebSessionPhase.READY || contentState.scanCodeVisible))
+        )
+    val identityForegroundActive = isOnIdentityTab && isScreenResumed
+    val shouldBoostBrightness = isDisplayingIdentityCode && contentState.scanCodeVisible
 
     // Keep shared ViewModel synchronized with identity foreground lifecycle per docs/parcel-m2-contracts.md.
     LaunchedEffect(viewModel, identityForegroundActive) {
@@ -117,7 +124,7 @@ internal fun ParcelScreen(
     }
 
     ParcelWindowProtectionEffect(
-        secureEnabled = shouldProtectIdentityWindow,
+        secureEnabled = isDisplayingIdentityCode,
         boostBrightness = shouldBoostBrightness,
     )
 
@@ -126,7 +133,27 @@ internal fun ParcelScreen(
         val current = contentState ?: return@LaunchedEffect
         if (!current.isLoggingOutOfficialSession || current.logoutRequestToken == 0L) return@LaunchedEffect
         fallbackWebUrl = null
+        authDialogTarget = null
         ParcelWebSessionCoordinator.requestLogoutCleanup(viewModel, current.logoutRequestToken)
+    }
+
+    // Silent in-origin lib-mtop extraction fallback (never shows a webpage to the user).
+    if (contentState != null && !contentState.isLoggingOutOfficialSession) {
+        ParcelSilentExtractorEffect(
+            identityToken = contentState.silentIdentityExtractionToken,
+            parcelsToken = contentState.silentParcelsExtractionToken,
+            waybillToken = contentState.silentWaybillExtractionToken,
+            waybillQuery = contentState.silentWaybillQuery,
+            onIdentityResult = { token, payload, failure ->
+                viewModel.onEvent(ParcelUiEvent.ReportSilentIdentityResult(token, payload, failure))
+            },
+            onParcelsResult = { token, payload, failure ->
+                viewModel.onEvent(ParcelUiEvent.ReportSilentParcelsResult(token, payload, failure))
+            },
+            onWaybillResult = { token, payload, failure ->
+                viewModel.onEvent(ParcelUiEvent.ReportSilentWaybillResult(token, payload, failure))
+            },
+        )
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -145,8 +172,14 @@ internal fun ParcelScreen(
 
             is ParcelUiState.Content -> ParcelContentPane(
                 state = current,
-                isScreenResumed = isScreenResumed,
                 onEvent = viewModel::onEvent,
+                onOpenTaobaoAuth = { isChallenge ->
+                    authDialogTarget = if (isChallenge) {
+                        ParcelWebPolicy.TAOBAO_IDENTITY_URL to "淘宝安全验证"
+                    } else {
+                        ParcelWebPolicy.TAOBAO_LOGIN_URL to "淘宝账号授权登录"
+                    }
+                },
                 onOpenSmsImport = { showSmsImportSheet = true },
                 onOpenAddManual = { editorTarget = ParcelEditorMode.Add },
                 onEditRecord = { editorTarget = ParcelEditorMode.Edit(it) },
@@ -155,6 +188,10 @@ internal fun ParcelScreen(
                 onCopyCode = { code ->
                     copyPlainText(context, "UJSBoxPickupCode", code)
                     Toast.makeText(context, "已复制取件码", Toast.LENGTH_SHORT).show()
+                },
+                onCopyText = { text, toastMessage ->
+                    copyPlainText(context, "UJSBoxParcelText", text)
+                    Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
                 },
             )
         }
@@ -258,6 +295,17 @@ internal fun ParcelScreen(
         )
     }
 
+    authDialogTarget?.let { (authUrl, authTitle) ->
+        ParcelTaobaoAuthDialog(
+            initialUrl = authUrl,
+            title = authTitle,
+            onAuthenticated = { cookies ->
+                viewModel.onEvent(ParcelUiEvent.SyncOfficialSessionCookies(cookies))
+            },
+            onDismiss = { authDialogTarget = null },
+        )
+    }
+
     fallbackWebUrl?.let { url ->
         ParcelIsolatedFallbackDialog(
             url = url,
@@ -334,14 +382,15 @@ private fun ParcelMaintenancePane(
 @Composable
 private fun ParcelContentPane(
     state: ParcelUiState.Content,
-    isScreenResumed: Boolean,
     onEvent: (ParcelUiEvent) -> Unit,
+    onOpenTaobaoAuth: (Boolean) -> Unit,
     onOpenSmsImport: () -> Unit,
     onOpenAddManual: () -> Unit,
     onEditRecord: (ParcelRecord) -> Unit,
     onConfirmLogout: () -> Unit,
     onConfirmClearPickedUp: () -> Unit,
     onCopyCode: (String) -> Unit,
+    onCopyText: (String, String) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         SingleChoiceSegmentedButtonRow(
@@ -350,21 +399,22 @@ private fun ParcelContentPane(
                 .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
         ) {
             SegmentedButton(
-                selected = state.activeTab == ParcelTab.IDENTITY_CODE,
-                onClick = { onEvent(ParcelUiEvent.SelectTab(ParcelTab.IDENTITY_CODE)) },
+                selected = state.activeTab == ParcelTab.PICKUP_CODES,
+                onClick = { onEvent(ParcelUiEvent.SelectTab(ParcelTab.PICKUP_CODES)) },
                 shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                 modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
             ) {
-                Text("身份码")
+                val totalActive = state.pendingCount + state.inTransitCount
+                val label = if (totalActive > 0) "取件码 ($totalActive)" else "取件码"
+                Text(label, style = MaterialTheme.typography.labelLarge.tabularNumbers(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             SegmentedButton(
-                selected = state.activeTab == ParcelTab.PICKUP_CODES,
-                onClick = { onEvent(ParcelUiEvent.SelectTab(ParcelTab.PICKUP_CODES)) },
+                selected = state.activeTab == ParcelTab.IDENTITY_CODE,
+                onClick = { onEvent(ParcelUiEvent.SelectTab(ParcelTab.IDENTITY_CODE)) },
                 shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                 modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
             ) {
-                val label = if (state.pendingCount > 0) "取件码 (${state.pendingCount})" else "取件码"
-                Text(label, style = MaterialTheme.typography.labelLarge.tabularNumbers())
+                Text("身份码", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -403,55 +453,39 @@ private fun ParcelContentPane(
         }
 
         when (state.activeTab) {
-            ParcelTab.IDENTITY_CODE -> ParcelIdentityTabPane(
-                state = state,
-                isScreenResumed = isScreenResumed,
-                onEvent = onEvent,
-                onConfirmLogout = onConfirmLogout,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
             ParcelTab.PICKUP_CODES -> ParcelPickupCodesTabPane(
                 state = state,
                 onEvent = onEvent,
+                onOpenTaobaoAuth = onOpenTaobaoAuth,
                 onOpenSmsImport = onOpenSmsImport,
                 onOpenAddManual = onOpenAddManual,
                 onEditRecord = onEditRecord,
                 onConfirmClearPickedUp = onConfirmClearPickedUp,
                 onCopyCode = onCopyCode,
+                onCopyText = onCopyText,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+            ParcelTab.IDENTITY_CODE -> ParcelIdentityTabPane(
+                state = state,
+                onEvent = onEvent,
+                onOpenTaobaoAuth = onOpenTaobaoAuth,
+                onConfirmLogout = onConfirmLogout,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
         }
     }
 }
 
-private const val IDENTITY_AUTO_REFRESH_SECONDS = 60
-
 @Composable
 private fun ParcelIdentityTabPane(
     state: ParcelUiState.Content,
-    isScreenResumed: Boolean,
     onEvent: (ParcelUiEvent) -> Unit,
+    onOpenTaobaoAuth: (Boolean) -> Unit,
     onConfirmLogout: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var refreshToken by remember { mutableIntStateOf(0) }
-    var autoRefreshCountdown by remember { mutableIntStateOf(IDENTITY_AUTO_REFRESH_SECONDS) }
     val semantic = LocalUjsSemanticColors.current
-
-    // Trigger official in-page refresh button periodically while foregrounded & READY (never runs in background).
-    val autoRefreshEnabled = isScreenResumed &&
-        state.activeTab == ParcelTab.IDENTITY_CODE &&
-        state.identityWebPhase == ParcelWebSessionPhase.READY &&
-        !state.isLoggingOutOfficialSession
-    LaunchedEffect(autoRefreshEnabled, state.identitySource, refreshToken) {
-        autoRefreshCountdown = IDENTITY_AUTO_REFRESH_SECONDS
-        if (!autoRefreshEnabled) return@LaunchedEffect
-        while (autoRefreshCountdown > 0) {
-            delay(1_000L)
-            autoRefreshCountdown -= 1
-        }
-        refreshToken += 1
-    }
+    val isChallenge = state.nativeIdentityPhase == ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK
 
     Column(
         modifier = modifier.padding(horizontal = UjsSpacing.lg),
@@ -462,27 +496,23 @@ private fun ParcelIdentityTabPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
         ) {
-            FilterChip(
-                selected = state.identitySource == ParcelIdentitySource.TAOBAO,
-                onClick = { onEvent(ParcelUiEvent.SelectIdentitySource(ParcelIdentitySource.TAOBAO)) },
-                label = { Text("淘宝身份码") },
-                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
-            )
-            FilterChip(
-                selected = state.identitySource == ParcelIdentitySource.CAINIAO,
-                onClick = { onEvent(ParcelUiEvent.SelectIdentitySource(ParcelIdentitySource.CAINIAO)) },
-                label = { Text("菜鸟身份码") },
-                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            Text(
+                text = "淘宝身份码",
+                style = MaterialTheme.typography.titleMedium,
             )
             Spacer(Modifier.weight(1f))
-            IconButton(
-                onClick = { refreshToken += 1 },
-                enabled = !state.isLoggingOutOfficialSession,
-                modifier = Modifier.size(UjsTouchTarget.minimum),
-            ) {
-                Icon(painterResource(R.drawable.ic_refresh), stringResource(R.string.cd_refresh))
+            if (state.hasNativeSession) {
+                IconButton(
+                    onClick = { onEvent(ParcelUiEvent.RefreshNativeIdentity) },
+                    enabled = !state.isLoggingOutOfficialSession,
+                    modifier = Modifier.size(UjsTouchTarget.minimum),
+                ) {
+                    Icon(painterResource(R.drawable.ic_refresh), stringResource(R.string.cd_refresh))
+                }
             }
-            if (state.hasOfficialSessionHint || state.identityWebPhase == ParcelWebSessionPhase.READY) {
+            if (state.hasNativeSession || state.hasOfficialSessionHint ||
+                state.nativeIdentityPhase == ParcelNativeIdentityPhase.READY
+            ) {
                 IconButton(
                     onClick = onConfirmLogout,
                     enabled = !state.isLoggingOutOfficialSession,
@@ -494,31 +524,33 @@ private fun ParcelIdentityTabPane(
         }
 
         val bannerText = when {
-            state.isLoggingOutOfficialSession -> "正在清除官方网页会话…"
-            state.identityWebPhase == ParcelWebSessionPhase.READY && state.scanCodeVisible ->
-                "动态身份码已就绪 · 约 ${autoRefreshCountdown}s 后自动换码 · 已提亮，点击条码横屏放大"
-            state.identityWebPhase == ParcelWebSessionPhase.READY ->
-                "动态身份码已加载 · 约 ${autoRefreshCountdown}s 后自动换码 · 点击条码可横屏放大"
-            state.identityWebPhase == ParcelWebSessionPhase.EXPIRED ->
-                state.identityWebMessage ?: "身份码已过期，请点击右上角刷新"
-            state.identityWebPhase == ParcelWebSessionPhase.LOGIN_REQUIRED ->
-                state.identityWebMessage ?: "请在下方官方登录页完成淘宝授权（凭据不经由本应用保存）"
-            state.identityWebPhase == ParcelWebSessionPhase.CHALLENGE_REQUIRED ->
-                state.identityWebMessage ?: "触发官方安全验证，请在下方完成后自动恢复"
-            state.identityWebPhase == ParcelWebSessionPhase.ERROR ->
-                state.identityWebMessage ?: "官方页面暂不可用，请重试或切换至取件码"
-            else -> "正在连接官方身份码页面…"
+            state.isLoggingOutOfficialSession -> "正在清除淘宝授权会话…"
+            state.nativeIdentityPhase == ParcelNativeIdentityPhase.READY && state.nativeIdentity.isRenderable ->
+                "淘宝动态身份码已就绪 · ${state.nativeIdentity.remainingSeconds}s 后自动换码 · 已提亮"
+            state.nativeIdentityPhase == ParcelNativeIdentityPhase.EXPIRED ->
+                state.nativeIdentityMessage ?: "身份码已过期，已自动隐藏旧码，请点击刷新"
+            state.nativeIdentityPhase == ParcelNativeIdentityPhase.LOGIN_REQUIRED ->
+                state.nativeIdentityMessage ?: "登录淘宝后即可原生展示动态身份码，并自动同步待取包裹"
+            state.nativeIdentityPhase == ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK ->
+                state.nativeIdentityMessage ?: "触发淘宝安全验证，完成后自动恢复原生展示"
+            state.nativeIdentityPhase == ParcelNativeIdentityPhase.ERROR_FALLBACK ->
+                state.nativeIdentityMessage ?: "网络连接异常，请检查网络后重试"
+            else -> state.nativeIdentityMessage ?: "正在获取淘宝动态身份码…"
         }
-        val bannerBg = when (state.identityWebPhase) {
-            ParcelWebSessionPhase.EXPIRED, ParcelWebSessionPhase.CHALLENGE_REQUIRED -> semantic.warningContainer
-            ParcelWebSessionPhase.ERROR -> MaterialTheme.colorScheme.errorContainer
-            ParcelWebSessionPhase.READY -> MaterialTheme.colorScheme.primaryContainer
+        val bannerBg = when (state.nativeIdentityPhase) {
+            ParcelNativeIdentityPhase.READY -> MaterialTheme.colorScheme.primaryContainer
+            ParcelNativeIdentityPhase.EXPIRED,
+            ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK,
+            -> semantic.warningContainer
+            ParcelNativeIdentityPhase.ERROR_FALLBACK -> MaterialTheme.colorScheme.errorContainer
             else -> MaterialTheme.colorScheme.surfaceContainerHigh
         }
-        val bannerFg = when (state.identityWebPhase) {
-            ParcelWebSessionPhase.EXPIRED, ParcelWebSessionPhase.CHALLENGE_REQUIRED -> semantic.onWarningContainer
-            ParcelWebSessionPhase.ERROR -> MaterialTheme.colorScheme.onErrorContainer
-            ParcelWebSessionPhase.READY -> MaterialTheme.colorScheme.onPrimaryContainer
+        val bannerFg = when (state.nativeIdentityPhase) {
+            ParcelNativeIdentityPhase.READY -> MaterialTheme.colorScheme.onPrimaryContainer
+            ParcelNativeIdentityPhase.EXPIRED,
+            ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK,
+            -> semantic.onWarningContainer
+            ParcelNativeIdentityPhase.ERROR_FALLBACK -> MaterialTheme.colorScheme.onErrorContainer
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
         Surface(
@@ -545,21 +577,24 @@ private fun ParcelIdentityTabPane(
             if (state.isLoggingOutOfficialSession) {
                 UjsLoadingSkeleton(itemCount = 2)
             } else {
-                ParcelIsolatedWebView(
-                    mode = ParcelWebMode.IDENTITY,
-                    identitySource = state.identitySource,
-                    refreshToken = refreshToken,
-                    active = state.activeTab == ParcelTab.IDENTITY_CODE,
-                    onReportPhase = { phase, message ->
-                        onEvent(ParcelUiEvent.ReportIdentityWebPhase(phase, message))
-                    },
-                    onReportScanVisibility = { visible ->
-                        onEvent(ParcelUiEvent.ReportScanCodeVisibility(visible))
-                    },
+                ParcelNativeIdentityCard(
+                    phase = state.nativeIdentityPhase,
+                    message = state.nativeIdentityMessage,
+                    identity = state.nativeIdentity,
+                    onRefresh = { onEvent(ParcelUiEvent.RefreshNativeIdentity) },
+                    onExpandBarcode = { onEvent(ParcelUiEvent.ToggleNativeCodeExpanded) },
+                    onOpenTaobaoAuth = { onOpenTaobaoAuth(isChallenge) },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
         }
+    }
+
+    if (state.nativeIdentity.isExpanded && state.nativeIdentity.isRenderable) {
+        ParcelFullscreenBarcodeDialog(
+            identity = state.nativeIdentity,
+            onDismiss = { onEvent(ParcelUiEvent.ToggleNativeCodeExpanded) },
+        )
     }
 }
 
@@ -567,17 +602,15 @@ private fun ParcelIdentityTabPane(
 private fun ParcelPickupCodesTabPane(
     state: ParcelUiState.Content,
     onEvent: (ParcelUiEvent) -> Unit,
+    onOpenTaobaoAuth: (Boolean) -> Unit,
     onOpenSmsImport: () -> Unit,
     onOpenAddManual: () -> Unit,
     onEditRecord: (ParcelRecord) -> Unit,
     onConfirmClearPickedUp: () -> Unit,
     onCopyCode: (String) -> Unit,
+    onCopyText: (String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var officialExpanded by remember { mutableStateOf(false) }
-    var officialRefreshToken by remember { mutableIntStateOf(0) }
-    var officialOverrideUrl by remember { mutableStateOf<String?>(null) }
-
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(
@@ -588,6 +621,16 @@ private fun ParcelPickupCodesTabPane(
         ),
         verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
     ) {
+        item(key = "waybill_inline_search") {
+            ParcelInlineWaybillSearchCard(
+                searchState = state.waybillSearch,
+                hasNativeSession = state.hasNativeSession,
+                isLoggingOut = state.isLoggingOutOfficialSession,
+                onEvent = onEvent,
+                onOpenTaobaoAuth = onOpenTaobaoAuth,
+            )
+        }
+
         item(key = "actions") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -624,99 +667,74 @@ private fun ParcelPickupCodesTabPane(
             }
         }
 
-        item(key = "official_parcels") {
+        item(key = "official_sync_bar") {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = UjsRadius.cardShape,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(UjsSpacing.lg),
-                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("官方待取包裹", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = officialParcelsSubtitle(state.officialParcelsPhase, state.officialParcelsMessage),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (officialExpanded) {
-                            IconButton(
-                                onClick = { officialRefreshToken += 1 },
-                                modifier = Modifier.size(UjsTouchTarget.minimum),
-                            ) {
-                                Icon(painterResource(R.drawable.ic_refresh), stringResource(R.string.cd_refresh))
-                            }
-                        }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("官方包裹自动提取", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = officialParcelsSubtitle(
+                                hasSession = state.hasNativeSession,
+                                syncPhase = state.officialSyncPhase,
+                                syncMessage = state.officialSyncMessage,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (state.hasNativeSession) {
                         FilledTonalButton(
-                            onClick = { officialExpanded = !officialExpanded },
+                            onClick = { onEvent(ParcelUiEvent.SyncOfficialParcels) },
+                            enabled = state.officialSyncPhase != ParcelOfficialSyncPhase.SYNCING && !state.isLoggingOutOfficialSession,
                             shape = UjsRadius.capsuleShape,
                             modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
                         ) {
-                            Text(if (officialExpanded) "收起" else "展开查看")
-                        }
-                    }
-
-                    if (officialExpanded && !state.isLoggingOutOfficialSession) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-                            verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
-                        ) {
-                            FilterChip(
-                                selected = officialOverrideUrl == null,
-                                onClick = { officialOverrideUrl = null },
-                                label = { Text("全部待取（含京东入站）") },
-                                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                            Icon(
+                                painter = painterResource(R.drawable.ic_refresh),
+                                contentDescription = null,
+                                modifier = Modifier.size(UjsSpacing.xl),
                             )
-                            FilterChip(
-                                selected = officialOverrideUrl == ParcelWebPolicy.TAOBAO_ADD_PACKAGE_URL,
-                                onClick = { officialOverrideUrl = ParcelWebPolicy.TAOBAO_ADD_PACKAGE_URL },
-                                label = { Text("运单号查包裹") },
-                                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                            Text(
+                                text = if (state.officialSyncPhase == ParcelOfficialSyncPhase.SYNCING) "同步中…" else "同步",
+                                modifier = Modifier.padding(start = UjsSpacing.xs),
                             )
                         }
-
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = UjsRadius.smallShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(UjsSpacing.xxxl * 12),
+                    } else {
+                        FilledTonalButton(
+                            onClick = { onOpenTaobaoAuth(false) },
+                            enabled = !state.isLoggingOutOfficialSession,
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
                         ) {
-                            ParcelIsolatedWebView(
-                                mode = ParcelWebMode.OFFICIAL_PARCELS,
-                                identitySource = state.identitySource,
-                                overrideUrl = officialOverrideUrl,
-                                refreshToken = officialRefreshToken,
-                                active = officialExpanded && state.activeTab == ParcelTab.PICKUP_CODES,
-                                onReportPhase = { phase, message ->
-                                    onEvent(ParcelUiEvent.ReportOfficialParcelsPhase(phase, message))
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                            Text("登录同步")
                         }
                     }
                 }
             }
         }
 
-        if (state.stationGroups.isEmpty()) {
+        if (state.stationGroups.isEmpty() && state.inTransitParcels.isEmpty()) {
             item(key = "local_empty") {
                 UjsEmptyStateView(
                     iconRes = R.drawable.ic_inventory_2,
-                    title = "暂无本机待取件",
-                    description = "粘贴快递短信即可自动提取取件码与驿站位置，断网或账号受限时也能随时查看。",
-                    actionLabel = "粘贴短信导入",
-                    onAction = onOpenSmsImport,
+                    title = "暂无待取件",
+                    description = "输入运单号自动查取件码或在途物流；登录淘宝后可同步官方待取包裹，也可粘贴短信导入。",
+                    actionLabel = if (state.hasNativeSession) "同步官方包裹" else "粘贴短信导入",
+                    onAction = if (state.hasNativeSession) {
+                        { onEvent(ParcelUiEvent.SyncOfficialParcels) }
+                    } else {
+                        onOpenSmsImport
+                    },
                 )
             }
         } else {
@@ -746,8 +764,42 @@ private fun ParcelPickupCodesTabPane(
                         record = record,
                         isPickedUp = false,
                         onCopyCode = { onCopyCode(record.pickupCode) },
+                        onTrackWaybill = if (record.waybillNo.isNotBlank()) {
+                            { onEvent(ParcelUiEvent.SearchWaybill(record.waybillNo)) }
+                        } else null,
                         onToggleStatus = { onEvent(ParcelUiEvent.MarkPickedUp(record.id)) },
                         onEdit = { onEditRecord(record) },
+                        onDelete = { onEvent(ParcelUiEvent.DeleteParcel(record.id)) },
+                    )
+                }
+            }
+
+            if (state.inTransitParcels.isNotEmpty()) {
+                item(key = "in_transit_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = UjsSpacing.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "在途快递",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${state.inTransitParcels.size} 件",
+                            style = MaterialTheme.typography.labelMedium.tabularNumbers(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                items(state.inTransitParcels, key = { "transit_${it.id}" }) { record ->
+                    ParcelInTransitCard(
+                        record = record,
+                        onRefresh = { onEvent(ParcelUiEvent.SearchWaybill(record.waybillNo)) },
+                        onCopyWaybill = { onCopyText(record.waybillNo, "已复制运单号") },
                         onDelete = { onEvent(ParcelUiEvent.DeleteParcel(record.id)) },
                     )
                 }
@@ -796,6 +848,9 @@ private fun ParcelPickupCodesTabPane(
                         record = record,
                         isPickedUp = true,
                         onCopyCode = { onCopyCode(record.pickupCode) },
+                        onTrackWaybill = if (record.waybillNo.isNotBlank()) {
+                            { onEvent(ParcelUiEvent.SearchWaybill(record.waybillNo)) }
+                        } else null,
                         onToggleStatus = { onEvent(ParcelUiEvent.RestorePending(record.id)) },
                         onEdit = { onEditRecord(record) },
                         onDelete = { onEvent(ParcelUiEvent.DeleteParcel(record.id)) },
@@ -811,11 +866,13 @@ private fun ParcelRecordCard(
     record: ParcelRecord,
     isPickedUp: Boolean,
     onCopyCode: () -> Unit,
+    onTrackWaybill: (() -> Unit)? = null,
     onToggleStatus: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val semantic = LocalUjsSemanticColors.current
+    var showTraces by remember(record.id) { mutableStateOf(false) }
     val containerColor = when {
         isPickedUp -> MaterialTheme.colorScheme.surfaceContainer
         record.overdueLevel == ParcelOverdueLevel.OVERDUE -> MaterialTheme.colorScheme.errorContainer
@@ -850,6 +907,21 @@ private fun ParcelRecordCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (record.source == ParcelRecordSource.OFFICIAL_SYNC ||
+                    record.source == ParcelRecordSource.WAYBILL_SEARCH
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        shape = UjsRadius.capsuleShape,
+                    ) {
+                        Text(
+                            text = if (record.source == ParcelRecordSource.OFFICIAL_SYNC) "官方同步" else "运单查得",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
+                        )
+                    }
+                }
                 if (!isPickedUp && record.overdueLevel != ParcelOverdueLevel.NORMAL) {
                     val isOverdue = record.overdueLevel == ParcelOverdueLevel.OVERDUE
                     Surface(
@@ -870,16 +942,31 @@ private fun ParcelRecordCard(
                 if (record.stationName.isNotBlank()) add(record.stationName)
                 if (record.courier.isNotBlank()) add(record.courier)
                 if (record.shelfOrLocker.isNotBlank()) add(record.shelfOrLocker)
+                if (record.waybillNo.isNotBlank()) add(record.waybillNo)
             }
             if (metaParts.isNotEmpty()) {
                 Text(
                     text = metaParts.joinToString(" · "),
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
                     color = if (!isPickedUp && record.overdueLevel == ParcelOverdueLevel.OVERDUE) {
                         MaterialTheme.colorScheme.onErrorContainer
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
+                )
+            }
+
+            val latestTrace = record.traces.firstOrNull()
+            if (latestTrace != null) {
+                Text(
+                    text = if (latestTrace.formatTime.isNotBlank()) {
+                        "${latestTrace.formatTime} · ${latestTrace.detail.ifBlank { latestTrace.actionDesc }}"
+                    } else {
+                        latestTrace.detail.ifBlank { latestTrace.actionDesc }
+                    },
+                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                    maxLines = if (showTraces) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -897,6 +984,11 @@ private fun ParcelRecordCard(
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
+
+            if (showTraces && record.traces.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
+                ParcelWaybillTimelineBlock(traces = record.traces)
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -920,7 +1012,23 @@ private fun ParcelRecordCard(
                         modifier = Modifier.padding(start = UjsSpacing.xs),
                     )
                 }
+                if (record.traces.isNotEmpty()) {
+                    TextButton(
+                        onClick = { showTraces = !showTraces },
+                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Text(if (showTraces) "收起物流" else "物流 (${record.traces.size})")
+                    }
+                }
                 Spacer(Modifier.weight(1f))
+                if (onTrackWaybill != null) {
+                    IconButton(
+                        onClick = onTrackWaybill,
+                        modifier = Modifier.size(UjsTouchTarget.minimum),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_search), stringResource(R.string.cd_search))
+                    }
+                }
                 IconButton(
                     onClick = onCopyCode,
                     modifier = Modifier.size(UjsTouchTarget.minimum),
@@ -944,13 +1052,22 @@ private fun ParcelRecordCard(
     }
 }
 
-private fun officialParcelsSubtitle(phase: ParcelWebSessionPhase, message: String?): String = when (phase) {
-    ParcelWebSessionPhase.READY -> "已同步官方菜鸟/淘宝待取列表（含京东入站包裹）"
-    ParcelWebSessionPhase.LOGIN_REQUIRED -> message ?: "展开后登录淘宝即可同步官方待取列表"
-    ParcelWebSessionPhase.CHALLENGE_REQUIRED -> message ?: "需要完成官方安全验证"
-    ParcelWebSessionPhase.ERROR -> message ?: "官方列表暂不可用，可先使用下方本机取件码"
-    ParcelWebSessionPhase.LOADING -> "正在加载官方包裹列表…"
-    else -> "内嵌淘宝官方待取包裹，含京东等已入菜鸟驿站包裹"
+private fun officialParcelsSubtitle(
+    hasSession: Boolean,
+    syncPhase: ParcelOfficialSyncPhase,
+    syncMessage: String?,
+): String = when (syncPhase) {
+    ParcelOfficialSyncPhase.SYNCING -> syncMessage ?: "正在自动提取待取包裹（含京东入站）…"
+    ParcelOfficialSyncPhase.READY -> syncMessage ?: "已自动提取菜鸟驿站待取包裹（含京东入站）"
+    ParcelOfficialSyncPhase.LOGIN_REQUIRED -> syncMessage ?: "登录淘宝后将自动提取并原生展示待取包裹"
+    ParcelOfficialSyncPhase.FALLBACK_H5,
+    ParcelOfficialSyncPhase.ERROR,
+    -> syncMessage ?: "同步失败，请检查网络后点击右侧重试"
+    ParcelOfficialSyncPhase.IDLE -> if (hasSession) {
+        "支持自动提取菜鸟驿站待取包裹（含京东入站）"
+    } else {
+        "登录淘宝后自动提取待取包裹，无需再进网页"
+    }
 }
 
 private fun formatParcelTimestamp(epochMillis: Long): String = runCatching {
@@ -971,17 +1088,25 @@ internal fun ParcelWindowProtectionEffect(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { isResumed = true }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { isResumed = false }
 
-    // Keep FLAG_SECURE enabled across ON_PAUSE/ON_STOP so Android Recents snapshots never capture identity codes.
+    // Apply FLAG_SECURE only in release builds while a live identity code is shown so debug screen mirroring
+    // (scrcpy / embedded emulator) stays visible. On Android 13+, still disable Recents snapshots.
+    val enforceFlagSecure = secureEnabled && !BuildConfig.DEBUG
     val activeBright = boostBrightness && isResumed && windowInfo.isWindowFocused
 
-    DisposableEffect(activity, secureEnabled) {
+    DisposableEffect(activity, enforceFlagSecure, secureEnabled) {
         val window = activity?.window
-        if (window != null && secureEnabled) {
+        if (window != null && enforceFlagSecure) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
+        if (activity != null && secureEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            activity.setRecentsScreenshotEnabled(false)
+        }
         onDispose {
-            if (window != null && secureEnabled) {
+            if (window != null && enforceFlagSecure) {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            if (activity != null && secureEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                activity.setRecentsScreenshotEnabled(true)
             }
         }
     }

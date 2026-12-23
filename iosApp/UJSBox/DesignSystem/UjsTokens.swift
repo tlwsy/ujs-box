@@ -51,6 +51,10 @@ enum UjsSemanticColors {
     static let busLineGeneric = Color.accentColor
     static let busRouteCasing = Color(.systemBackground)
 
+    /// Optical high-speed scanner canvas requires pure white paper and pure black bars in both light and dark modes.
+    static let scanSurfaceBackground = Color.white
+    static let scanSurfaceInk = Color.black
+
     /// 8-slot low-saturation adaptive system palette matching KMP `CourseTitleFormatter.stableToneIndex(paletteSize = 8)`.
     static let courseTones: [Color] = [
         Color.blue.opacity(0.14),
