@@ -56,11 +56,19 @@ enum class AuditClassificationSource {
 }
 
 @Serializable
+data class GradeEvaluationNotice(
+    val affectedTerms: List<String> = emptyList(),
+    val queryBlocked: Boolean = false,
+    val preservedCachedGrades: Boolean = false,
+)
+
+@Serializable
 data class GradeBookSnapshot(
     val grades: List<GradeItem>,
     val auditSource: AuditClassificationSource = AuditClassificationSource.FALLBACK_KEYWORD_ONLY,
     val outsidePlanCourseKeys: Set<String> = emptySet(),
     val updatedAtEpochMillis: Long = 0L,
+    val evaluationNotice: GradeEvaluationNotice? = null,
 )
 
 @Serializable

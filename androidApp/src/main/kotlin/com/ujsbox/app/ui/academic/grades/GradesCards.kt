@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,12 +50,125 @@ import com.ujsbox.feature.academic.CustomGpaPreset
 import com.ujsbox.feature.academic.DisplayedGradeItem
 import com.ujsbox.feature.academic.GpaAttemptPolicy
 import com.ujsbox.feature.academic.GpaMetrics
+import com.ujsbox.feature.academic.GradeEvaluationNotice
 import com.ujsbox.feature.academic.GradeGpaCalculator
 import com.ujsbox.app.ui.academic.components.*
 import com.ujsbox.app.ui.academic.editors.*
 import com.ujsbox.app.ui.academic.reminders.*
 import com.ujsbox.app.ui.academic.share.*
 import com.ujsbox.app.ui.academic.timetable.*
+
+internal fun formatEvaluationTermsSummary(affectedTerms: List<String>): String? {
+    val clean = affectedTerms.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (clean.isEmpty()) return null
+    return if (clean.size <= 2) {
+        clean.joinToString("、")
+    } else {
+        "${clean.take(2).joinToString("、")} 等 ${clean.size} 个学期"
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun GradeEvaluationNoticeCard(
+    notice: GradeEvaluationNotice,
+    syncTimeLabel: String?,
+    isRefreshing: Boolean,
+    onOpenEvaluationPortal: (() -> Unit)?,
+    onRefreshGrades: () -> Unit,
+) {
+    val semantic = LocalUjsSemanticColors.current
+    val termsSummary = remember(notice.affectedTerms) {
+        formatEvaluationTermsSummary(notice.affectedTerms)
+    }
+    val title = if (termsSummary != null) {
+        "$termsSummary 尚未完成教学质量评价"
+    } else {
+        "尚未完成教学质量评价"
+    }
+    val description = when {
+        notice.preservedCachedGrades && syncTimeLabel != null ->
+            "教务系统提示未完全评价，暂未开放对应成绩查询；已为你保留本地已有成绩（${syncTimeLabel}同步）。请前往本科教务系统完成教学质量评价后再刷新查看。"
+        notice.preservedCachedGrades ->
+            "教务系统提示未完全评价，暂未开放对应成绩查询；已为你保留本地已有成绩。请前往本科教务系统完成教学质量评价后再刷新查看。"
+        notice.queryBlocked ->
+            "教务系统提示未完全评价，对应学期成绩暂未开放查询。请前往本科教务系统完成全部课程的教学质量评价后再刷新查看。"
+        else ->
+            "教务系统提示存在未完全评价课程，可能会影响本学期成绩显示。请前往本科教务系统完成教学质量评价后再刷新查看。"
+    }
+
+    Surface(
+        color = semantic.warningContainer,
+        contentColor = semantic.onWarningContainer,
+        shape = UjsRadius.cardShape,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(UjsSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_warning),
+                    contentDescription = null,
+                    modifier = Modifier.size(UjsSpacing.xl),
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.tabularNumbers(),
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+            ) {
+                if (onOpenEvaluationPortal != null) {
+                    Button(
+                        onClick = onOpenEvaluationPortal,
+                        shape = UjsRadius.capsuleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = semantic.onWarningContainer,
+                            contentColor = semantic.warningContainer,
+                        ),
+                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_open_in_new),
+                                contentDescription = null,
+                                modifier = Modifier.size(UjsSpacing.lg),
+                            )
+                            Text("前往教务评教")
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = onRefreshGrades,
+                    enabled = !isRefreshing,
+                    shape = UjsRadius.capsuleShape,
+                    border = BorderStroke(1.dp, semantic.onWarningContainer.copy(alpha = 0.4f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = semantic.onWarningContainer,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text(if (isRefreshing) "刷新中" else "刷新成绩")
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun GradesGpaOverviewCard(

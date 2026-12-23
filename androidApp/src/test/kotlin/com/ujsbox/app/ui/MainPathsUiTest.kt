@@ -13,15 +13,26 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ujsbox.app.PangguaiAlarms
 import com.ujsbox.app.design.UjsBoxTheme
+import com.ujsbox.app.ui.academic.grades.GradesPane
 import com.ujsbox.app.ui.academic.timetable.AcademicScreen
 import com.ujsbox.core.common.RemoteConfigStore
 import com.ujsbox.feature.academic.AcademicPreset
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.academic.AuditClassificationSource
+import com.ujsbox.feature.academic.GpaAttemptPolicy
+import com.ujsbox.feature.academic.GradeEvaluationNotice
+import com.ujsbox.feature.academic.GradeFilterPreset
+import com.ujsbox.feature.academic.GradeGpaCalculator
+import com.ujsbox.feature.academic.GradeItem
+import com.ujsbox.feature.academic.GradeSortMode
+import com.ujsbox.feature.academic.GradesScope
+import com.ujsbox.feature.academic.GradesUiState
 import com.ujsbox.feature.pangguai.PangguaiModuleEntry
 import com.ujsbox.feature.pangguai.PangguaiPreset
 import com.ujsbox.feature.pangguai.PangguaiUiEvent
 import com.ujsbox.feature.pangguai.PangguaiViewModel
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -120,5 +131,94 @@ class MainPathsUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("重试").performClick()
         composeRule.onNodeWithText("刷新设备列表").assertIsDisplayed()
+    }
+
+    @Test
+    fun gradesEvaluationNoticeShowsBannerWithPreservedGradesAndPortalAction() {
+        var portalClicks = 0
+        var refreshClicks = 0
+        val sampleGrade = GradeItem(
+            courseId = "06610001",
+            courseName = "高等数学(上)",
+            termLabel = "2025-2026 第一学期",
+            credit = 5.0,
+            scoreText = "90",
+            gradePoint = 4.0,
+            isPassed = true,
+            academicYear = 2025,
+            semesterCode = "3",
+        )
+        val preservedState = GradeGpaCalculator.projectState(
+            allGradesRaw = listOf(sampleGrade),
+            auditSource = AuditClassificationSource.ACADEMIC_AUDIT_SYNCED,
+            selectedScope = GradesScope.All,
+            attemptPolicy = GpaAttemptPolicy.FIRST_ATTEMPT,
+            filterPreset = GradeFilterPreset.ALL,
+            sortMode = GradeSortMode.TERM_DESC,
+            searchQuery = "",
+            isCustomGpaMode = false,
+            customSelectedKeys = emptySet(),
+            evaluationNotice = GradeEvaluationNotice(
+                affectedTerms = listOf("2026-2027学年1学期"),
+                queryBlocked = true,
+                preservedCachedGrades = true,
+            ),
+        )
+
+        composeRule.setContent {
+            UjsBoxTheme(darkTheme = false, dynamicColor = false) {
+                GradesPane(
+                    gradesState = preservedState,
+                    isSearchOpen = false,
+                    onOpenControls = {},
+                    onOpenAuthSheet = {},
+                    onOpenEvaluationPortal = { portalClicks++ },
+                    onEvent = { if (it == AcademicUiEvent.RefreshGrades) refreshClicks++ },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("2026-2027学年1学期 尚未完成教学质量评价").assertIsDisplayed()
+        composeRule.onNodeWithText("已为你保留本地已有成绩", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("高等数学(上)").assertIsDisplayed()
+        composeRule.onNodeWithText("前往教务评教").performClick()
+        composeRule.onNodeWithText("刷新成绩").performClick()
+        assertEquals(1, portalClicks)
+        assertEquals(1, refreshClicks)
+    }
+
+    @Test
+    fun gradesEvaluationNoticeEmptyStatePromptsEvaluationInsteadOfGenericEmpty() {
+        var portalClicks = 0
+        var refreshClicks = 0
+        val blockedEmptyState = GradesUiState(
+            evaluationNotice = GradeEvaluationNotice(
+                affectedTerms = listOf("2026-2027学年1学期"),
+                queryBlocked = true,
+                preservedCachedGrades = false,
+            ),
+        )
+
+        composeRule.setContent {
+            UjsBoxTheme(darkTheme = false, dynamicColor = false) {
+                GradesPane(
+                    gradesState = blockedEmptyState,
+                    isSearchOpen = false,
+                    onOpenControls = {},
+                    onOpenAuthSheet = {},
+                    onOpenEvaluationPortal = { portalClicks++ },
+                    onEvent = { if (it == AcademicUiEvent.RefreshGrades) refreshClicks++ },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("需先完成教学质量评价").assertIsDisplayed()
+        composeRule.onNodeWithText("2026-2027学年1学期", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("前往教务系统评教").performClick()
+        composeRule.onNodeWithText("已完成，重新查询").performClick()
+        assertEquals(1, portalClicks)
+        assertEquals(1, refreshClicks)
     }
 }

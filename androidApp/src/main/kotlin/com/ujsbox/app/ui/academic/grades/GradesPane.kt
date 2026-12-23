@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -40,6 +41,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import com.ujsbox.app.R
+import com.ujsbox.app.design.LocalUjsSemanticColors
 import com.ujsbox.app.design.UjsEmptyStateView
 import com.ujsbox.app.design.UjsErrorStateView
 import com.ujsbox.app.design.UjsLoadingSkeleton
@@ -102,22 +104,34 @@ internal fun GradesHeaderBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (gradesState.isRefreshing || gradesState.isOfflineCached) {
+                        val semantic = LocalUjsSemanticColors.current
+                        val badgeSpec = when {
+                            gradesState.isRefreshing -> Triple(
+                                "同步中",
+                                MaterialTheme.colorScheme.secondaryContainer,
+                                MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            gradesState.evaluationNotice != null -> Triple(
+                                "待评教",
+                                semantic.warningContainer,
+                                semantic.onWarningContainer,
+                            )
+                            gradesState.isOfflineCached -> Triple(
+                                "本地",
+                                MaterialTheme.colorScheme.surfaceContainerHighest,
+                                MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            else -> null
+                        }
+                        if (badgeSpec != null) {
+                            val (label, bg, fg) = badgeSpec
                             Surface(
-                                color = if (gradesState.isRefreshing) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
-                                },
-                                contentColor = if (gradesState.isRefreshing) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                                color = bg,
+                                contentColor = fg,
                                 shape = UjsRadius.smallShape,
                             ) {
                                 Text(
-                                    text = if (gradesState.isRefreshing) "同步中" else "本地",
+                                    text = label,
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.padding(horizontal = UjsSpacing.xs),
                                 )
@@ -239,6 +253,7 @@ internal fun GradesPane(
     isSearchOpen: Boolean,
     onOpenControls: () -> Unit,
     onOpenAuthSheet: () -> Unit,
+    onOpenEvaluationPortal: (() -> Unit)? = null,
     onEvent: (AcademicUiEvent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -285,17 +300,63 @@ internal fun GradesPane(
                 }
             }
 
-            gradesState.totalAllGradesCount == 0 -> Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                UjsEmptyStateView(
-                    iconRes = R.drawable.ic_school,
-                    title = "暂无已取得成绩",
-                    description = "点击下方按钮将同步本科至今全部成绩与学业情况分类，同步后支持离线查看与 GPA 计算。",
-                    actionLabel = "同步本科成绩",
-                    onAction = { onEvent(AcademicUiEvent.RefreshGrades) },
-                )
+            gradesState.totalAllGradesCount == 0 -> {
+                val evalNotice = gradesState.evaluationNotice
+                if (evalNotice != null) {
+                    val termsSummary = remember(evalNotice.affectedTerms) {
+                        formatEvaluationTermsSummary(evalNotice.affectedTerms)
+                    }
+                    val description = if (termsSummary != null) {
+                        "教务系统提示「$termsSummary」尚未完全评价，当前暂未开放成绩查询。请先前往本科教务系统完成全部课程的教学质量评价，完成后再返回刷新查看成绩。"
+                    } else {
+                        "教务系统提示当前存在未完成的教学质量评价，成绩暂未开放查询。请先前往本科教务系统完成全部课程的教学质量评价，完成后再返回刷新查看成绩。"
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (onOpenEvaluationPortal != null) {
+                            UjsEmptyStateView(
+                                iconRes = R.drawable.ic_warning,
+                                title = "需先完成教学质量评价",
+                                description = description,
+                                actionLabel = "前往教务系统评教",
+                                onAction = onOpenEvaluationPortal,
+                            )
+                            OutlinedButton(
+                                onClick = { onEvent(AcademicUiEvent.RefreshGrades) },
+                                shape = UjsRadius.capsuleShape,
+                                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                            ) {
+                                Text("已完成，重新查询")
+                            }
+                        } else {
+                            UjsEmptyStateView(
+                                iconRes = R.drawable.ic_warning,
+                                title = "需先完成教学质量评价",
+                                description = description,
+                                actionLabel = "已完成，重新查询",
+                                onAction = { onEvent(AcademicUiEvent.RefreshGrades) },
+                            )
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        UjsEmptyStateView(
+                            iconRes = R.drawable.ic_school,
+                            title = "暂无已取得成绩",
+                            description = "点击下方按钮将同步本科至今全部成绩与学业情况分类，同步后支持离线查看与 GPA 计算。",
+                            actionLabel = "同步本科成绩",
+                            onAction = { onEvent(AcademicUiEvent.RefreshGrades) },
+                        )
+                    }
+                }
             }
 
             else -> {
@@ -378,6 +439,19 @@ internal fun GradesPane(
                         ),
                         verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
                     ) {
+                        val evalNotice = gradesState.evaluationNotice
+                        if (evalNotice != null) {
+                            item(key = "evaluation-notice") {
+                                GradeEvaluationNoticeCard(
+                                    notice = evalNotice,
+                                    syncTimeLabel = syncTimeLabel,
+                                    isRefreshing = gradesState.isRefreshing,
+                                    onOpenEvaluationPortal = onOpenEvaluationPortal,
+                                    onRefreshGrades = { onEvent(AcademicUiEvent.RefreshGrades) },
+                                )
+                            }
+                        }
+
                         item(key = "gpa-overview") {
                             GradesGpaOverviewCard(
                                 scopeLabel = gradesState.selectedScopeLabel,

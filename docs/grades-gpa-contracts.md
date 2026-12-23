@@ -15,6 +15,21 @@
   - `isSchoolElective: Boolean = false`（严格按 `kcxzmc` 匹配 `校选`/`公选`/`任选`，不误伤 `kclbmc="通识教育选修"` 的体育/计算机通识课）
   - `isInvalidated: Boolean = false`（正方 `cjsfzf == "是"`）
 - `GradeBookSnapshot` 独立缓存于 `StorageNamespace.ACADEMIC` 下的 `grades.all.v1.$scope`，与按学期缓存的 `snapshot.v1.$scope.$year.$code` 互不干扰。
+- `GradeBookSnapshot` 和 `GradesUiState` 均在构造函数末尾追加 `val evaluationNotice: GradeEvaluationNotice? = null`。历史快照按无提示读取。
+
+```kotlin
+@Serializable
+data class GradeEvaluationNotice(
+    val affectedTerms: List<String> = emptyList(),
+    val queryBlocked: Boolean = false,
+    val preservedCachedGrades: Boolean = false,
+)
+```
+
+- `evaluationNotice != null` 表示正方提示学生尚未完成教学质量评价。双端在空列表和有成绩时都应提示完成评教后刷新。提示与网络错误、VPN 冲突、计划外课程分类降级分别展示。
+- `affectedTerms` 只包含去重后的学年学期标签（如 `2026-2027学年1学期`），最多 16 项。没有可靠标签时使用通用文案。禁止将原始页面、错误文本或个人信息传给 UI 或诊断日志。
+- `queryBlocked` 表示存在未开放查询等明确限制，或评教提示伴随错误响应。部分学期仍可能有成绩。仅有“未开放查询”时不生成评教提示。
+- `preservedCachedGrades` 表示本次保留了全部或部分本地记录。此时 `cachedAtEpochMillis` 沿用被保留成绩的同步时间，时间未知时为 `null`。
 
 ## 2. 江苏大学正方教务 V9.0 实测对接规则（`ZfAcademicParser.kt` & `AcademicRepository.kt`）
 
@@ -24,6 +39,14 @@
    - `GET /xsxy/xsxyqk_cxXsxyqkIndex.html?gnmkdm={auditCode}&layout=default` 提取隐藏表单参数（`xh_id`, `cjlrxn`, `cjlrxq`, `bkcjlrxn`, `bkcjlrxq`, `xscjcxkz`, `cjcxkzzt`, `cjztkz`, `cjzt`, `fromXh_id`）；
    - `POST /xsxy/xsxyqk_cxJxzxjhxfyqKcxx.html?gnmkdm={auditCode}` 携带 `xfyqjd_id=qtkcxfyq` 获取计划外「其他课程」JSON 数组，提取 `KCH`（兼容 `kch`）并与全量成绩按课程号精准匹配；
    - 若学业情况接口暂不可用，不阻断成绩展示，自动降级为 `AuditClassificationSource.FALLBACK_KEYWORD_ONLY` 并在 UI 展示温和提示。
+
+### 评教受限时的全量成绩同步
+
+1. 同步先尝试菜单中的成绩首页，找不到或不可用时尝试默认入口。GET 同时完成预加载，探测有总时限。临时网络错误和不可用入口不阻断 POST，登录失效、VPN 冲突和账号切换仍按原规则处理。按学期查询流程保持不变。
+2. 首页和各页 POST 都可提供评教提示。已识别提示时，403 或无法解析的分页响应按本次全量查询受阻处理，避免残缺分页覆盖旧成绩。没有提示时保留原错误处理。
+3. 返回空列表时，原有非空全量快照的成绩、计划外分类来源、课程号集合和时间戳原样保留，连同提示写回当前账号缓存。损坏的 JSON 不参与合并。无全量数据时，ViewModel 依次回退至内存成绩簿、当前学期成绩，仍无成绩时展示带提示的空态。
+4. 部分成绩可用时，按学年和学期匹配受影响的旧记录，仅补回新结果中缺少的 `recordKey`，同键以新结果为准。没有可靠学期标签时不推测缺失记录。保留旧成绩时沿用旧时间戳。
+5. 调整范围、筛选、排序、搜索和自定义 GPA 均保留提示。下一次无提示的成功同步会按新结果完整替换快照并清除旧提示。切换账号或重置调试状态清空原账号的内存成绩簿和提示。
 
 ## 3. 状态流与事件（`AcademicContracts.kt` & `GradeGpaCalculator.kt`）
 

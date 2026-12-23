@@ -42,6 +42,45 @@ internal data class DiscoveredAcademicMenu(
 )
 
 internal object ZfAcademicParser {
+    const val MAX_EVALUATION_TERMS = 16
+    private const val INCOMPLETE_EVALUATION = "未(?:完全|完成(?:教学(?:质量)?)?)评价"
+    private val incompleteEvaluation = Regex(INCOMPLETE_EVALUATION)
+    private val blockedQuery = Regex("未开放查询|不能查询成绩|无法查询成绩")
+    private val evaluationTerm = Regex("""((?:19|20)\d{2})[-–~](?:19|20)\d{2}(?:学年)?第?([123一二三])学期""")
+    private val termNotice = Regex("""[【\[](${evaluationTerm.pattern})$INCOMPLETE_EVALUATION[】\]]""")
+    private val htmlTags = Regex("""<[^<>]*>""")
+    private val hiddenMarkup = Regex("""(?is)<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>""")
+    private val errorBlock = Regex("""(?i)<[^<>]*\b(?:class|id|role)\s*=\s*["'][^"']*(?:error|danger|alert)[^"']*["']""")
+
+    fun parseGradeEvaluationNotice(rawBody: String): GradeEvaluationNotice? {
+        if ('未' !in rawBody && !rawBody.contains("\\u672a", ignoreCase = true)) return null
+        val json = if (rawBody.trimStart().startsWith('{')) {
+            try { Json.parseToJsonElement(rawBody) as? JsonObject }
+            catch (_: SerializationException) { null } // A blocked response may contain malformed JSON.
+        } else null
+        // Course names and comments in grade rows are never evaluation warnings.
+        val body = json?.filterKeys { it != "items" }?.values?.joinToString(" ") {
+            (it as? JsonPrimitive)?.content ?: it.toString()
+        } ?: rawBody
+        val html = body.replace("&amp;", "&").replace("&nbsp;", " ").replace("&lt;", "<")
+            .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
+            .replace(hiddenMarkup, "")
+        val text = html.replace(htmlTags, "").filterNot { it.isWhitespace() }
+        if (!incompleteEvaluation.containsMatchIn(text)) return null
+        // Only allow bounded year/semester labels. Never copy arbitrary bracket contents into state.
+        val terms = termNotice.findAll(text).map { it.groupValues[1] }.distinct().take(MAX_EVALUATION_TERMS).toList()
+        val jsonError = json != null && ("items" !in json || "error" in json || json["success"] == JsonPrimitive(false))
+        return GradeEvaluationNotice(
+            affectedTerms = terms,
+            queryBlocked = blockedQuery.containsMatchIn(text) || jsonError || errorBlock.containsMatchIn(html),
+        )
+    }
+
+    fun evaluationTermLabel(label: String): String? {
+        val (year, semester) = evaluationTerm.matchEntire(label.filterNot { it.isWhitespace() })?.destructured ?: return null
+        return GradeGpaCalculator.formatTermLabel(year.toInt(), GradeGpaCalculator.normalizeSemesterCode("", semester), label)
+    }
+
     private val menuCode = Regex("""[A-Z][0-9]{3,10}""")
     private val menuPath = Regex("""/?(kbcx|cjcx|kwgl|xsxy)/([a-zA-Z0-9_]+)\.html""")
     private val clickMenu = Regex("""\bclickMenu\s*\(\s*(['"])(${menuCode.pattern})\1\s*,\s*(['"])([^'"<>\s]+)\3\s*[,)]""")

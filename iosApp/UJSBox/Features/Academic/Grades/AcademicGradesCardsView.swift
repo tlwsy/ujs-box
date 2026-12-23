@@ -1,6 +1,105 @@
 import SwiftUI
 @preconcurrency import UJSBoxShared
 
+func formatGradesEvaluationTermsSummary(_ affectedTerms: [String]) -> String? {
+    var seen = Set<String>()
+    let clean = affectedTerms
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty && seen.insert($0).inserted }
+    guard !clean.isEmpty else { return nil }
+    if clean.count <= 2 {
+        return clean.joined(separator: "、")
+    }
+    return "\(clean.prefix(2).joined(separator: "、")) 等 \(clean.count) 个学期"
+}
+
+struct GradeEvaluationNoticeCardView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Namespace private var actionNamespace
+
+    let notice: GradeEvaluationNotice
+    let syncTimeLabel: String?
+    let isRefreshing: Bool
+    let onOpenEvaluationPortal: () -> Void
+    let onRefreshGrades: () -> Void
+
+    private var actionLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: UjsSpacing.sm))
+            : AnyLayout(HStackLayout(spacing: UjsSpacing.sm))
+    }
+
+    private var titleText: String {
+        if let terms = formatGradesEvaluationTermsSummary(notice.affectedTerms) {
+            return "\(terms) 尚未完成教学质量评价"
+        }
+        return "尚未完成教学质量评价"
+    }
+
+    private var descriptionText: String {
+        if notice.preservedCachedGrades {
+            if let syncTimeLabel {
+                return "教务系统提示未完全评价，暂未开放对应成绩查询；已为你保留本地已有成绩（\(syncTimeLabel)同步）。请前往本科教务系统完成教学质量评价后再刷新查看。"
+            }
+            return "教务系统提示未完全评价，暂未开放对应成绩查询；已为你保留本地已有成绩。请前往本科教务系统完成教学质量评价后再刷新查看。"
+        }
+        if notice.queryBlocked {
+            return "教务系统提示未完全评价，对应学期成绩暂未开放查询。请前往本科教务系统完成全部课程的教学质量评价后再刷新查看。"
+        }
+        return "教务系统提示存在未完全评价课程，可能会影响本学期成绩显示。请前往本科教务系统完成教学质量评价后再刷新查看。"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            HStack(alignment: .top, spacing: UjsSpacing.sm) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(UjsSemanticColors.warningTint)
+                Text(titleText)
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+            }
+
+            Text(descriptionText)
+                .font(.footnote)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+
+            UjsGlassContainer(spacing: UjsSpacing.sm) {
+                actionLayout {
+                    Button(action: onOpenEvaluationPortal) {
+                        Label("前往教务评教", systemImage: "arrow.up.right.square")
+                            .font(.footnote.weight(.semibold))
+                            .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .ujsGlassButton(prominent: true)
+                    .ujsGlassEffectID("eval-notice-open", in: actionNamespace)
+
+                    Button(action: onRefreshGrades) {
+                        Text(isRefreshing ? "刷新中" : "刷新成绩")
+                            .font(.footnote.weight(.medium))
+                            .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .ujsGlassButton(prominent: false)
+                    .ujsGlassEffectID("eval-notice-refresh", in: actionNamespace)
+                    .disabled(isRefreshing)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(UjsSpacing.lg)
+        .background(
+            UjsSemanticColors.warningTint.opacity(0.12),
+            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                .strokeBorder(UjsSemanticColors.warningTint.opacity(0.28), lineWidth: 1)
+        }
+    }
+}
+
 struct GradesGpaOverviewCardView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var comparing = false

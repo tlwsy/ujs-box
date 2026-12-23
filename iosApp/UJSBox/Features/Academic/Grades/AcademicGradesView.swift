@@ -24,13 +24,31 @@ struct GradesHeaderBarView: View {
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
 
-                            if gradesState.isRefreshing || gradesState.isOfflineCached {
-                                Text(gradesState.isRefreshing ? "同步中" : "本地")
+                            if gradesState.isRefreshing {
+                                Text("同步中")
                                     .font(.caption2.weight(.medium))
-                                    .foregroundStyle(gradesState.isRefreshing ? Color.accentColor : .secondary)
+                                    .foregroundStyle(Color.accentColor)
                                     .padding(.horizontal, UjsSpacing.xs)
                                     .background(
-                                        gradesState.isRefreshing ? Color.accentColor.opacity(0.14) : UjsSemanticColors.surfaceTertiary,
+                                        Color.accentColor.opacity(0.14),
+                                        in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                                    )
+                            } else if gradesState.evaluationNotice != nil {
+                                Text("待评教")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(UjsSemanticColors.warningTint)
+                                    .padding(.horizontal, UjsSpacing.xs)
+                                    .background(
+                                        UjsSemanticColors.warningTint.opacity(0.14),
+                                        in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                                    )
+                            } else if gradesState.isOfflineCached {
+                                Text("本地")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, UjsSpacing.xs)
+                                    .background(
+                                        UjsSemanticColors.surfaceTertiary,
                                         in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
                                     )
                             }
@@ -101,10 +119,12 @@ struct GradesPaneView: View {
     let isSearchOpen: Bool
     let onOpenControls: () -> Void
     let onOpenAuthSheet: () -> Void
+    let onOpenEvaluationPortal: () -> Void
     let onEvent: (AcademicUiEvent) -> Void
 
     @State private var selectionTrigger = 0
     @Namespace private var customBarNamespace
+    @Namespace private var emptyEvalNamespace
 
     var body: some View {
         let contentView = Group {
@@ -136,14 +156,50 @@ struct GradesPaneView: View {
                     }
                 }
             } else if gradesState.totalAllGradesCount == 0 {
-                ScrollView {
-                    UjsEmptyStateView(
-                        systemImage: "graduationcap",
-                        title: "暂无已取得成绩",
-                        description: "点击下方按钮同步本科至今全部成绩与学业情况分类，同步后支持离线查看与 GPA 计算。",
-                        actionTitle: "同步本科成绩"
-                    ) {
-                        onEvent(AcademicUiEventRefreshGrades.shared)
+                if let evalNotice = gradesState.evaluationNotice {
+                    let termsSummary = formatGradesEvaluationTermsSummary(evalNotice.affectedTerms)
+                    let description = termsSummary.map {
+                        "教务系统提示「\($0)」尚未完全评价，当前暂未开放成绩查询。请先前往本科教务系统完成全部课程的教学质量评价，完成后再返回刷新查看成绩。"
+                    } ?? "教务系统提示当前存在未完成的教学质量评价，成绩暂未开放查询。请先前往本科教务系统完成全部课程的教学质量评价，完成后再返回刷新查看成绩。"
+                    ScrollView {
+                        ContentUnavailableView {
+                            Label("需先完成教学质量评价", systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text(description)
+                                .monospacedDigit()
+                        } actions: {
+                            UjsGlassContainer(spacing: UjsSpacing.sm) {
+                                VStack(spacing: UjsSpacing.sm) {
+                                    Button(action: onOpenEvaluationPortal) {
+                                        Label("前往教务系统评教", systemImage: "arrow.up.right.square")
+                                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                    }
+                                    .ujsGlassButton(prominent: true)
+                                    .ujsGlassEffectID("empty-eval-open", in: emptyEvalNamespace)
+
+                                    Button {
+                                        onEvent(AcademicUiEventRefreshGrades.shared)
+                                    } label: {
+                                        Text("已完成，重新查询")
+                                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                    }
+                                    .ujsGlassButton(prominent: false)
+                                    .ujsGlassEffectID("empty-eval-refresh", in: emptyEvalNamespace)
+                                }
+                            }
+                        }
+                        .padding(UjsSpacing.lg)
+                    }
+                } else {
+                    ScrollView {
+                        UjsEmptyStateView(
+                            systemImage: "graduationcap",
+                            title: "暂无已取得成绩",
+                            description: "点击下方按钮同步本科至今全部成绩与学业情况分类，同步后支持离线查看与 GPA 计算。",
+                            actionTitle: "同步本科成绩"
+                        ) {
+                            onEvent(AcademicUiEventRefreshGrades.shared)
+                        }
                     }
                 }
             } else {
@@ -265,6 +321,18 @@ struct GradesPaneView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: UjsSpacing.md) {
+                    if let evalNotice = gradesState.evaluationNotice {
+                        GradeEvaluationNoticeCardView(
+                            notice: evalNotice,
+                            syncTimeLabel: formatGradesSyncTimestamp(gradesState.cachedAtEpochMillis?.int64Value),
+                            isRefreshing: gradesState.isRefreshing,
+                            onOpenEvaluationPortal: onOpenEvaluationPortal,
+                            onRefreshGrades: {
+                                onEvent(AcademicUiEventRefreshGrades.shared)
+                            }
+                        )
+                    }
+
                     GradesGpaOverviewCardView(
                         scopeLabel: gradesState.selectedScopeLabel,
                         summary: gradesState.autoSummary,

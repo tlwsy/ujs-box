@@ -12,6 +12,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.client.plugins.cookies.HttpCookies
 import io.ktor.http.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -232,6 +233,178 @@ class Phase3SchoolRepositoryTest {
             assertEquals(listOf(HttpMethod.Get, HttpMethod.Post), calls)
         }
     }
+    private val evaluationWarning = "【2026-2027学年1学期 未完全评价】正常考成绩未开放查询!"
+    private val gradesKey = "grades.all.v1.fixture-scope"
+    private val legacyBook = """{"grades":[
+        {"courseId":"A","courseName":"数学","termLabel":"2026-2027 第一学期","credit":3.0,"scoreText":"85",
+         "gradePoint":3.5,"isPassed":true,"recordKey":"A|2026-3||a","academicYear":2026,"semesterCode":"3"},
+        {"courseId":"B","courseName":"实验","termLabel":"2026-2027 第一学期","credit":2.0,"scoreText":"90",
+         "gradePoint":4.0,"isPassed":true,"recordKey":"B|2026-3||b","isOutsidePlanOther":true},
+        {"courseId":"C","courseName":"写作","termLabel":"2026-2027 第二学期","credit":1.0,"scoreText":"80",
+         "gradePoint":3.0,"isPassed":true,"recordKey":"C|2026-12||c"}],
+        "auditSource":"ACADEMIC_AUDIT_SYNCED","outsidePlanCourseKeys":["B"],"updatedAtEpochMillis":123}"""
+
+    @Test fun gradeIndexPrimesOnceAndFullBlocksPreserveLegacyBookUntilRecovery() = runBlocking {
+        var index = "<p>fixture-private $evaluationWarning</p>"
+        var data = """{"items":[]}"""
+        val methods = mutableListOf<HttpMethod>()
+        Fixture { req ->
+            when (req.url.encodedPath) {
+                "/sso/jziotlogin" -> respond("""<a href="/cjcx/cjcx_menu.html?gnmkdm=N4500"></a>""")
+                "/cjcx/cjcx_menu.html" -> {
+                    methods += req.method
+                    assertEquals("N4500", req.url.parameters["gnmkdm"])
+                    assertEquals("default", req.url.parameters["layout"])
+                    respond(index)
+                }
+                "/cjcx/cjcx_cxDgXscj.html" -> {
+                    methods += req.method
+                    assertEquals("N4500", req.url.parameters["gnmkdm"])
+                    respond(data)
+                }
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }.use { f ->
+            f.cache.write(StorageNamespace.ACADEMIC, gradesKey, legacyBook)
+            val previous = assertNotNull(f.academic.cachedAllGrades())
+            assertNull(previous.evaluationNotice)
+            val expected = previous.copy(evaluationNotice = GradeEvaluationNotice(listOf("2026-2027学年1学期"), true, true))
+            for (body in listOf("""{"items":[]}""", "<html>fixture-denied</html>")) {
+                data = body
+                methods.clear()
+                assertEquals(expected, f.academic.refreshAllGrades())
+                assertEquals(listOf(HttpMethod.Get, HttpMethod.Post), methods)
+                assertEquals(expected, f.academic.cachedAllGrades())
+            }
+            assertFalse("fixture-" in f.diagnostics.exportText())
+            index = "成绩查询"
+            data = """{"items":[]}"""
+            val recovered = f.academic.refreshAllGrades()
+            assertTrue(recovered.grades.isEmpty())
+            assertNull(recovered.evaluationNotice)
+            assertEquals(recovered, f.academic.cachedAllGrades())
+        }
+    }
+
+    @Test fun partialGradeBlockKeepsOnlyMissingAffectedRecordsAndUsesFreshScores() = runBlocking {
+        val gets = mutableListOf<String>()
+        Fixture { req ->
+            val path = req.url.encodedPath
+            when {
+                path == "/sso/jziotlogin" -> respond("ok")
+                !path.startsWith("/cjcx/") -> respond("", HttpStatusCode.NotFound)
+                req.method == HttpMethod.Get -> {
+                    gets += path
+                    assertEquals("N305005", req.url.parameters["gnmkdm"])
+                    if (path.endsWith("Index.html")) respond("", HttpStatusCode.MethodNotAllowed)
+                    else respond(evaluationWarning)
+                }
+                else -> respond("""{"items":[
+                    {"kch":"A","kcmc":"数学","xnm":"2026","xqm":"3","jxb_id":"a","cj":98},
+                    {"kch":"D","kcmc":"算法","xnm":"2025","xqm":"12","cj":92}]}""")
+            }
+        }.use { f ->
+            val duplicate = """{"courseId":"B","courseName":"实验","termLabel":"2026-2027 第一学期","credit":2.0,
+                "scoreText":"90","gradePoint":4.0,"isPassed":true,"recordKey":"B|2026-3||b"}"""
+            f.cache.write(StorageNamespace.ACADEMIC, gradesKey, legacyBook.replace("}],", "},$duplicate],"))
+            repeat(2) {
+                gets.clear()
+                val book = f.academic.refreshAllGrades()
+                assertEquals(listOf("/cjcx/cjcx_cxXscjIndex.html", "/cjcx/cjcx_cxDgXscj.html"), gets)
+                assertEquals(listOf("A", "D", "B"), book.grades.map { it.courseId })
+                assertEquals("98", book.grades.first().scoreText)
+                assertTrue(book.grades.last().isOutsidePlanOther)
+                assertEquals(setOf("B"), book.outsidePlanCourseKeys)
+                assertEquals(123L, book.updatedAtEpochMillis)
+                assertTrue(book.evaluationNotice!!.preservedCachedGrades)
+                assertEquals(book, f.academic.cachedAllGrades())
+            }
+        }
+    }
+
+    @Test fun gradePostWarningsSurviveUnavailableIndexCorruptCacheAndBlockedPagination() = runBlocking {
+        var status = HttpStatusCode.OK
+        var body = """{"message":"$evaluationWarning","items":[]}"""
+        var paged = false
+        var posts = 0
+        Fixture { req ->
+            when {
+                req.url.encodedPath == "/sso/jziotlogin" -> respond("ok")
+                req.method == HttpMethod.Get -> respond("", HttpStatusCode.ServiceUnavailable)
+                paged && ++posts == 1 -> respond("""{"items":[{"kcmc":"数学","cj":90}],"totalPage":2}""")
+                else -> respond(body, status)
+            }
+        }.use { f ->
+            f.cache.write(StorageNamespace.ACADEMIC, gradesKey, "{")
+            val empty = f.academic.refreshAllGrades()
+            assertTrue(empty.grades.isEmpty())
+            assertEquals(GradeEvaluationNotice(listOf("2026-2027学年1学期"), true), empty.evaluationNotice)
+            assertEquals(empty, f.academic.cachedAllGrades())
+            f.cache.write(StorageNamespace.ACADEMIC, gradesKey, legacyBook)
+            val previous = assertNotNull(f.academic.cachedAllGrades())
+            for (code in listOf(HttpStatusCode.OK, HttpStatusCode.Forbidden)) {
+                status = code
+                body = "<div class='error'>未完全评价</div>"
+                paged = code == HttpStatusCode.OK
+                val book = f.academic.refreshAllGrades()
+                assertEquals(previous.copy(evaluationNotice = GradeEvaluationNotice(queryBlocked = true, preservedCachedGrades = true)), book)
+                assertEquals(book, f.academic.cachedAllGrades())
+            }
+            assertEquals(2, posts)
+            body = "fixture-denied"
+            assertIs<DomainError.HttpFailure>(assertFailsWith<CampusFailure> { f.academic.refreshAllGrades() }.error)
+            status = HttpStatusCode.OK
+            assertIs<DomainError.ParseFailure>(assertFailsWith<CampusFailure> { f.academic.refreshAllGrades() }.error)
+            assertEquals(previous.grades, f.academic.cachedAllGrades()?.grades)
+        }
+    }
+
+    @Test fun gradeIndexAccountChangeStopsBeforePostAndLeavesBothScopesUntouched() = runBlocking {
+        val scope = MutableStateFlow<String?>("fixture-scope")
+        Fixture { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            if (req.url.encodedPath == "/sso/jziotlogin") respond("ok") else {
+                scope.value = "other-scope"
+                respond(evaluationWarning)
+            }
+        }.use { f ->
+            val session = object : CampusSessionClient by f.session {
+                override val cacheScope = scope
+            }
+            val repo = DefaultAcademicRepository(session, f.cache)
+            f.cache.write(StorageNamespace.ACADEMIC, gradesKey, legacyBook)
+            assertIs<DomainError.AuthExpired>(assertFailsWith<CampusFailure> { repo.refreshAllGrades() }.error)
+            assertEquals(legacyBook, f.cache.read(StorageNamespace.ACADEMIC, gradesKey))
+            assertNull(repo.cachedAllGrades())
+        }
+    }
+
+    @Test fun optionalGradeProbePropagatesVpnAndAuthButAllowsTransientFailures() = runBlocking<Unit> {
+        var posts = 0
+        var denied = false
+        Fixture(vpn = true) { req ->
+            when {
+                req.url.host == "pass.ujs.edu.cn" -> respond("登录成功")
+                req.url.encodedPath == "/sso/jziotlogin" -> respond("ok")
+                req.method == HttpMethod.Post -> { posts++; respond("""{"items":[{"kcmc":"数学","cj":90}]}""") }
+                denied -> respond("", HttpStatusCode.Unauthorized)
+                else -> throw IOException("synthetic offline")
+            }
+        }.use { f ->
+            f.login()
+            f.auth.setNetworkMode(CampusNetworkMode.CAMPUS_DIRECT)
+            assertIs<DomainError.VpnConflict>(assertFailsWith<CampusFailure> { f.academic.refreshAllGrades() }.error)
+            assertEquals(0, posts)
+            val book = f.academic.refreshAllGrades(ignoreVpnConflict = true)
+            assertEquals(1, book.grades.size)
+            assertNull(book.evaluationNotice)
+            denied = true
+            assertIs<DomainError.AuthExpired>(assertFailsWith<CampusFailure> { f.academic.refreshAllGrades() }.error)
+            assertEquals(1, posts)
+            assertEquals(book, f.academic.cachedAllGrades())
+        }
+    }
+
     @Test fun grantedMenusPrimeFirstQueryOnceAndKeepPrivateFieldsLocal() = runBlocking {
         val menu = """<a onclick="clickMenu('N2151','/kbcx/xskbcx_menu.html','fixture-title')"></a>
             <a href="cjcx/cjcx_menu.html?su=fixture-person&amp;gnmkdm=N4500"></a>

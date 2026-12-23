@@ -79,6 +79,7 @@ internal val rootTabs = listOf(
             viewModel = models.academicViewModel,
             hasLocalCampusScope = access.hasLocalCampusScope,
             onOpenAuthSheet = onLogin,
+            onOpenEvaluationPortal = { navigation.openPortalService("jwxt") },
         )
     },
     RootTab(

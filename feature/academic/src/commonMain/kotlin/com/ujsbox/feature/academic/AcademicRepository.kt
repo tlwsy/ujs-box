@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlin.time.Clock
@@ -224,54 +225,79 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
         return menu
     }
 
+    private suspend fun probeGradeIndex(
+        menu: DiscoveredAcademicMenu, scope: String, ignoreVpnConflict: Boolean,
+    ): GradeEvaluationNotice? = withTimeoutOrNull(3_000L) {
+        val code = menu.gradesCode ?: "N305005"
+        val candidates = listOfNotNull(
+            indexUrl(menu.gradesIndexPath, code),
+            indexUrl("/cjcx/cjcx_cxXscjIndex.html", code),
+            indexUrl("/cjcx/cjcx_cxDgXscj.html", code),
+        ).distinct()
+        for (url in candidates) {
+            if (cacheScope.value != scope) expired()
+            try {
+                val response = client.get(url, ignoreVpnConflict)
+                if (response.needsAuthentication || cacheScope.value != scope) expired()
+                if (response.statusCode in 200..299 || response.statusCode == 403) {
+                    val notice = ZfAcademicParser.parseGradeEvaluationNotice(response.body)
+                    if (notice != null || response.statusCode in 200..299 && response.body.isNotBlank()) {
+                        return@withTimeoutOrNull notice
+                    }
+                }
+            } catch (e: CampusFailure) {
+                if (e.error is DomainError.AuthExpired || e.error is DomainError.VpnConflict) throw e
+                diagnostics?.record("Academic", "grade index unavailable", DiagnosticLogLevel.WARN)
+            }
+        }
+        null
+    }
+
     private suspend fun loadAllGrades(scope: String, ignoreVpnConflict: Boolean): GradeBookSnapshot {
         val menu = bootstrapMenu(scope, ignoreVpnConflict)
-        fun checkResponse(response: CampusResponse) {
-            if (response.needsAuthentication || cacheScope.value != scope) expired()
-            if (response.statusCode !in 200..299) throw CampusFailure(DomainError.HttpFailure(response.statusCode, "教务服务暂不可用"))
-        }
-        suspend fun <T> fetch(url: String, params: Map<String, String>, index: String?, parse: (String) -> T): T {
-            suspend fun post(): CampusResponse {
+        // The probe also primes the grade query. Never issue a second index GET after a parse failure.
+        var notice = probeGradeIndex(menu, scope, ignoreVpnConflict)
+        suspend fun fetchAllPages(url: String): List<GradeItem> {
+            val grades = mutableListOf<GradeItem>()
+            var page = 1
+            var count = 1
+            while (page <= count) {
                 if (cacheScope.value != scope) expired()
-                return client.postForm(url, params, ignoreVpnConflict)
-            }
-            fun read(response: CampusResponse): T {
+                val response = client.postForm(url, ZfAcademicParser.allGradesPageQuery(page), ignoreVpnConflict)
+                if (response.needsAuthentication || cacheScope.value != scope) expired()
+                val status = response.statusCode
+                if (status in 200..299 || status == 403) {
+                    ZfAcademicParser.parseGradeEvaluationNotice(response.body)?.let { found ->
+                        notice = GradeEvaluationNotice(
+                            affectedTerms = (notice?.affectedTerms.orEmpty() + found.affectedTerms)
+                                .distinct().take(ZfAcademicParser.MAX_EVALUATION_TERMS),
+                            queryBlocked = notice?.queryBlocked == true || found.queryBlocked,
+                        )
+                    }
+                }
                 try {
-                    checkResponse(response)
-                    return parse(response.body)
+                    if (status !in 200..299) throw CampusFailure(DomainError.HttpFailure(status, "教务服务暂不可用"))
+                    grades.addAll(ZfAcademicParser.parseGrades(response.body, ""))
+                    if (page == 1) count = ZfAcademicParser.pageCount(response.body)
                 } catch (e: CampusFailure) {
-                    if (retryCandidate(e)) diagnostics?.record("Academic", "${sanitizeUrlForLog(url)} status=${response.statusCode} keys=${diagnosticKeys(response.body)}", DiagnosticLogLevel.WARN)
+                    if (notice != null && (e.error is DomainError.ParseFailure || status == 403)) {
+                        // A blocked later page invalidates the entire paginated result.
+                        notice = notice?.copy(queryBlocked = true)
+                        return emptyList()
+                    }
+                    if (retryCandidate(e)) diagnostics?.record("Academic", "grade query status=$status page=$page", DiagnosticLogLevel.WARN)
                     throw e
                 }
+                page++
             }
-            val response = post()
-            try { return read(response) } catch (e: CampusFailure) {
-                if (index == null || e.error !is DomainError.ParseFailure) throw e
-                if (cacheScope.value != scope) expired()
-                checkResponse(client.get(index, ignoreVpnConflict))
-                return read(post())
-            }
-        }
-        suspend fun fetchAllPages(url: String, index: String?): List<GradeItem> {
-            val (first, count) = fetch(url, ZfAcademicParser.allGradesPageQuery(1), index) {
-                ZfAcademicParser.parseGrades(it, "") to ZfAcademicParser.pageCount(it)
-            }
-            return buildList {
-                addAll(first)
-                for (page in 2..count) {
-                    addAll(fetch(url, ZfAcademicParser.allGradesPageQuery(page), null) {
-                        ZfAcademicParser.parseGrades(it, "")
-                    })
-                }
-            }
+            return grades
         }
         val gradesUrls = (menu.gradesCode?.let(::gradesUrlsFor).orEmpty() + endpoints.gradesUrls).distinct()
-        val gradesIndex = indexUrl(menu.gradesIndexPath, menu.gradesCode)
         var lastFailure: CampusFailure = CampusFailure(DomainError.ParseFailure("缺少教务成绩接口地址"))
         var rawGrades: List<GradeItem>? = null
-        for ((position, url) in gradesUrls.withIndex()) {
+        for (url in gradesUrls) {
             try {
-                rawGrades = fetchAllPages(url, gradesIndex.takeIf { position == 0 })
+                rawGrades = fetchAllPages(url)
                 break
             } catch (e: CampusFailure) {
                 if (!retryCandidate(e)) throw e
@@ -279,26 +305,63 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
             }
         }
         val fetchedGrades = rawGrades ?: throw lastFailure
-        val (outsidePlanIds, auditSource) = fetchAuditOtherCourseIds(menu, scope, ignoreVpnConflict)
-        val taggedGrades = GradeGpaCalculator.ensureRecordKeys(
-            fetchedGrades.map { item ->
-                val isOutsidePlan = item.courseId.trim() in outsidePlanIds
-                if (isOutsidePlan) item.copy(isOutsidePlanOther = true) else item
-            },
-        )
-        val snapshot = GradeBookSnapshot(
-            grades = taggedGrades,
-            auditSource = auditSource,
-            outsidePlanCourseKeys = outsidePlanIds,
-            updatedAtEpochMillis = Clock.System.now().toEpochMilliseconds(),
-        )
+        if (cacheScope.value != scope) expired()
+        val cached = if (notice == null) null else try {
+            cachedAllGrades()?.takeIf { it.grades.isNotEmpty() }
+        } catch (e: CampusFailure) {
+            if (e.error !is DomainError.ParseFailure) throw e
+            null
+        }
+        if (cacheScope.value != scope) expired()
+        val snapshot = if (notice != null && fetchedGrades.isEmpty()) {
+            cached?.copy(evaluationNotice = notice?.copy(preservedCachedGrades = true))
+                ?: GradeBookSnapshot(emptyList(), evaluationNotice = notice)
+        } else {
+            val (outsidePlanIds, auditSource) = fetchAuditOtherCourseIds(menu, scope, ignoreVpnConflict)
+            val tagged = GradeGpaCalculator.ensureRecordKeys(fetchedGrades.map { item ->
+                if (item.courseId.trim() in outsidePlanIds) item.copy(isOutsidePlanOther = true) else item
+            })
+            val fresh = GradeBookSnapshot(
+                grades = tagged,
+                auditSource = auditSource,
+                outsidePlanCourseKeys = outsidePlanIds,
+                updatedAtEpochMillis = Clock.System.now().toEpochMilliseconds(),
+                evaluationNotice = notice,
+            )
+            if (cached == null) fresh else fresh.retainBlockedGrades(cached)
+        }
         if (cacheScope.value != scope) expired()
         cache.write(StorageNamespace.ACADEMIC, allGradesKey(scope), Json.encodeToString(snapshot))
+        if (cacheScope.value != scope) expired()
         diagnostics?.record(
             "Academic",
-            "allGrades count=${taggedGrades.size} audit=${auditSource.name} otherCount=${outsidePlanIds.size}",
+            "allGrades count=${snapshot.grades.size} audit=${snapshot.auditSource.name} otherCount=${snapshot.outsidePlanCourseKeys.size} " +
+                "evaluation=${notice != null} preserved=${snapshot.evaluationNotice?.preservedCachedGrades == true}",
         )
         return snapshot
+    }
+
+    private fun GradeBookSnapshot.retainBlockedGrades(cached: GradeBookSnapshot): GradeBookSnapshot {
+        val notice = evaluationNotice ?: return this
+        val affected = notice.affectedTerms.mapNotNull(ZfAcademicParser::evaluationTermLabel).toSet()
+        if (affected.isEmpty()) return this
+        val keys = grades.mapTo(mutableSetOf()) { it.recordKey }
+        // Assign keys to legacy records only. Renumbering duplicate nonblank keys would
+        // turn an already fetched record into a new attempt and inflate GPA totals.
+        val seen = mutableSetOf<String>()
+        val cachedGrades = cached.grades.filter { it.recordKey.isBlank() || seen.add(it.recordKey) }
+        val missing = GradeGpaCalculator.ensureRecordKeys(cachedGrades).filter { item ->
+            val term = GradeGpaCalculator.resolveTerm(item)
+            (term.label in affected || ZfAcademicParser.evaluationTermLabel(item.termLabel) in affected) &&
+                keys.add(item.recordKey)
+        }
+        if (missing.isEmpty()) return this
+        return copy(
+            grades = grades + missing,
+            outsidePlanCourseKeys = outsidePlanCourseKeys + missing.filter { it.isOutsidePlanOther }.map { it.courseId },
+            updatedAtEpochMillis = cached.updatedAtEpochMillis,
+            evaluationNotice = notice.copy(preservedCachedGrades = true),
+        )
     }
 
     private suspend fun fetchAuditOtherCourseIds(

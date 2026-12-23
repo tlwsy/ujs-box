@@ -5,6 +5,45 @@ import com.ujsbox.schoolauth.CampusFailure
 import kotlin.test.*
 
 class ZfAcademicParserTest {
+    @Test fun extractsOnlySafeEvaluationTermsAndNormalizesMarkup() {
+        val notice = ZfAcademicParser.parseGradeEvaluationNotice("""
+            不合格的用红色标识，通过补考或重修及格的用蓝色标识
+            <font color="red">【 2026-2027学年1学期&nbsp; 未<b>完全</b>评价 】</font>
+            [2026-2027学年1学期 未完全评价] [2025-2026学年第二学期 未完成教学质量评价]
+            【fixture-private 未完全评价】 &lt;span title=&quot;提示&quot;&gt;成绩查询&lt;/span&gt;
+            【2026-2027学年1学期正常考成绩】和【2026-2027学年1学期补考成绩】未开放查询!
+        """)
+        assertEquals(GradeEvaluationNotice(listOf("2026-2027学年1学期", "2025-2026学年第二学期"), true), notice)
+        val many = (2000..2040).joinToString { "【$it-${it + 1}学年1学期 未完全评价】" }
+        assertEquals(16, assertNotNull(ZfAcademicParser.parseGradeEvaluationNotice(many)).affectedTerms.size)
+        assertEquals(GradeEvaluationNotice(), ZfAcademicParser.parseGradeEvaluationNotice(
+            "【" + "x".repeat(5000) + " 未完全评价】"))
+    }
+
+    @Test fun detectsEvaluationVariantsAndDistinguishesBlockedQueries() {
+        for (warning in listOf("未完全评价", "未完成评价", "未完成教学评价", "未完成教学质量评价")) {
+            assertEquals(GradeEvaluationNotice(), ZfAcademicParser.parseGradeEvaluationNotice("<p>$warning</p>"))
+            for (block in listOf("未开放查询", "暂未开放查询", "不能查询成绩", "无法查询成绩")) {
+                assertEquals(GradeEvaluationNotice(queryBlocked = true),
+                    ZfAcademicParser.parseGradeEvaluationNotice("$warning &amp; $block"))
+            }
+        }
+        for (body in listOf("""{"error":"未完全评价"}""", """{"success":false,"message":"未完成评价","items":[]}""",
+            """<div class="error">未完全评价</div>""", "&lt;div class=&#39;alert-danger&#39;&gt;未完全评价&lt;/div&gt;")) {
+            assertEquals(GradeEvaluationNotice(queryBlocked = true), ZfAcademicParser.parseGradeEvaluationNotice(body))
+        }
+        assertEquals(GradeEvaluationNotice(), ZfAcademicParser.parseGradeEvaluationNotice(
+            """{"items":[],"message":"\u672a完成教学评价"}"""))
+    }
+
+    @Test fun ignoresNormalGradesInactiveWarningsAndUnrelatedQueryRestrictions() {
+        for (body in listOf("", "教学质量评价已完成", "补考成绩未开放查询", "不合格的用红色标识",
+            """{"items":[{"kcmc":"未完成评价","cj":90}]}""", "<!-- 未完全评价 --><script>var tip='未完全评价'</script>",
+            """<a title="未完成评价">成绩查询</a>""")) {
+            assertNull(ZfAcademicParser.parseGradeEvaluationNotice(body))
+        }
+    }
+
     @Test fun discoversActionAndCodeFromSameMenuLink() {
         val menu = ZfAcademicParser.parseMenuGnmkdm("""
             <a href="kbcx/generic.html?gnmkdm=N9999">普通查询</a>

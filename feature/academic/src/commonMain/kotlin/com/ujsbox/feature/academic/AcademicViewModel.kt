@@ -93,6 +93,9 @@ class AcademicViewModel internal constructor(
                             liveSyncedKey = null
                             gradesLiveSyncedScope = null
                         }
+                        // Reset the previous account before scheduling either load. A deferred
+                        // timetable reset would otherwise cancel the new account's grades job.
+                        if (scope != null) confirmScope(scope, manual = false)
                         refresh(ignore = false, manual = false)
                         if (activeTab == AcademicTab.GRADES && scope != null) {
                             refreshGrades(ignore = false, manual = false)
@@ -370,6 +373,7 @@ class AcademicViewModel internal constructor(
             error = gradesError,
             vpnConflict = gradesVpnConflict,
             inlineNotice = gradesInlineNotice,
+            evaluationNotice = book?.evaluationNotice,
         )
     }
 
@@ -429,7 +433,7 @@ class AcademicViewModel internal constructor(
                 publishGradesState()
                 return@launch
             }
-            if (repo.cacheScope.value != scope) return@launch
+            if (repo.cacheScope.value != scope || (scopeConfirmed && settingsScope != scope)) return@launch
             if (scope == null) {
                 gradesError = if (manual) DomainError.AuthExpired("请先登录统一身份认证后再同步成绩") else null
                 gradesIsLoading = false
@@ -451,7 +455,7 @@ class AcademicViewModel internal constructor(
                     }
                     if (!stillCurrent()) return@launch
                     if (cachedBook != null) {
-                        gradeBook = cachedBook
+                        gradeBook = preserveLocalGrades(cachedBook)
                     }
                 }
                 val auth = repo.sessionState.value
@@ -477,7 +481,7 @@ class AcademicViewModel internal constructor(
 
                 val fresh = repo.refreshAllGrades(ignore)
                 if (!stillCurrent()) return@launch
-                gradeBook = fresh
+                gradeBook = preserveLocalGrades(fresh)
                 gradesLiveSyncedScope = scope
                 gradesIsLoading = false
                 gradesIsRefreshing = false
@@ -514,6 +518,17 @@ class AcademicViewModel internal constructor(
             }
         }
         gradesLoad?.start()
+    }
+
+    private fun preserveLocalGrades(fresh: GradeBookSnapshot): GradeBookSnapshot {
+        val notice = fresh.evaluationNotice ?: return fresh
+        if (fresh.grades.isNotEmpty()) return fresh
+        val local = gradeBook?.takeIf { it.grades.isNotEmpty() } ?: run {
+            val content = screen.value as? AcademicUiState.Content ?: return fresh
+            if (content.grades.isEmpty()) return fresh
+            GradeBookSnapshot(content.grades, updatedAtEpochMillis = content.cachedAtEpochMillis ?: 0L)
+        }
+        return local.copy(evaluationNotice = notice.copy(preservedCachedGrades = true))
     }
 
     private fun importFriend(event: AcademicUiEvent.ImportFriendTimetable) {

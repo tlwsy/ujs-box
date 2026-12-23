@@ -17,6 +17,7 @@ struct AcademicContentListView: View {
     let onOpenAddCustomCourse: () -> Void
     let onOpenSettings: () -> Void
     let onOpenAuthSheet: () -> Void
+    let onOpenEvaluationPortal: () -> Void
     let onRefresh: () -> Void
     let onEvent: (AcademicUiEvent) -> Void
 
@@ -368,6 +369,7 @@ struct AcademicContentListView: View {
             isSearchOpen: isGradesSearchOpen,
             onOpenControls: onOpenGradesControls,
             onOpenAuthSheet: onOpenAuthSheet,
+            onOpenEvaluationPortal: onOpenEvaluationPortal,
             onEvent: onEvent
         )
     }

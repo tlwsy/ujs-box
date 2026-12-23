@@ -82,6 +82,7 @@ internal fun AcademicContent(
     onOpenAddCustomCourse: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAuthSheet: () -> Unit,
+    onOpenEvaluationPortal: (() -> Unit)? = null,
     onEvent: (AcademicUiEvent) -> Unit,
 ) {
     val tabs = remember {
@@ -435,6 +436,7 @@ internal fun AcademicContent(
                 isSearchOpen = isGradesSearchOpen,
                 onOpenControls = onOpenGradesControls,
                 onOpenAuthSheet = onOpenAuthSheet,
+                onOpenEvaluationPortal = onOpenEvaluationPortal,
                 onEvent = onEvent,
                 modifier = Modifier
                     .weight(1f)

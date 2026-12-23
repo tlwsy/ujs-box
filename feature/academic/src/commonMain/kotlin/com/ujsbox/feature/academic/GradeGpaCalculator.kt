@@ -98,6 +98,7 @@ data class GradesUiState(
     val totalCountInScope: Int = 0,
     val filteredCount: Int = 0,
     val totalAllGradesCount: Int = 0,
+    val evaluationNotice: GradeEvaluationNotice? = null,
 ) {
     val selectedScopeLabel: String
         get() = when (selectedScope) {
@@ -409,6 +410,7 @@ object GradeGpaCalculator {
         error: DomainError? = null,
         vpnConflict: DomainError.VpnConflict? = null,
         inlineNotice: String? = null,
+        evaluationNotice: GradeEvaluationNotice? = null,
     ): GradesUiState {
         val allGrades = ensureRecordKeys(allGradesRaw)
         val availableScopes = buildAvailableScopes(allGrades)
@@ -477,6 +479,7 @@ object GradeGpaCalculator {
             error = error,
             vpnConflict = vpnConflict,
             inlineNotice = inlineNotice,
+            evaluationNotice = evaluationNotice,
             auditSource = auditSource,
             selectedScope = effectiveScope,
             availableScopes = availableScopes,

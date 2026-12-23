@@ -73,6 +73,7 @@ fun AcademicScreen(
     modifier: Modifier = Modifier,
     hasLocalCampusScope: Boolean = true,
     onOpenAuthSheet: () -> Unit = {},
+    onOpenEvaluationPortal: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var selectedItem by remember { mutableStateOf<RenderedCourseItem?>(null) }
@@ -218,6 +219,7 @@ fun AcademicScreen(
                     },
                     onOpenSettings = { showSettings = true },
                     onOpenAuthSheet = onOpenAuthSheet,
+                    onOpenEvaluationPortal = onOpenEvaluationPortal,
                     onEvent = viewModel::onEvent,
                 )
             }

@@ -94,11 +94,15 @@ internal class RootNavigation(
         }
     }
 
+    fun openPortalService(serviceId: String) {
+        models.portalViewModel.onEvent(PortalUiEvent.OpenService(serviceId))
+        page = ServicePage.WEB
+    }
+
     fun openService(service: CampusService) {
         if (service.web) {
             // Only the registry supplies portal IDs. Never forward an external URI into the WebView.
-            models.portalViewModel.onEvent(PortalUiEvent.OpenService(service.key))
-            page = ServicePage.WEB
+            openPortalService(service.key)
         } else {
             page = ServicePage.fromKey(service.key)
         }

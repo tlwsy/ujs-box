@@ -928,6 +928,76 @@ class AcademicViewModelTest {
         }
     }
 
+    @Test fun evaluationNoticeKeepsCachedBookThroughControlsAndClearsAfterRecovery() = runBlocking {
+        withTimeout(5000) {
+            val notice = GradeEvaluationNotice(listOf("2026-2027学年1学期"), queryBlocked = true)
+            val book = GradeBookSnapshot(
+                listOf(GradeItem("A", "数学", "2026-2027 第一学期", 3.0, "90", 4.0, true)),
+                auditSource = AuditClassificationSource.ACADEMIC_AUDIT_SYNCED, updatedAtEpochMillis = 123L,
+            )
+            assertNull(Json.decodeFromString<GradeBookSnapshot>("""{"grades":[]}""").evaluationNotice)
+            val repo = FakeRepository().apply {
+                cachedGradesBook = book
+                allGradesRefreshOverride = { GradeBookSnapshot(emptyList(), updatedAtEpochMillis = 456L, evaluationNotice = notice) }
+            }
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Content }
+            vm.onEvent(AcademicUiEvent.SelectTab(AcademicTab.GRADES))
+            vm.state.first { it is AcademicUiState.Content && it.gradesState.evaluationNotice != null }
+            for (event in listOf(
+                AcademicUiEvent.SelectGradesScope(GradesScope.Term(2026, "3", "2026-2027 第一学期")),
+                AcademicUiEvent.SetGradeFilterPreset(GradeFilterPreset.ONLY_FAILED),
+                AcademicUiEvent.SetGradeSortMode(GradeSortMode.CREDIT_DESC),
+                AcademicUiEvent.SetGradeSearchQuery("无结果"),
+                AcademicUiEvent.SetCustomGpaMode(true),
+                AcademicUiEvent.RefreshGrades,
+            )) {
+                vm.onEvent(event)
+                val state = vm.content().gradesState
+                assertEquals(notice.copy(preservedCachedGrades = true), state.evaluationNotice)
+                assertEquals(1, state.totalAllGradesCount)
+                assertEquals(123L, state.cachedAtEpochMillis)
+                assertEquals(book.auditSource, state.auditSource)
+                assertNull(state.error)
+            }
+            repo.allGradesRefreshOverride = { GradeBookSnapshot(emptyList(), updatedAtEpochMillis = 789L) }
+            vm.onEvent(AcademicUiEvent.RefreshGrades)
+            vm.state.first { it is AcademicUiState.Content && it.gradesState.cachedAtEpochMillis == 789L }
+            assertNull(vm.content().gradesState.evaluationNotice)
+            assertEquals(0, vm.content().gradesState.totalAllGradesCount)
+        }
+    }
+
+    @Test fun evaluationBlockKeepsTermFallbackAndResetsOnAccountAndDebugChanges() = runBlocking {
+        withTimeout(5000) {
+            val repo = FakeRepository().apply {
+                refreshOverride = { term ->
+                    AcademicSnapshot(term, emptyList(), listOf(
+                        GradeItem("T", "数学", term.displayLabel, 3.0, "90", 4.0, true)
+                    ), emptyList(), 321L)
+                }
+                allGradesRefreshOverride = { GradeBookSnapshot(emptyList(), evaluationNotice = GradeEvaluationNotice()) }
+            }
+            val vm = AcademicViewModel(repo, Dispatchers.Unconfined) { monday }
+            vm.state.first { it is AcademicUiState.Content }
+            vm.onEvent(AcademicUiEvent.SelectTab(AcademicTab.GRADES))
+            vm.state.first { it is AcademicUiState.Content && it.gradesState.evaluationNotice != null }
+            assertEquals(321L, vm.content().gradesState.cachedAtEpochMillis)
+            assertEquals(1, vm.content().gradesState.totalAllGradesCount)
+            assertTrue(vm.content().gradesState.evaluationNotice!!.preservedCachedGrades)
+            repo.allGradesRefreshOverride = { GradeBookSnapshot(emptyList(), updatedAtEpochMillis = 999L) }
+            repo.cacheScope.value = "two"
+            vm.state.first { it is AcademicUiState.Content && it.gradesState.cachedAtEpochMillis == 999L }
+            assertNull(vm.content().gradesState.evaluationNotice)
+            assertEquals(0, vm.content().gradesState.totalAllGradesCount)
+            repo.allGradesRefreshOverride = { GradeBookSnapshot(emptyList(), evaluationNotice = GradeEvaluationNotice()) }
+            vm.onEvent(AcademicUiEvent.RefreshGrades)
+            vm.state.first { it is AcademicUiState.Content && it.gradesState.evaluationNotice != null }
+            vm.onEvent(AcademicUiEvent.DebugSetState(AcademicPreset.CONTENT))
+            assertNull(vm.content().gradesState.evaluationNotice)
+        }
+    }
+
     @Test fun gradesDomainIsDecoupledFromTimetableTermAndSupportsCustomGpa() = runBlocking {
         withTimeout(5000) {
             val repo = FakeRepository()

@@ -175,6 +175,9 @@ struct AcademicTabView: View {
                         onOpenAddCustomCourse: { customCourseEditor = CustomCourseEditorSelection(editingEntry: nil) },
                         onOpenSettings: { showSettings = true },
                         onOpenAuthSheet: onOpenAuthSheet,
+                        onOpenEvaluationPortal: {
+                            session.portalViewModel.onEvent(event: PortalUiEventOpenService(serviceId: "jwxt"))
+                        },
                         onRefresh: {
                             session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
                         },
