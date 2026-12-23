@@ -2,14 +2,18 @@ name-template: "v$NEXT_PATCH_VERSION"
 tag-template: "v$NEXT_PATCH_VERSION"
 categories:
   - title: "✨ 新功能"
-    labels: [enhancement, feature]
+    when:
+      labels: [enhancement, feature]
   - title: "🐛 Bug 修复"
-    labels: [bug, fix]
+    when:
+      labels: [bug, fix]
   - title: "♻️ 重构"
-    labels: [refactor]
+    when:
+      labels: [refactor]
   - title: "📝 文档"
-    labels: [documentation, "area: docs"]
-change-template: "- $TITLE (#$NUMBER) @$AUTHOR"
+    when:
+      labels: [documentation, "area: docs"]
+change-template: "- $CHANGE_TITLE ($CHANGE_REFERENCE) @$CHANGE_AUTHOR"
 template: |
   ## 更新内容
   $CHANGES

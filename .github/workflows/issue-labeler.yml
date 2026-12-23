@@ -1,0 +1,43 @@
+name: Issue Labeler
+
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const issue = context.payload.issue
+            const rules = {
+              'area: academic': /教务|课表|选课|考试|成绩|绩点|出分|\bacademic\b/i,
+              'area: pangguai': /胖乖|洗衣|烘干|\bpangguai\b/i,
+              'area: quzhi': /趣智|饮水|控水|热水|洗浴|\bquzhi\b/i,
+              'area: bus': /校车|班车|公交|\bbus\b/i,
+              'area: mail': /邮箱|邮件|\b(?:e-?)?mail\b/i,
+              'area: android': /安卓|\bandroid\b/i,
+              'area: ios': /苹果端|\b(?:ios|iphone|ipad|ipados)\b/i,
+              'area: ci': /持续集成|工作流|\b(?:ci|github actions?|workflow)\b/i,
+              'area: docs': /文档|使用指南|\b(?:docs?|documentation|readme)\b/i,
+              'refactor': /重构|\brefactor(?:ing)?\b/i,
+              'ux': /交互|体验|界面|\b(?:ui|ux)\b/i,
+              'release': /发布|发版|\brelease\b/i,
+              'bug': /闪退|崩溃|故障|报错|缺陷|\b(?:bug|fix|bugfix|crash)\b/i,
+              'enhancement': /新功能|功能建议|新增|优化|改进|增强|\b(?:feat|feature|enhancement)\b/i,
+            }
+            const existing = new Set(issue.labels.map(label => label.name))
+            const labels = Object.keys(rules).filter(name =>
+              !existing.has(name) && rules[name].test(issue.title)
+            )
+            if (labels.length) {
+              await github.rest.issues.addLabels({
+                ...context.repo, issue_number: issue.number, labels
+              })
+            }

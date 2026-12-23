@@ -1,0 +1,30 @@
+name: Stale Issues and PRs
+
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          days-before-issue-stale: 60
+          days-before-pr-stale: 30
+          days-before-close: 14
+          stale-issue-label: stale
+          stale-pr-label: stale
+          exempt-issue-labels: pinned,roadmap
+          exempt-pr-labels: pinned,roadmap
+          remove-stale-when-updated: true
+          stale-issue-message: 这个 Issue 已有 60 天没有新动态了。如果仍需跟进，欢迎留言。再过 14 天没有新动态，我们会自动关闭它。
+          stale-pr-message: 这个 PR 已有 30 天没有新动态了。如果还在推进，欢迎留言或提交更新。再过 14 天没有新动态，我们会自动关闭它。
+          close-issue-message: 提醒后 14 天仍无新动态，先关闭这个 Issue。如果问题仍在，欢迎留言，我们可以重新打开它。
+          close-pr-message: 提醒后 14 天仍无新动态，先关闭这个 PR。如果想继续推进，欢迎留言，我们可以重新打开它。
