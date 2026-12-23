@@ -32,6 +32,7 @@ internal fun ServiceDestination(
         ServicePage.BUS -> BusScreen(models.busViewModel, onBack = { navigation.navigateUp(access.canViewRecords) })
         ServicePage.STUDY -> StudyScreen(
             viewModel = models.emptyClassroomViewModel,
+            libraryViewModel = models.libraryViewModel,
             canViewRecords = access.canViewRecords,
             onLogin = onLogin,
             onOpenLibraryPortal = {

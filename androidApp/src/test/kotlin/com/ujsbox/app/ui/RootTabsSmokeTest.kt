@@ -67,6 +67,7 @@ class RootTabsSmokeTest {
             campusAuthViewModel = container.makeCampusAuthViewModel(),
             academicViewModel = academicVm,
             emptyClassroomViewModel = container.makeEmptyClassroomViewModel(),
+            libraryViewModel = container.makeLibraryViewModel(),
             hubViewModel = container.makeCampusHubViewModel(),
             mailViewModel = container.makeMailViewModel(),
             volunteerViewModel = container.makeVolunteerViewModel(),

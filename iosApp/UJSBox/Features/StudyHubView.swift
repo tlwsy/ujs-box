@@ -162,9 +162,10 @@ struct StudyHubView: View {
                     .background(UjsSemanticColors.surfaceGrouped)
                 } else {
                     classroomsContent
+                        .id(dashboard.activeScope)
                 }
             case .library:
-                LibrarySeatPreviewView {
+                LibrarySeatView {
                     session.portalViewModel.onEvent(event: PortalUiEventOpenService(serviceId: "lib"))
                 }
             }
@@ -727,48 +728,5 @@ private struct StudyPeriodPickerSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-    }
-}
-
-private struct LibrarySeatPreviewView: View {
-    let onOpenLibraryPortal: () -> Void
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: UjsSpacing.md) {
-                HStack(spacing: UjsSpacing.md) {
-                    Image(systemName: "books.vertical")
-                        .font(.title2)
-                        .foregroundStyle(.tint)
-                        .frame(width: UjsTouchTarget.minimum, height: UjsTouchTarget.minimum)
-                        .background(UjsSemanticColors.surfaceSecondary, in: Circle())
-                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                        Text("图书馆座位（我去图书馆）")
-                            .font(.headline)
-                        Text("将在下一阶段作为独立第三方模块接入")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Divider()
-                Text("规划能力：实时查看各场馆/阅览室余量、座位图与拥挤度分级（宽松 / 适中 / 拥挤 / 爆满），并支持本人账号预约、暂离、退座与到馆签到提醒。坚持不提供自动抢座或绕过违约机制。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Text("当前可先在微信「江苏大学图书馆」公众号「微服务 → 我要找座」中选座，或查看校内图书馆页面。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Button(action: onOpenLibraryPortal) {
-                    Label("打开校内图书馆", systemImage: "arrow.up.right")
-                        .frame(minHeight: UjsTouchTarget.minimum)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(UjsSpacing.lg)
-            .background(.background, in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
-            .padding(UjsSpacing.lg)
-        }
-        .background(UjsSemanticColors.surfaceGrouped)
     }
 }

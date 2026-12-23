@@ -79,6 +79,7 @@ import com.ujsbox.feature.academic.EmptyClassroomUiEvent
 import com.ujsbox.feature.academic.EmptyClassroomUiState
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.academic.UjsClassSchedule
+import com.ujsbox.feature.library.LibraryViewModel
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -151,6 +152,7 @@ private fun formatPeriodsCompact(periods: List<Int>): String {
 @Composable
 internal fun StudyScreen(
     viewModel: EmptyClassroomViewModel,
+    libraryViewModel: LibraryViewModel,
     canViewRecords: Boolean,
     onLogin: () -> Unit,
     onOpenLibraryPortal: () -> Unit,
@@ -187,7 +189,10 @@ internal fun StudyScreen(
                     EmptyClassroomPane(viewModel = viewModel, onLogin = onLogin)
                 }
             }
-            StudySection.LIBRARY -> LibrarySeatPreviewPane(onOpenLibraryPortal = onOpenLibraryPortal)
+            StudySection.LIBRARY -> LibrarySeatPane(
+                viewModel = libraryViewModel,
+                onOpenLibraryPortal = onOpenLibraryPortal,
+            )
         }
     }
 }
@@ -845,75 +850,5 @@ private fun PeriodSelectorSheetContent(
             }
         }
         Spacer(Modifier.size(UjsSpacing.md))
-    }
-}
-
-@Composable
-private fun LibrarySeatPreviewPane(onOpenLibraryPortal: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
-    ) {
-        Surface(
-            shape = UjsRadius.cardShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(UjsSpacing.lg),
-                verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md),
-                ) {
-                    Surface(
-                        shape = UjsRadius.capsuleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_local_library),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(UjsSpacing.md).size(UjsSpacing.xxl),
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
-                        Text("图书馆座位（我去图书馆）", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "将在下一阶段作为独立第三方模块接入",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
-                Text(
-                    text = "规划能力：实时查看各场馆/阅览室余量、座位图与拥挤度分级（宽松 / 适中 / 拥挤 / 爆满），并支持本人账号预约、暂离、退座与到馆签到提醒。坚持不提供自动抢座或绕过违约机制。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "当前可先在微信「江苏大学图书馆」公众号「微服务 → 我要找座」中选座，或查看校内图书馆页面。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Button(
-                    onClick = onOpenLibraryPortal,
-                    shape = UjsRadius.capsuleShape,
-                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_open_in_new),
-                        contentDescription = null,
-                        modifier = Modifier.size(UjsSpacing.lg),
-                    )
-                    Text("打开校内图书馆", modifier = Modifier.padding(start = UjsSpacing.sm))
-                }
-            }
-        }
     }
 }

@@ -29,6 +29,7 @@ final class UjsSession {
     let campusAuthViewModel: CampusAuthViewModel
     let academicViewModel: AcademicViewModel
     let emptyClassroomViewModel: EmptyClassroomViewModel
+    let libraryViewModel: LibraryViewModel
     let portalViewModel: PortalViewModel
     let campusHubViewModel: CampusHubViewModel
     let volunteerViewModel: VolunteerViewModel
@@ -57,6 +58,9 @@ final class UjsSession {
         self.campusAuthViewModel = appContainer.makeCampusAuthViewModel()
         self.academicViewModel = useFixtures ? AcademicViewModel() : appContainer.makeAcademicViewModel()
         self.emptyClassroomViewModel = useFixtures ? EmptyClassroomViewModel() : appContainer.makeEmptyClassroomViewModel()
+        self.libraryViewModel = useFixtures
+            ? LibraryViewModel(entry: LibraryModuleEntry(config: appContainer.remoteConfigStore))
+            : appContainer.makeLibraryViewModel()
         self.portalViewModel = appContainer.makePortalViewModel()
         self.campusHubViewModel = appContainer.makeCampusHubViewModel()
         self.volunteerViewModel = appContainer.makeVolunteerViewModel()
@@ -122,6 +126,7 @@ extension UjsSession {
         ), useFixtures: true)
         session.academicViewModel.onEvent(event: AcademicUiEventDebugSetState(preset: .content))
         session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventDebugSetState(preset: .content))
+        session.libraryViewModel.onEvent(event: LibraryUiEventDebugSetState(preset: .content))
         session.pangguaiViewModel.onEvent(event: PangguaiUiEventDebugSetState(preset: .content))
         return session
     }

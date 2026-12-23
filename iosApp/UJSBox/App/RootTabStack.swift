@@ -50,7 +50,6 @@ struct RootTabStack: View {
                 .toolbar { diagnosticsToolbarItem }
         case .study:
             StudyHubView(onLogin: { showAuthSheet = true })
-                .id(dashboard.activeScope)
                 .navigationTitle("去哪自习")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { diagnosticsToolbarItem }

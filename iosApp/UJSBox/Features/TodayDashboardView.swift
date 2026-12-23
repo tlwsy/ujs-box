@@ -27,7 +27,7 @@ struct TodayDashboardView: View {
                     } else if !dashboard.connected || dashboard.authConflict != nil {
                         signInCard
                     }
-                    let cards = hub.cards.filter { $0.visible && (dashboard.hasCampusAccess || $0.key == "bus") }
+                    let cards = hub.cards.filter { $0.visible && (dashboard.hasCampusAccess || $0.key == "bus" || $0.key == "study") }
                     ForEach(rows(cards), id: \.id) { row in
                         if let second = row.second {
                             HStack(alignment: .top, spacing: UjsSpacing.md) {
@@ -109,7 +109,8 @@ struct TodayDashboardView: View {
                 Button(action: onLogin) {
                     Text("登录校内账号").frame(minHeight: UjsTouchTarget.minimum)
                 }
-                .ujsGlassButton(prominent: true)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
             }
             .dashboardCard()
         }
@@ -164,6 +165,13 @@ struct TodayDashboardView: View {
         }
         if hub?.cards.contains(where: { $0.key == "bus" && $0.visible }) == true {
             session.busViewModel.onEvent(event: BusUiEventRefresh.shared)
+        }
+        if hub?.cards.contains(where: { $0.key == "study" && $0.visible }) == true,
+           let libraryState = dashboard.library,
+           case .content = onEnum(of: libraryState),
+           dashboard.libraryHeadline?.needsAuth != true,
+           dashboard.libraryHeadline?.isMaintenance != true {
+            session.libraryViewModel.onEvent(event: LibraryUiEventRefresh.shared)
         }
         await dashboard.refreshCampusBadges(using: session)
     }

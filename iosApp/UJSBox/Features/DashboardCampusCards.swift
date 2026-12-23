@@ -237,7 +237,9 @@ struct DashboardStudyCard: View {
     let onLogin: () -> Void
 
     private var periodSuffix: String {
-        guard let summary = dashboard.studyHeadline?.periodSummary, !summary.isEmpty else { return "" }
+        guard dashboard.hasCampusAccess,
+              let summary = dashboard.studyHeadline?.periodSummary,
+              !summary.isEmpty else { return "" }
         return " · \(summary)"
     }
 
@@ -258,57 +260,100 @@ struct DashboardStudyCard: View {
             }
             .buttonStyle(.plain)
 
-            if let state = dashboard.study {
-                switch onEnum(of: state) {
-                case .loading:
-                    UjsLoadingSkeletonView(count: 1)
-                case .empty(let value):
-                    Text(value.title).font(.subheadline.weight(.medium))
-                    Text(value.message).font(.footnote).foregroundStyle(.secondary)
-                    let emptyCaption = emptyMetaCaption(value)
-                    if !emptyCaption.isEmpty {
-                        Text(emptyCaption)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                case .error(let value):
-                    DashboardIssue(error: value.error, onLogin: onLogin) { _ in
-                        session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventRetry.shared)
-                    }
-                case .vpnConflict(let value):
-                    DashboardIssue(error: value.error, onLogin: onLogin) { ignore in
-                        session.emptyClassroomViewModel.onEvent(
-                            event: ignore
-                                ? EmptyClassroomUiEventIgnoreVpnConflictAndRetry.shared
-                                : EmptyClassroomUiEventRetryAfterVpnConflict.shared
-                        )
-                    }
-                case .content(let value):
-                    NavigationLink(value: UjsSession.ServiceRoute.study) {
-                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                            let count = dashboard.studyHeadline?.availableCount?.intValue ?? Int(value.totalMatchedCount)
-                            Text("\(count) 间空闲教室")
-                                .font(.title2.bold())
-                            if let hint = dashboard.studyHeadline?.topBuildingHint, !hint.isEmpty {
-                                Text(hint)
-                                    .font(.subheadline)
-                            }
-                            Text(metaCaption(value))
+            if dashboard.hasCampusAccess {
+                if let state = dashboard.study {
+                    switch onEnum(of: state) {
+                    case .loading:
+                        UjsLoadingSkeletonView(count: 1)
+                    case .empty(let value):
+                        Text(value.title).font(.subheadline.weight(.medium))
+                        Text(value.message).font(.footnote).foregroundStyle(.secondary)
+                        let emptyCaption = emptyMetaCaption(value)
+                        if !emptyCaption.isEmpty {
+                            Text(emptyCaption)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                    case .error(let value):
+                        DashboardIssue(error: value.error, onLogin: onLogin) { _ in
+                            session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventRetry.shared)
+                        }
+                    case .vpnConflict(let value):
+                        DashboardIssue(error: value.error, onLogin: onLogin) { ignore in
+                            session.emptyClassroomViewModel.onEvent(
+                                event: ignore
+                                    ? EmptyClassroomUiEventIgnoreVpnConflictAndRetry.shared
+                                    : EmptyClassroomUiEventRetryAfterVpnConflict.shared
+                            )
+                        }
+                    case .content(let value):
+                        NavigationLink(value: UjsSession.ServiceRoute.study) {
+                            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                                let count = dashboard.studyHeadline?.availableCount?.intValue ?? Int(value.totalMatchedCount)
+                                Text("\(count) 间空闲教室")
+                                    .font(.title2.bold())
+                                if let hint = dashboard.studyHeadline?.topBuildingHint, !hint.isEmpty {
+                                    Text(hint)
+                                        .font(.subheadline)
+                                }
+                                Text(metaCaption(value))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                } else {
+                    UjsLoadingSkeletonView(count: 1)
                 }
             } else {
-                UjsLoadingSkeletonView(count: 1)
+                Text("登录校内账号后可查询各教学楼空闲教室。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let lib = dashboard.libraryHeadline {
+                if lib.isMaintenance {
+                    Divider()
+                    Text("图书馆座位 · 维护中")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if lib.available, let seats = lib.totalAvailableSeats {
+                    Divider()
+                    let libLine = [
+                        "图书馆余 \(seats.intValue) 座",
+                        lib.overallCrowdingLabel.isEmpty ? nil : lib.overallCrowdingLabel,
+                        lib.fromCache ? "缓存" : nil
+                    ].compactMap { $0 }.joined(separator: " · ")
+                    Text(libLine)
+                        .font(.subheadline)
+                    let libSub: [String] = [
+                        lib.myReservationSummary.flatMap { $0.isEmpty ? nil : "我的预约：\($0)" }
+                            ?? lib.quietestHallHint.flatMap { $0.isEmpty ? nil : $0 },
+                        LibraryDateFormatting.dateTimeText(lib.updatedAtEpochMillis).map { "更新于 \($0)" }
+                    ].compactMap { $0 }
+                    if !libSub.isEmpty {
+                        Text(libSub.joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .privacySensitive()
+                    }
+                } else if !dashboard.hasCampusAccess {
+                    Divider()
+                    Text("图书馆座位 · 点此查看")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .monospacedDigit()
         .privacySensitive()
         .dashboardCard()
+        .task {
+            session.libraryViewModel.onEvent(event: LibraryUiEventLoadInitial.shared)
+        }
         .task(id: dashboard.activeScope) {
             guard dashboard.hasCampusAccess else { return }
             session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventLoadInitial.shared)

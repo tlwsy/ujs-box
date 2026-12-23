@@ -21,6 +21,7 @@ kotlin.sourceSets {
         api(project(":feature:pangguai"))
         api(project(":feature:quzhi"))
         api(project(":feature:bus"))
+        api(project(":feature:library"))
         api(libs.lifecycle.viewmodel)
     }
 }
@@ -41,6 +42,7 @@ kotlin.targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarge
         export(project(":feature:pangguai"))
         export(project(":feature:quzhi"))
         export(project(":feature:bus"))
+        export(project(":feature:library"))
         export(libs.lifecycle.viewmodel)
     }
 }

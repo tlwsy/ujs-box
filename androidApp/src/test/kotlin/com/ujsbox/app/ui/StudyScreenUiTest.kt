@@ -14,6 +14,9 @@ import com.ujsbox.app.design.UjsBoxTheme
 import com.ujsbox.feature.academic.EmptyClassroomDebugPreset
 import com.ujsbox.feature.academic.EmptyClassroomUiEvent
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
+import com.ujsbox.feature.library.LibraryDebugPreset
+import com.ujsbox.feature.library.LibraryUiEvent
+import com.ujsbox.feature.library.LibraryViewModel
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -37,12 +40,15 @@ class StudyScreenUiTest {
     @Test
     fun studyScreenRendersFiveStatesAndLibraryPreview() {
         val vm = EmptyClassroomViewModel()
+        val libraryVm = LibraryViewModel()
         vm.onEvent(EmptyClassroomUiEvent.DebugSetState(EmptyClassroomDebugPreset.CONTENT))
+        libraryVm.onEvent(LibraryUiEvent.DebugSetState(LibraryDebugPreset.AUTH_REQUIRED))
 
         composeRule.setContent {
             UjsBoxTheme(darkTheme = false, dynamicColor = false) {
                 StudyScreen(
                     viewModel = vm,
+                    libraryViewModel = libraryVm,
                     canViewRecords = true,
                     onLogin = {},
                     onOpenLibraryPortal = {},
