@@ -29,10 +29,12 @@ internal fun ServiceDestination(
             }
         }
         ServicePage.BUS -> BusScreen(models.busViewModel, onBack = { navigation.navigateUp(access.canViewRecords) })
+        ServicePage.CARD -> CardScreen(models.cardViewModel, onLogin, launchGuard = models.cardLaunchGuard)
         ServicePage.PORTAL, ServicePage.WEB -> PortalScreen(
             viewModel = models.portalViewModel,
             campusSessionClient = models.campusSessionClient,
             onDismissService = if (destination == ServicePage.WEB) ({ navigation.closePage(access.canViewRecords) }) else null,
+            onOpenCard = { navigation.openNative("card") },
         )
         ServicePage.MAIL, ServicePage.VOLUNTEER -> {
             if (!access.canViewRecords) {

@@ -139,6 +139,7 @@ struct TodayDashboardView: View {
     @ViewBuilder private func card(_ card: DashboardCard) -> some View {
         switch card.key {
         case "academic": DashboardCourseCard(onLogin: onLogin)
+        case "card": DashboardCardOverview(onLogin: onLogin)
         case "volunteer": DashboardMetricCard(route: .volunteer, title: card.title, onLogin: onLogin)
         case "mail": DashboardMetricCard(route: .mail, title: card.title, onLogin: onLogin)
         case "bus": DashboardBusCard()
@@ -150,6 +151,7 @@ struct TodayDashboardView: View {
         // Each intent starts work in its own KMP viewModelScope. Never send water transaction events here.
         if dashboard.connected {
             session.academicViewModel.onEvent(event: AcademicUiEventRefresh.shared)
+            session.cardViewModel.onEvent(event: CardUiEventRefresh.shared)
         }
         if let account = dashboard.laundryAccount, case .signedIn = onEnum(of: account) {
             session.pangguaiViewModel.onEvent(event: PangguaiUiEventRefresh.shared)

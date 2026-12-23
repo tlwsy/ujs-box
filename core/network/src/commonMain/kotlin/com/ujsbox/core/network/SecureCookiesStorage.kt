@@ -23,7 +23,7 @@ class SecureCookiesStorage(
     init {
         // Only isolated feature jars may opt out of persistence. The authentication jar must
         // always have system-backed storage in production.
-        require(secureStorage != null || storageNamespace in setOf(StorageNamespace.VOLUNTEER, StorageNamespace.MAIL))
+        require(secureStorage != null || storageNamespace in setOf(StorageNamespace.VOLUNTEER, StorageNamespace.MAIL, StorageNamespace.CARD))
     }
     @Serializable private data class Entry(val name: String, val value: String, val encoding: String,
         val domain: String, val hostOnly: Boolean, val path: String, val secure: Boolean,

@@ -33,6 +33,8 @@ final class DashboardSnapshot {
     var waterAccount: QuzhiAccountState?
     var laundryAccount: PangguaiAuthState?
     var bus: BusUiState?
+    var card: CardHeadlineSnapshot?
+    var cardState: CardUiState?
 
     func setCampusScope(_ scope: String?, offline: Bool) {
         self.offline = scope != nil && offline
@@ -44,6 +46,8 @@ final class DashboardSnapshot {
         mail = nil
         mailLoad = .initial
         academic = nil
+        card = nil
+        cardState = nil
     }
 
     func refreshCampusBadges(using session: UjsSession) async {
@@ -54,6 +58,7 @@ final class DashboardSnapshot {
         }
         if !volunteerLoad.busy { session.volunteerViewModel.refresh(ignore: false) }
         if !mailLoad.busy { session.mailViewModel.refreshHeadline() }
+        session.cardViewModel.onEvent(event: CardUiEventRefresh.shared)
         for await value in session.volunteerViewModel.state {
             guard !Task.isCancelled, owner == activeScope else { return }
             if !value.loading && !value.refreshing { break }
@@ -150,6 +155,17 @@ final class DashboardSnapshot {
             if !laundryActivities.isEmpty { return "计时中" }
         case "bus":
             if let bus, case .maintenance = onEnum(of: bus) { return "维护中" }
+        case "card":
+            guard hasCampusAccess, let card, card.available else { return nil }
+            if card.isLowBalance, let fen = card.balanceFen {
+                return "低余额 ¥\(cardFormatYuan(fen.int64Value))"
+            }
+            if card.isLowElectricity, let kwh = card.remainingKwh {
+                return "低电量 \(cardFormatKwh(kwh.doubleValue))度"
+            }
+            if let fen = card.balanceFen {
+                return "¥\(cardFormatYuan(fen.int64Value))" + (card.fromCache ? " · 缓存" : "")
+            }
         default: break
         }
         return nil
@@ -235,6 +251,20 @@ struct DashboardSubscriptions: ViewModifier {
                 for await value in session.busViewModel.state {
                     guard !Task.isCancelled else { return }
                     dashboard.bus = value
+                }
+            }
+            .task(id: activeScope) {
+                guard let owner = activeScope else { return }
+                for await value in session.cardViewModel.headline {
+                    guard !Task.isCancelled, dashboard.activeScope == owner else { return }
+                    dashboard.card = value.available ? value : nil
+                }
+            }
+            .task(id: activeScope) {
+                guard let owner = activeScope else { return }
+                for await value in session.cardViewModel.state {
+                    guard !Task.isCancelled, dashboard.activeScope == owner else { return }
+                    dashboard.cardState = value
                 }
             }
     }

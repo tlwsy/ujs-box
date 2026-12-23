@@ -27,6 +27,9 @@ import com.ujsbox.feature.academic.TodaySchedulePhase
 import com.ujsbox.feature.bus.BusUiEvent
 import com.ujsbox.feature.bus.BusUiState
 import com.ujsbox.feature.bus.BusViewModel
+import com.ujsbox.feature.card.CardUiEvent
+import com.ujsbox.feature.card.CardUiState
+import com.ujsbox.feature.card.CardViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiAuthState
 import com.ujsbox.feature.pangguai.PangguaiUiEvent
@@ -59,6 +62,7 @@ internal fun TodayDashboardScreen(
     water: QuzhiViewModel,
     laundry: PangguaiViewModel,
     bus: BusViewModel,
+    card: CardViewModel,
     onLogin: () -> Unit,
     onReconnect: () -> Unit,
     onAcademic: () -> Unit,
@@ -74,8 +78,9 @@ internal fun TodayDashboardScreen(
     val devices by laundry.state.collectAsStateWithLifecycle()
     val laundryAuth by laundry.authState.collectAsStateWithLifecycle()
     val routes by bus.state.collectAsStateWithLifecycle()
+    val cardState by card.state.collectAsStateWithLifecycle()
     val canViewRecords = signedIn || offline
-    val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry)
+    val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry, card)
     val cards = prefs.cards.filter { it.visible }.map { it.key }
     val showBus = "bus" in cards
     val linkedLaundry = laundryAuth == PangguaiAuthState.SignedIn && devices !is PangguaiUiState.Maintenance
@@ -107,6 +112,7 @@ internal fun TodayDashboardScreen(
 
     val syncing = signedIn && (classes == AcademicUiState.Loading ||
         (classes as? AcademicUiState.Content)?.isRefreshing == true ||
+        (cardState as? CardUiState.Content)?.isRefreshing == true ||
         hours.loading || hours.refreshing || inbox.loading || inbox.refreshing)
     val refreshing = syncing || (showBus && routes == BusUiState.Loading) ||
         (linkedLaundry && (devices as? PangguaiUiState.Content)?.isRefreshing == true)
@@ -126,6 +132,7 @@ internal fun TodayDashboardScreen(
             academic.onEvent(AcademicUiEvent.Refresh)
             volunteer.refresh(false)
             mail.refreshHeadline()
+            card.onEvent(CardUiEvent.Refresh)
         }
         if (showBus && routes !is BusUiState.Maintenance) bus.onEvent(BusUiEvent.Refresh)
         if (linkedLaundry) laundry.onEvent(PangguaiUiEvent.Refresh)
@@ -202,6 +209,9 @@ internal fun TodayDashboardScreen(
                     !canViewRecords -> Unit
                     key == "academic" -> item(key = key) {
                         CourseOverview(classes, now.toEpochSecond(), academic, onLogin, onAcademic)
+                    }
+                    key == "card" -> item(key = key) {
+                        CardOverview(card, onLogin) { onNative("card") }
                     }
                     key in metricKeys -> {
                         if (cards.getOrNull(index - 1) in metricKeys) return@forEachIndexed
@@ -430,6 +440,42 @@ private fun DashboardIssue(error: DomainError, onLogin: () -> Unit, retry: (Bool
             TextButton(onClick = { retry(true) }, modifier = Modifier.heightIn(min = UjsTouchTarget.minimum)) {
                 Text("忽略并继续尝试")
             }
+        }
+    }
+}
+
+@Composable
+private fun CardOverview(viewModel: CardViewModel, onLogin: () -> Unit, onOpen: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val headline by viewModel.headline.collectAsStateWithLifecycle()
+    val warning = headline.available && (headline.isLowBalance || headline.isLowElectricity)
+    DashboardCardView("校园卡", R.drawable.ic_credit_card, onOpen, warning = warning) {
+        when {
+            headline.available -> {
+                Text(
+                    text = headline.balanceFen?.let { "¥ ${formatYuanFromFen(it)}" } ?: "—",
+                    style = MaterialTheme.typography.headlineMedium.tabularNumbers(),
+                )
+                val details = buildList {
+                    if (headline.isLowBalance) add("余额偏低")
+                    headline.remainingKwh?.let { kwh ->
+                        val dormLabel = headline.boundDormTitle?.substringAfterLast(" · ") ?: "宿舍电费"
+                        add("$dormLabel ${formatKwh(kwh)} kWh" + if (headline.isLowElectricity) " · 偏低" else "")
+                    }
+                    if (headline.fromCache) add("本地缓存")
+                }.joinToString(" · ")
+                if (details.isNotEmpty()) Caption(details)
+            }
+            state is CardUiState.Loading -> UjsLoadingSkeleton(itemCount = 1)
+            state is CardUiState.CardAuthRequired -> Caption("点击进入授权连接校园一卡通")
+            state is CardUiState.Empty -> Caption((state as CardUiState.Empty).message.ifBlank { "当前账号下暂无可用校园卡" })
+            state is CardUiState.Error -> DashboardIssue((state as CardUiState.Error).error, onLogin) {
+                viewModel.onEvent(CardUiEvent.Refresh)
+            }
+            state is CardUiState.VpnConflict -> DashboardIssue((state as CardUiState.VpnConflict).error, onLogin) { ignore ->
+                viewModel.onEvent(if (ignore) CardUiEvent.IgnoreVpnConflictAndRetry else CardUiEvent.RetryAfterVpnConflict)
+            }
+            else -> Caption("点击查看校园卡付款码、账单与宿舍电费")
         }
     }
 }

@@ -46,6 +46,13 @@ class ContainerSmokeTest {
             assertEquals(NetworkNamespace.entries.size, container.httpClientIdentityMap().values.toSet().size)
             val url = Url("https://example.invalid/")
             val auth = container.clients.getValue(NetworkNamespace.SCHOOL_AUTH)
+            val card = container.clients.getValue(NetworkNamespace.CARD)
+            assertIs<CampusFeatureCookies>(card.cookies)
+            assertEquals(ModuleCategory.SCHOOL, container.moduleEntries.single { it.id == ModuleId.CARD }.id.category)
+            container.clients.values.filter { it !== card }.forEach {
+                assertNotSame(it.client, card.client)
+                assertNotSame(it.cookies, card.cookies)
+            }
             auth.cookies.addCookie(url, Cookie("isolation", "test"))
             assertTrue(auth.cookies.get(url).isNotEmpty())
             for (other in container.clients.values.filter { it !== auth }) {
@@ -55,6 +62,27 @@ class ContainerSmokeTest {
             }
         } finally { container.close() }
     }
+    @Test fun signOutRemovesCardSecretsWithoutAnActiveCardScreen() = runBlocking {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        UjsBoxCache.Schema.create(driver)
+        val cache = NamespacedCacheStore(driver)
+        val secure = InMemorySecureStorage()
+        secure.write(StorageNamespace.SCHOOL_AUTH, "privateCacheScope", "scope-a")
+        secure.write(StorageNamespace.CARD, "bearer.v1", "scope-a\nfixture-value")
+        secure.write(StorageNamespace.MAIL, "marker", "retained")
+        cache.write(StorageNamespace.CARD, "owner.v1", "scope-a")
+        val signals = object : PlatformNetworkSignalProvider { override fun currentSignal() = NetworkSignal(false, false, false) }
+        val container = AppContainer(PlatformDependencies(cache, secure, signals, StubBleClient(BleState.Unsupported), OfflineWaterGateway))
+        try {
+            container.campusAuthRepository.signOut()
+            kotlinx.coroutines.withTimeout(5000) {
+                while (secure.read(StorageNamespace.CARD, "bearer.v1") != null ||
+                    cache.read(StorageNamespace.CARD, "owner.v1") != null) kotlinx.coroutines.delay(10)
+            }
+            assertEquals("retained", secure.read(StorageNamespace.MAIL, "marker"))
+        } finally { container.close() }
+    }
+
     @Test fun weakVpnSignalNeverOverridesReachableCampus() {
         val probe = VpnConflictProbe()
         val vpn = NetworkSignal(true, true, false)

@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Build
 import com.ujsbox.core.network.NetworkPlatformContext
 import com.ujsbox.core.storage.DatabaseDriverFactory
+import com.ujsbox.app.ui.AndroidXProfileWebIsolationEngine
 import com.ujsbox.feature.pangguai.QiekjRequestSigner
 import com.ujsbox.shared.AppContainer
 import com.ujsbox.shared.PlatformDependencies
@@ -32,6 +33,8 @@ class UjsBoxApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Delete any leftover ephemeral card WebView profiles from prior runs before any are loaded in memory.
+        AndroidXProfileWebIsolationEngine.sweepStaleProfiles()
         MapLibre.getInstance(this)
         val tileHttpClient = OkHttpClient.Builder()
             .addInterceptor { chain ->

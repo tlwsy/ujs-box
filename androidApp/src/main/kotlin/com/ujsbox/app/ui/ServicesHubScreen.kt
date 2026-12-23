@@ -55,6 +55,7 @@ import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
+import com.ujsbox.feature.card.CardViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiAuthState
 import com.ujsbox.feature.pangguai.PangguaiUiState
@@ -72,9 +73,11 @@ internal fun serviceBadges(
     mail: MailViewModel,
     water: QuzhiViewModel,
     laundry: PangguaiViewModel,
+    card: CardViewModel,
 ): Map<String, String> {
     val hours by volunteer.headline.collectAsStateWithLifecycle()
     val inbox by mail.headline.collectAsStateWithLifecycle()
+    val cardHeadline by card.headline.collectAsStateWithLifecycle()
     val session by water.state.collectAsStateWithLifecycle()
     val devices by laundry.state.collectAsStateWithLifecycle()
     val laundryAuth by laundry.authState.collectAsStateWithLifecycle()
@@ -82,6 +85,18 @@ internal fun serviceBadges(
         if (canViewRecords) {
             hours.summary?.let { put("volunteer", "${it.totalHours} h" + if (it.fromCache) " · 缓存" else "") }
             if (inbox.available) put("mail", "${inbox.totalUnread} 未读" + if (inbox.fromCache) " · 缓存" else "")
+            if (cardHeadline.available) {
+                val badge = when {
+                    cardHeadline.isLowBalance && cardHeadline.balanceFen != null ->
+                        "低余额 ¥${formatYuanFromFen(cardHeadline.balanceFen!!)}"
+                    cardHeadline.isLowElectricity && cardHeadline.remainingKwh != null ->
+                        "低电量 ${formatKwh(cardHeadline.remainingKwh!!)}度"
+                    cardHeadline.balanceFen != null ->
+                        "¥${formatYuanFromFen(cardHeadline.balanceFen!!)}" + if (cardHeadline.fromCache) " · 缓存" else ""
+                    else -> null
+                }
+                if (badge != null) put("card", badge)
+            }
         }
         when (session) {
             is WaterSessionUiState.Starting -> put("water", "启动中")
@@ -368,6 +383,7 @@ internal fun serviceIconRes(key: String): Int = when (key) {
     "volunteer" -> R.drawable.ic_volunteer_activism
     "water" -> R.drawable.ic_water_drop
     "laundry" -> R.drawable.ic_local_laundry_service
+    "card" -> R.drawable.ic_credit_card
     "bus" -> R.drawable.ic_directions_bus
     else -> portalServiceIconRes(key)
 }
