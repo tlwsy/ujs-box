@@ -7,13 +7,21 @@ categories:
   - title: "🐛 Bug 修复"
     when:
       labels: [bug, fix]
+  - title: "🎨 体验优化"
+    when:
+      labels: [ux]
   - title: "♻️ 重构"
     when:
       labels: [refactor]
   - title: "📝 文档"
     when:
       labels: [documentation, "area: docs"]
+  - title: "📦 依赖更新"
+    collapse-after: 0
+    when:
+      labels: [dependencies]
 change-template: "- $CHANGE_TITLE ($CHANGE_REFERENCE) @$CHANGE_AUTHOR"
+change-title-escapes: '\<*_&'
 template: |
   ## 更新内容
   $CHANGES

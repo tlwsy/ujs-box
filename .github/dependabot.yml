@@ -2,10 +2,44 @@ version: 2
 updates:
   - package-ecosystem: gradle
     directory: /
-    schedule: {interval: weekly}
+    schedule:
+      interval: weekly
     labels: ["dependencies"]
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      gradle-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # Kotlin 与 SKIE 编译器插件版本强绑定，AGP 次/大版本亦常联动工具链，统一由人工协同升级
+      - dependency-name: "org.jetbrains.kotlin*"
+      - dependency-name: "co.touchlab.skie*"
+      - dependency-name: "com.android.tools.build:*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      - dependency-name: "com.android.application*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+
   - package-ecosystem: github-actions
     directory: /
-    schedule: {interval: weekly}
+    schedule:
+      interval: weekly
     labels: ["dependencies", "area: ci"]
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      github-actions-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"

@@ -3,6 +3,11 @@ description: 提出一个新功能或改进
 title: "[Feat] "
 labels: ["enhancement", "triage"]
 body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 涉及平台（可选）
+      options: [双端, Android, iOS, 不确定]
   - type: textarea
     id: problem
     attributes: {label: 你遇到了什么问题 / 场景}

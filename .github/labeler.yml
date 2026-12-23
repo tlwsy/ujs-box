@@ -1,19 +1,19 @@
 # 按路径自动打标签（actions/labeler）
 "area: academic":
-  - changed-files: [{any-glob-to-any-file: ["feature/academic/**", "**/academic/**"]}]
+  - changed-files: [{any-glob-to-any-file: ["feature/academic/**", "**/academic/**", "**/*[Aa]cademic*", "**/[Tt]imetable*", "**/[Cc]ourse*"]}]
 "area: pangguai":
   - changed-files: [{any-glob-to-any-file: ["feature/pangguai/**", "**/*[Pp]angguai*"]}]
 "area: quzhi":
   - changed-files: [{any-glob-to-any-file: ["feature/quzhi/**", "**/*[Qq]uzhi*"]}]
 "area: bus":
-  - changed-files: [{any-glob-to-any-file: ["feature/bus/**", "**/*[Bb]us*"]}]
+  - changed-files: [{any-glob-to-any-file: ["feature/bus/**", "**/[Bb]us*", "**/*Bus*"]}]
 "area: mail":
-  - changed-files: [{any-glob-to-any-file: ["feature/mail/**", "**/*[Mm]ail*"]}]
+  - changed-files: [{any-glob-to-any-file: ["feature/mail/**", "**/[Mm]ail*", "**/*Mail*"]}]
 "area: android":
   - changed-files: [{any-glob-to-any-file: ["androidApp/**"]}]
 "area: ios":
   - changed-files: [{any-glob-to-any-file: ["iosApp/**"]}]
 "area: ci":
-  - changed-files: [{any-glob-to-any-file: [".github/**"]}]
+  - changed-files: [{any-glob-to-any-file: [".github/**", "build-logic/**"]}]
 "area: docs":
   - changed-files: [{any-glob-to-any-file: ["docs/**", "*.md"]}]
