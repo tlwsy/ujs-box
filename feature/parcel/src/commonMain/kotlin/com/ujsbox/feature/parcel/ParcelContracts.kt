@@ -36,7 +36,9 @@ data class ParcelRecord(
     override fun toString() = "ParcelRecord(status=$status, source=$source)"
 }
 
-data class ParcelStationGroup(val stationName: String, val parcels: List<ParcelRecord>)
+data class ParcelStationGroup(val stationName: String, val parcels: List<ParcelRecord>) {
+    override fun toString() = "ParcelStationGroup(count=${parcels.size})"
+}
 data class ParsedParcelDraft(
     val pickupCode: String,
     val stationName: String,
@@ -55,8 +57,12 @@ data class ParcelHeadlineSnapshot(
 
 sealed interface ParcelUiState {
     data object Loading : ParcelUiState
-    data class Maintenance(val notice: MaintenanceNotice) : ParcelUiState
-    data class Error(val error: DomainError) : ParcelUiState
+    data class Maintenance(val notice: MaintenanceNotice) : ParcelUiState {
+        override fun toString() = "Maintenance([redacted])"
+    }
+    data class Error(val error: DomainError) : ParcelUiState {
+        override fun toString() = "Error([redacted])"
+    }
     data class Content(
         val activeTab: ParcelTab = ParcelTab.IDENTITY_CODE,
         val identitySource: ParcelIdentitySource = ParcelIdentitySource.TAOBAO,
@@ -76,12 +82,15 @@ sealed interface ParcelUiState {
         val isLoggingOutOfficialSession: Boolean = false,
         val inlineNotice: String? = null,
         val inlineError: String? = null,
-    ) : ParcelUiState
+    ) : ParcelUiState {
+        override fun toString() = "Content(activeTab=$activeTab, pendingCount=$pendingCount, overdueCount=$overdueCount)"
+    }
 }
 
 sealed interface ParcelUiEvent {
     data class SelectTab(val tab: ParcelTab) : ParcelUiEvent
     data class SelectIdentitySource(val source: ParcelIdentitySource) : ParcelUiEvent
+    data class SetIdentityForegroundActive(val active: Boolean) : ParcelUiEvent
     data class ImportFromText(val rawText: String) : ParcelUiEvent {
         override fun toString() = "ImportFromText([redacted])"
     }
@@ -96,18 +105,30 @@ sealed interface ParcelUiEvent {
     ) : ParcelUiEvent {
         override fun toString() = "UpdateParcel([redacted])"
     }
-    data class MarkPickedUp(val id: String) : ParcelUiEvent
-    data class RestorePending(val id: String) : ParcelUiEvent
-    data class DeleteParcel(val id: String) : ParcelUiEvent
+    data class MarkPickedUp(val id: String) : ParcelUiEvent {
+        override fun toString() = "MarkPickedUp([redacted])"
+    }
+    data class RestorePending(val id: String) : ParcelUiEvent {
+        override fun toString() = "RestorePending([redacted])"
+    }
+    data class DeleteParcel(val id: String) : ParcelUiEvent {
+        override fun toString() = "DeleteParcel([redacted])"
+    }
     data object ClearPickedUp : ParcelUiEvent
     data object ToggleShowPickedUp : ParcelUiEvent
-    data class ReportIdentityWebPhase(val phase: ParcelWebSessionPhase, val message: String? = null) : ParcelUiEvent
-    data class ReportOfficialParcelsPhase(val phase: ParcelWebSessionPhase, val message: String? = null) : ParcelUiEvent
+    data class ReportIdentityWebPhase(val phase: ParcelWebSessionPhase, val message: String? = null) : ParcelUiEvent {
+        override fun toString() = "ReportIdentityWebPhase(phase=$phase)"
+    }
+    data class ReportOfficialParcelsPhase(val phase: ParcelWebSessionPhase, val message: String? = null) : ParcelUiEvent {
+        override fun toString() = "ReportOfficialParcelsPhase(phase=$phase)"
+    }
     data class ReportScanCodeVisibility(val visible: Boolean) : ParcelUiEvent
     data object RequestLogoutOfficialSession : ParcelUiEvent
     data class CompleteLogoutOfficialSession(
         val token: Long, val success: Boolean, val message: String? = null,
-    ) : ParcelUiEvent
+    ) : ParcelUiEvent {
+        override fun toString() = "CompleteLogoutOfficialSession(success=$success)"
+    }
     data object DismissNotice : ParcelUiEvent
     data object Refresh : ParcelUiEvent
 }

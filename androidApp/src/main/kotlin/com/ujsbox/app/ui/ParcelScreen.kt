@@ -75,6 +75,7 @@ import com.ujsbox.feature.parcel.ParcelUiState
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.parcel.ParcelWebPolicy
 import com.ujsbox.feature.parcel.ParcelWebSessionPhase
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -93,12 +94,27 @@ internal fun ParcelScreen(
     var showLogoutDialog by remember { mutableStateOf(false) }
     var showClearPickedUpDialog by remember { mutableStateOf(false) }
     var fallbackWebUrl by remember { mutableStateOf<String?>(null) }
+    var isScreenResumed by remember { mutableStateOf(true) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { isScreenResumed = true }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { isScreenResumed = false }
 
     val contentState = state as? ParcelUiState.Content
     val shouldProtectIdentityWindow = contentState != null &&
         contentState.activeTab == ParcelTab.IDENTITY_CODE &&
         !contentState.isLoggingOutOfficialSession
+    val identityForegroundActive = shouldProtectIdentityWindow && isScreenResumed
     val shouldBoostBrightness = shouldProtectIdentityWindow && contentState.scanCodeVisible
+
+    // Keep shared ViewModel synchronized with identity foreground lifecycle per docs/parcel-m2-contracts.md.
+    LaunchedEffect(viewModel, identityForegroundActive) {
+        viewModel.onEvent(ParcelUiEvent.SetIdentityForegroundActive(identityForegroundActive))
+    }
+    DisposableEffect(viewModel) {
+        onDispose {
+            viewModel.onEvent(ParcelUiEvent.SetIdentityForegroundActive(false))
+        }
+    }
 
     ParcelWindowProtectionEffect(
         secureEnabled = shouldProtectIdentityWindow,
@@ -129,6 +145,7 @@ internal fun ParcelScreen(
 
             is ParcelUiState.Content -> ParcelContentPane(
                 state = current,
+                isScreenResumed = isScreenResumed,
                 onEvent = viewModel::onEvent,
                 onOpenSmsImport = { showSmsImportSheet = true },
                 onOpenAddManual = { editorTarget = ParcelEditorMode.Add },
@@ -317,6 +334,7 @@ private fun ParcelMaintenancePane(
 @Composable
 private fun ParcelContentPane(
     state: ParcelUiState.Content,
+    isScreenResumed: Boolean,
     onEvent: (ParcelUiEvent) -> Unit,
     onOpenSmsImport: () -> Unit,
     onOpenAddManual: () -> Unit,
@@ -387,6 +405,7 @@ private fun ParcelContentPane(
         when (state.activeTab) {
             ParcelTab.IDENTITY_CODE -> ParcelIdentityTabPane(
                 state = state,
+                isScreenResumed = isScreenResumed,
                 onEvent = onEvent,
                 onConfirmLogout = onConfirmLogout,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -405,15 +424,34 @@ private fun ParcelContentPane(
     }
 }
 
+private const val IDENTITY_AUTO_REFRESH_SECONDS = 60
+
 @Composable
 private fun ParcelIdentityTabPane(
     state: ParcelUiState.Content,
+    isScreenResumed: Boolean,
     onEvent: (ParcelUiEvent) -> Unit,
     onConfirmLogout: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var refreshToken by remember { mutableIntStateOf(0) }
+    var autoRefreshCountdown by remember { mutableIntStateOf(IDENTITY_AUTO_REFRESH_SECONDS) }
     val semantic = LocalUjsSemanticColors.current
+
+    // Trigger official in-page refresh button periodically while foregrounded & READY (never runs in background).
+    val autoRefreshEnabled = isScreenResumed &&
+        state.activeTab == ParcelTab.IDENTITY_CODE &&
+        state.identityWebPhase == ParcelWebSessionPhase.READY &&
+        !state.isLoggingOutOfficialSession
+    LaunchedEffect(autoRefreshEnabled, state.identitySource, refreshToken) {
+        autoRefreshCountdown = IDENTITY_AUTO_REFRESH_SECONDS
+        if (!autoRefreshEnabled) return@LaunchedEffect
+        while (autoRefreshCountdown > 0) {
+            delay(1_000L)
+            autoRefreshCountdown -= 1
+        }
+        refreshToken += 1
+    }
 
     Column(
         modifier = modifier.padding(horizontal = UjsSpacing.lg),
@@ -458,9 +496,9 @@ private fun ParcelIdentityTabPane(
         val bannerText = when {
             state.isLoggingOutOfficialSession -> "正在清除官方网页会话…"
             state.identityWebPhase == ParcelWebSessionPhase.READY && state.scanCodeVisible ->
-                "动态身份码已就绪 · 屏幕已自动提亮，点击条码可横屏放大"
+                "动态身份码已就绪 · 约 ${autoRefreshCountdown}s 后自动换码 · 已提亮，点击条码横屏放大"
             state.identityWebPhase == ParcelWebSessionPhase.READY ->
-                "动态身份码已加载 · 点击条码可横屏放大，离开页面自动恢复亮度"
+                "动态身份码已加载 · 约 ${autoRefreshCountdown}s 后自动换码 · 点击条码可横屏放大"
             state.identityWebPhase == ParcelWebSessionPhase.EXPIRED ->
                 state.identityWebMessage ?: "身份码已过期，请点击右上角刷新"
             state.identityWebPhase == ParcelWebSessionPhase.LOGIN_REQUIRED ->
@@ -491,7 +529,7 @@ private fun ParcelIdentityTabPane(
         ) {
             Text(
                 text = bannerText,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
                 modifier = Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.sm),
             )
         }

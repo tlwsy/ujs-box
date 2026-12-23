@@ -13,10 +13,27 @@ struct ParcelView: View {
     @State private var showClearPickedUpConfirm = false
     @State private var fallbackUrlItem: ParcelFallbackUrlItem?
     @State private var identityRefreshToken = 0
+    @State private var autoRefreshCountdown = 60
+    @State private var isScreenVisible = false
     @State private var officialExpanded = false
     @State private var officialRefreshToken = 0
     @State private var officialOverrideUrl: String?
     @State private var savedBrightness: CGFloat?
+
+    private var identityForegroundActive: Bool {
+        guard isScreenVisible, scenePhase == .active, case .content(let content) = onEnum(of: uiState) else {
+            return false
+        }
+        return content.activeTab == .identityCode && !content.isLoggingOutOfficialSession
+    }
+
+    private var autoRefreshKey: String {
+        guard identityForegroundActive, case .content(let content) = onEnum(of: uiState),
+              content.identityWebPhase == .ready else {
+            return "inactive"
+        }
+        return "active-\(content.identitySource.name)-\(identityRefreshToken)"
+    }
 
     var body: some View {
         Group {
@@ -43,17 +60,38 @@ struct ParcelView: View {
                 syncScreenBrightness()
             }
         }
+        .onAppear {
+            isScreenVisible = true
+            model.onEvent(event: ParcelUiEventSetIdentityForegroundActive(active: identityForegroundActive))
+        }
+        .onChange(of: identityForegroundActive) { _, active in
+            model.onEvent(event: ParcelUiEventSetIdentityForegroundActive(active: active))
+            syncScreenBrightness()
+        }
+        .task(id: autoRefreshKey) {
+            autoRefreshCountdown = 60
+            guard autoRefreshKey != "inactive" else { return }
+            while autoRefreshCountdown > 0 && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { return }
+                autoRefreshCountdown -= 1
+            }
+            if !Task.isCancelled && identityForegroundActive {
+                identityRefreshToken += 1
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 model.onEvent(event: ParcelUiEventRefresh.shared)
             } else {
-                model.onEvent(event: ParcelUiEventReportScanCodeVisibility(visible: false))
+                model.onEvent(event: ParcelUiEventSetIdentityForegroundActive(active: false))
             }
             syncScreenBrightness()
         }
         .onDisappear {
+            isScreenVisible = false
             restoreScreenBrightness()
-            model.onEvent(event: ParcelUiEventReportScanCodeVisibility(visible: false))
+            model.onEvent(event: ParcelUiEventSetIdentityForegroundActive(active: false))
         }
         .sheet(isPresented: $showSmsImportSheet) {
             ParcelSmsImportSheet(
@@ -226,6 +264,7 @@ struct ParcelView: View {
 
             Text(identityStatusBanner(state))
                 .font(.footnote)
+                .monospacedDigit()
                 .foregroundStyle(identityBannerColor(state.identityWebPhase))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, UjsSpacing.md)
@@ -572,8 +611,8 @@ struct ParcelView: View {
         switch state.identityWebPhase {
         case .ready:
             return state.scanCodeVisible
-                ? "动态身份码已就绪 · 屏幕已自动提亮，点击条码可横屏放大"
-                : "动态身份码已加载 · 点击条码可横屏放大，离开页面自动恢复亮度"
+                ? "动态身份码已就绪 · 约 \(autoRefreshCountdown)s 后自动换码 · 已提亮，点击条码横屏放大"
+                : "动态身份码已加载 · 约 \(autoRefreshCountdown)s 后自动换码 · 点击条码可横屏放大"
         case .expired:
             return state.identityWebMessage ?? "身份码已过期，请点击刷新获取新码"
         case .loginRequired:

@@ -171,4 +171,89 @@ class ParcelViewModelTest {
         vm.onEvent(Refresh)
         assertEquals(0, content.pendingCount)
     }
+
+    @Test fun hidingIdentityRejectsLateVisibilityAndRequiresAFreshReadyReport() {
+        vm.onEvent(ReportIdentityWebPhase(READY))
+        vm.onEvent(ReportScanCodeVisibility(true))
+        assertTrue(content.scanCodeVisible)
+        vm.onEvent(SetIdentityForegroundActive(false))
+        vm.onEvent(ReportIdentityWebPhase(READY, "late"))
+        vm.onEvent(ReportScanCodeVisibility(true))
+        assertEquals(IDLE, content.identityWebPhase)
+        assertNull(content.identityWebMessage)
+        assertFalse(content.scanCodeVisible)
+        vm.onEvent(SetIdentityForegroundActive(true))
+        vm.onEvent(ReportScanCodeVisibility(true))
+        assertFalse(content.scanCodeVisible)
+        vm.onEvent(ReportIdentityWebPhase(READY))
+        vm.onEvent(ReportScanCodeVisibility(true))
+        assertTrue(content.scanCodeVisible)
+    }
+
+    @Test fun maintenanceAcceptsOnlyPendingLogoutCompletionAndPreservesLocalData() {
+        add()
+        vm.onEvent(ReportIdentityWebPhase(READY))
+        vm.onEvent(ReportScanCodeVisibility(true))
+        vm.onEvent(RequestLogoutOfficialSession)
+        assertFalse(content.scanCodeVisible)
+        assertEquals(IDLE, content.identityWebPhase)
+        val token = content.logoutRequestToken
+        val maintenance = ModuleAvailability.Maintenance(MaintenanceNotice("暂停", "", null))
+        config.setModuleAvailabilityOverride(ModuleId.PARCEL, maintenance)
+        vm.onEvent(SetIdentityForegroundActive(false))
+        vm.onEvent(CompleteLogoutOfficialSession(token + 1, true))
+        assertEquals("true", data["official_session_hint.v1"])
+        vm.onEvent(CompleteLogoutOfficialSession(token, true))
+        vm.onEvent(CompleteLogoutOfficialSession(token, false))
+        assertEquals("false", data["official_session_hint.v1"])
+        assertIs<ParcelUiState.Maintenance>(vm.state.value)
+        assertNull(vm.headline.value.latestParcel)
+        config.setModuleAvailabilityOverride(ModuleId.PARCEL, null)
+        assertFalse(content.isLoggingOutOfficialSession)
+        assertFalse(content.hasOfficialSessionHint)
+        assertNull(content.inlineError)
+        assertEquals(1, content.pendingCount)
+        vm.onEvent(ReportIdentityWebPhase(READY))
+        assertEquals(IDLE, content.identityWebPhase)
+    }
+
+    @Test fun pendingLogoutIsResumedAcrossMaintenanceAndASecondFailureCanBeRetried() {
+        vm.onEvent(ReportOfficialParcelsPhase(READY))
+        vm.onEvent(RequestLogoutOfficialSession)
+        val token = content.logoutRequestToken
+        val maintenance = ModuleAvailability.Maintenance(MaintenanceNotice("暂停", "", null))
+        config.setModuleAvailabilityOverride(ModuleId.PARCEL, maintenance)
+        config.setModuleAvailabilityOverride(ModuleId.PARCEL, null)
+        assertTrue(content.isLoggingOutOfficialSession)
+        assertEquals(token, content.logoutRequestToken)
+        config.setModuleAvailabilityOverride(ModuleId.PARCEL, maintenance)
+        vm.onEvent(CompleteLogoutOfficialSession(token, false))
+        config.setModuleAvailabilityOverride(ModuleId.PARCEL, null)
+        assertNotNull(content.inlineError)
+        assertTrue(content.hasOfficialSessionHint)
+        vm.onEvent(RequestLogoutOfficialSession)
+        assertEquals(token + 1, content.logoutRequestToken)
+        failWrite = true
+        vm.onEvent(CompleteLogoutOfficialSession(token + 1, true))
+        assertFalse(content.isLoggingOutOfficialSession)
+        assertNotNull(content.inlineError)
+        assertFalse(content.inlineError.orEmpty().contains("sensitive failure"))
+    }
+
+    @Test fun stateAndEventsDoNotPrintUserInputIdentifiersOrMessages() {
+        val marker = "sensitive-example"
+        add("1234", marker)
+        val events = listOf(
+            MarkPickedUp(marker), DeleteParcel(marker), RestorePending(marker),
+            ReportIdentityWebPhase(ERROR, marker), ReportOfficialParcelsPhase(ERROR, marker),
+            CompleteLogoutOfficialSession(1, false, marker), ImportFromText(marker),
+            AddManualParcel(marker, marker, marker, marker, marker),
+            UpdateParcel(marker, marker, marker, marker, marker, marker),
+        )
+        vm.onEvent(ReportIdentityWebPhase(ERROR, marker))
+        val values = listOf(content, content.stationGroups.single(), vm.headline.value,
+            ParcelUiState.Maintenance(MaintenanceNotice(marker, marker, marker)),
+            ParcelUiState.Error(DomainError.Unknown(marker)))
+        (events + values).forEach { assertFalse(marker in it.toString()) }
+    }
 }

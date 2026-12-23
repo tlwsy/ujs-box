@@ -78,6 +78,11 @@ class ParcelScreenUiTest {
         composeRule.onNodeWithText("已取历史 (1)").assertIsDisplayed()
 
         composeRule.runOnIdle {
+            viewModel.onEvent(ParcelUiEvent.SetIdentityForegroundActive(false))
+        }
+        composeRule.waitForIdle()
+
+        composeRule.runOnIdle {
             container.remoteConfigStore.setModuleAvailabilityOverride(
                 ModuleId.PARCEL,
                 ModuleAvailability.Maintenance(

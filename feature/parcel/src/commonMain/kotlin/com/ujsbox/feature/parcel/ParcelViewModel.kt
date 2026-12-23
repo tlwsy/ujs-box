@@ -37,6 +37,11 @@ class ParcelViewModel internal constructor(
     val headline: StateFlow<ParcelHeadlineSnapshot> = summary.asStateFlow()
     private var nextDeadline: Job? = null
     private var logoutToken = 0L
+    // The native clear operation outlives Content when maintenance or a read error interrupts it.
+    private var pendingLogoutToken: Long? = null
+    private var deferredLogoutError: String? = null
+    // Existing M1 shells manage foreground visibility themselves until they opt into this event.
+    private var identityForegroundActive = true
 
     init {
         scope.launch { entry.availability.collect { refresh() } }
@@ -68,7 +73,13 @@ class ParcelViewModel internal constructor(
         }
         try {
             repository.reload()
-            render(screen.value as? Content ?: Content(logoutRequestToken = logoutToken), checkNotNull(repository.snapshot.value))
+            val content = screen.value as? Content ?: Content(
+                logoutRequestToken = logoutToken,
+                isLoggingOutOfficialSession = pendingLogoutToken != null,
+                inlineError = deferredLogoutError,
+            )
+            render(content, checkNotNull(repository.snapshot.value))
+            deferredLogoutError = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -117,10 +128,20 @@ class ParcelViewModel internal constructor(
 
     /** Both shells dispatch on the main thread. Web messages must be fixed local UI copy. */
     fun onEvent(event: ParcelUiEvent) {
-        if (event == ParcelUiEvent.Refresh) return refresh()
+        when (event) {
+            ParcelUiEvent.Refresh -> return refresh()
+            is ParcelUiEvent.SetIdentityForegroundActive -> {
+                identityForegroundActive = event.active
+                val content = screen.value as? Content ?: return
+                if (!event.active) screen.value = content.withoutIdentity()
+                return
+            }
+            is ParcelUiEvent.CompleteLogoutOfficialSession -> return completeLogout(event)
+            else -> Unit
+        }
         if (entry.availability.value != ModuleAvailability.Active) return
         val current = screen.value as? Content ?: return
-        if (current.isLoggingOutOfficialSession && event !is ParcelUiEvent.CompleteLogoutOfficialSession) return
+        if (current.isLoggingOutOfficialSession) return
         try {
             when (event) {
                 is ParcelUiEvent.SelectTab -> screen.value = current.copy(
@@ -147,6 +168,7 @@ class ParcelViewModel internal constructor(
                 ParcelUiEvent.ClearPickedUp -> repository.clearPickedUp()
                 ParcelUiEvent.ToggleShowPickedUp -> screen.value = current.copy(showPickedUp = !current.showPickedUp)
                 is ParcelUiEvent.ReportIdentityWebPhase -> {
+                    if (!identityForegroundActive) return
                     screen.value = current.copy(identityWebPhase = event.phase, identityWebMessage = event.message,
                         scanCodeVisible = event.phase == READY && current.scanCodeVisible)
                     if (event.phase == READY) repository.setHint(true)
@@ -156,31 +178,53 @@ class ParcelViewModel internal constructor(
                     if (event.phase == READY) repository.setHint(true)
                 }
                 is ParcelUiEvent.ReportScanCodeVisibility -> screen.value = current.copy(
-                    scanCodeVisible = event.visible && current.activeTab == ParcelTab.IDENTITY_CODE && current.identityWebPhase == READY,
+                    scanCodeVisible = identityForegroundActive && event.visible &&
+                        current.activeTab == ParcelTab.IDENTITY_CODE && current.identityWebPhase == READY,
                 )
-                ParcelUiEvent.RequestLogoutOfficialSession -> screen.value = current.copy(
-                    logoutRequestToken = ++logoutToken, isLoggingOutOfficialSession = true, scanCodeVisible = false,
-                    inlineNotice = null, inlineError = null,
-                )
-                is ParcelUiEvent.CompleteLogoutOfficialSession -> {
-                    if (!current.isLoggingOutOfficialSession || current.logoutRequestToken != event.token) return
-                    val unlocked = current.copy(isLoggingOutOfficialSession = false)
-                    if (event.success) {
-                        screen.value = unlocked.copy(identityWebPhase = IDLE, identityWebMessage = null,
-                            officialParcelsPhase = IDLE, officialParcelsMessage = null, scanCodeVisible = false,
-                            hasOfficialSessionHint = false, inlineNotice = "已退出官方登录")
-                        repository.setHint(false)
-                    } else {
-                        screen.value = unlocked.copy(inlineError = event.message ?: "退出登录失败，请重试")
-                    }
+                ParcelUiEvent.RequestLogoutOfficialSession -> {
+                    pendingLogoutToken = ++logoutToken
+                    screen.value = current.withoutIdentity().copy(
+                        logoutRequestToken = logoutToken, isLoggingOutOfficialSession = true,
+                        officialParcelsPhase = IDLE, officialParcelsMessage = null,
+                        inlineNotice = null, inlineError = null,
+                    )
                 }
                 ParcelUiEvent.DismissNotice -> feedback()
-                ParcelUiEvent.Refresh -> refresh()
+                ParcelUiEvent.Refresh, is ParcelUiEvent.SetIdentityForegroundActive,
+                is ParcelUiEvent.CompleteLogoutOfficialSession -> Unit // handled before the availability gate
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             feedback(error = "本地数据保存失败，请重试")
+        }
+    }
+
+    private fun Content.withoutIdentity() = copy(
+        identityWebPhase = IDLE, identityWebMessage = null, scanCodeVisible = false,
+    )
+
+    private fun completeLogout(event: ParcelUiEvent.CompleteLogoutOfficialSession) {
+        if (pendingLogoutToken != event.token) return
+        pendingLogoutToken = null
+        val failure = if (!event.success) {
+            event.message ?: "退出登录失败，请重试"
+        } else try {
+            repository.setHint(false)
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "官方网页已退出，本地登录提示未能更新"
+        }
+        val content = screen.value as? Content
+        if (content == null) {
+            deferredLogoutError = failure
+        } else {
+            screen.value = content.copy(
+                isLoggingOutOfficialSession = false, hasOfficialSessionHint = !event.success && content.hasOfficialSessionHint,
+                inlineError = failure, inlineNotice = if (failure == null) "已退出官方登录" else null,
+            )
         }
     }
 
