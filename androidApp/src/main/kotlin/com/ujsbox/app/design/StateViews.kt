@@ -165,6 +165,8 @@ fun UjsErrorStateView(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
     retryLabel: String = "重试",
+    messageOverride: String? = null,
+    showRetry: Boolean = true,
 ) {
     StateCardScaffold(
         iconRes = R.drawable.ic_warning,
@@ -176,15 +178,17 @@ fun UjsErrorStateView(
             is DomainError.ParseFailure -> "暂时无法读取数据"
             else -> "暂时无法加载"
         },
-        description = error.toReadableMessage(),
+        description = messageOverride?.takeIf { it.isNotBlank() } ?: error.toReadableMessage(),
         modifier = modifier,
     ) {
-        Button(
-            onClick = onRetry,
-            shape = UjsRadius.capsuleShape,
-            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
-        ) {
-            Text(retryLabel)
+        if (showRetry) {
+            Button(
+                onClick = onRetry,
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text(retryLabel)
+            }
         }
     }
 }

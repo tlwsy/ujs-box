@@ -6,7 +6,13 @@ class CampusHubTest {
     @Test fun preferencesMigrateWithRegistry() {
         val state = CampusServiceRegistry.restore("mail,removed,mail,ehall|-bus,mail,bus,removed")
         assertEquals(listOf("mail", "ehall"), state.pinned.map { it.key })
-        assertEquals(listOf("bus", "mail", "academic", "volunteer"), state.cards.map { it.key })
+        assertEquals(listOf("bus", "mail", "academic", "volunteer", "study"), state.cards.map { it.key })
+        val space = state.groups.single { it.title == "出行与空间" }
+        assertEquals(listOf(CampusServiceId.BUS, CampusServiceId.STUDY), space.services.map { it.id })
+        assertEquals(DashboardCard("study", "去哪自习"), state.cards.last())
+        val restored = CampusServiceRegistry.restore("study|-study,bus,mail,academic,volunteer")
+        assertFalse(restored.cards.first().visible)
+        assertEquals("study", restored.shortcuts.first().key)
         assertFalse(state.cards.first().visible)
         assertEquals(state.shortcuts.distinct(), state.shortcuts)
         assertEquals(curated.map { it.serviceId }, state.groups.flatMap { it.services }.filter { it.web }.map { it.key })

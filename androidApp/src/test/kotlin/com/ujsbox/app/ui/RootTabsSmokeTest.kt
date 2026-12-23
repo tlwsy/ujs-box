@@ -66,6 +66,7 @@ class RootTabsSmokeTest {
             campusSessionClient = container.campusSessionClient,
             campusAuthViewModel = container.makeCampusAuthViewModel(),
             academicViewModel = academicVm,
+            emptyClassroomViewModel = container.makeEmptyClassroomViewModel(),
             hubViewModel = container.makeCampusHubViewModel(),
             mailViewModel = container.makeMailViewModel(),
             volunteerViewModel = container.makeVolunteerViewModel(),
@@ -156,6 +157,7 @@ class RootTabsSmokeTest {
             "mail" to ServicePage.MAIL, "volunteer" to ServicePage.VOLUNTEER,
             "life" to ServicePage.WATER, "water" to ServicePage.WATER,
             "laundry" to ServicePage.LAUNDRY, "bus" to ServicePage.BUS,
+            "study" to ServicePage.STUDY,
         ).forEach { (host, page) ->
             val route = checkNotNull(resolveRootRoute(host))
             assertEquals("services", route.tab.id)

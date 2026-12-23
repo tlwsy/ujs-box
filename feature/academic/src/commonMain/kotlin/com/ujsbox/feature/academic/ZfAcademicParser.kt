@@ -39,11 +39,12 @@ internal data class DiscoveredAcademicMenu(
     val gradesCode: String? = null, val gradesIndexPath: String? = null,
     val examsCode: String? = null, val examsIndexPath: String? = null,
     val auditCode: String? = null, val auditIndexPath: String? = null,
+    val classroomCode: String? = null, val classroomIndexPath: String? = null,
 )
 
 internal object ZfAcademicParser {
     private val menuCode = Regex("""[A-Z][0-9]{3,10}""")
-    private val menuPath = Regex("""/?(kbcx|cjcx|kwgl|xsxy)/([a-zA-Z0-9_]+)\.html""")
+    private val menuPath = Regex("""/?(kbcx|cjcx|kwgl|xsxy|cdjy)/([a-zA-Z0-9_]+)\.html""")
     private val clickMenu = Regex("""\bclickMenu\s*\(\s*(['"])(${menuCode.pattern})\1\s*,\s*(['"])([^'"<>\s]+)\3\s*[,)]""")
     private val menuTag = Regex("""<[a-zA-Z][^<>]*>""")
     private val attribute = Regex("""\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
@@ -64,6 +65,7 @@ internal object ZfAcademicParser {
                 "kbcx" -> listOf("xskbcx", "xsgrkb")
                 "cjcx" -> listOf("cjcx", "xscj")
                 "xsxy" -> listOf("xsxyqk")
+                "cdjy" -> listOf("kxcd")
                 else -> listOf("kscx", "xsksxx")
             }.any { action.contains(it, ignoreCase = true) }
             val current = chosen[section]
@@ -95,6 +97,7 @@ internal object ZfAcademicParser {
             chosen["cjcx"]?.code, chosen["cjcx"]?.path,
             chosen["kwgl"]?.code, chosen["kwgl"]?.path,
             chosen["xsxy"]?.code, chosen["xsxy"]?.path,
+            chosen["cdjy"]?.code, chosen["cdjy"]?.path,
         )
     }
 

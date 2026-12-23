@@ -6,10 +6,14 @@ import com.ujsbox.core.common.*
 import com.ujsbox.core.network.*
 import com.ujsbox.core.storage.*
 import com.ujsbox.core.storage.db.UjsBoxCache
+import com.ujsbox.feature.academic.EmptyClassroomUiEvent
+import com.ujsbox.feature.academic.EmptyClassroomUiState
 import com.ujsbox.feature.quzhi.*
 import com.ujsbox.schoolauth.*
 import io.ktor.http.*
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlin.test.*
 
 class ContainerSmokeTest {
@@ -42,6 +46,12 @@ class ContainerSmokeTest {
         val container = AppContainer(PlatformDependencies(NamespacedCacheStore(driver), InMemorySecureStorage(), signals,
             StubBleClient(BleState.Unsupported), OfflineWaterGateway))
         try {
+            val classrooms = container.makeEmptyClassroomViewModel()
+            assertIs<EmptyClassroomUiState.Loading>(classrooms.state.value)
+            classrooms.onEvent(EmptyClassroomUiEvent.LoadInitial)
+            val signedOut = withTimeout(5000) { classrooms.state.first { it is EmptyClassroomUiState.Error } }
+            assertIs<DomainError.AuthExpired>((signedOut as EmptyClassroomUiState.Error).error)
+            assertFalse(classrooms.headline.value.available)
             assertEquals(ModuleId.entries.toSet(), container.moduleEntries.map { it.id }.toSet())
             assertEquals(NetworkNamespace.entries.size, container.httpClientIdentityMap().values.toSet().size)
             val url = Url("https://example.invalid/")

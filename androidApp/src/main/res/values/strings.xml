@@ -8,6 +8,7 @@
     <string name="service_volunteer">志愿服务时长</string>
     <string name="service_water">趣智饮水</string>
     <string name="service_laundry">胖乖洗衣</string>
+    <string name="service_study">去哪自习</string>
     <string name="cd_back">返回</string>
     <string name="tab_portal">门户</string>
     <string name="tab_life">生活</string>
@@ -23,6 +24,8 @@
     <string name="cd_close">关闭</string>
     <string name="cd_search">搜索</string>
     <string name="cd_clear_search">清空搜索</string>
+    <string name="cd_pick_date">选择查询日期</string>
+    <string name="cd_pick_periods">自选查询节次</string>
     <string name="cd_delete_device">删除已保存设备</string>
     <string name="cd_recenter_campus">回到江苏大学校园区域</string>
     <string name="cd_scan_qr">扫描二维码</string>

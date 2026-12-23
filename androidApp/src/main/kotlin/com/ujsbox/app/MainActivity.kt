@@ -20,6 +20,7 @@ import com.ujsbox.app.ui.UjsBoxRootScreen
 import com.ujsbox.app.widget.TimetableWidgetStore
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
         val provider = ViewModelProvider(this, factory)
 
         val academicViewModel = provider[AcademicViewModel::class.java]
+        val emptyClassroomViewModel = provider[EmptyClassroomViewModel::class.java]
         val hubViewModel = provider[CampusHubViewModel::class.java]
         val mailViewModel = provider[MailViewModel::class.java]
         val volunteerViewModel = provider[VolunteerViewModel::class.java]
@@ -90,6 +92,7 @@ class MainActivity : ComponentActivity() {
             campusSessionClient = container.campusSessionClient,
             campusAuthViewModel = campusAuthViewModel,
             academicViewModel = academicViewModel,
+            emptyClassroomViewModel = emptyClassroomViewModel,
             hubViewModel = hubViewModel,
             mailViewModel = mailViewModel,
             volunteerViewModel = volunteerViewModel,
@@ -130,6 +133,7 @@ private class SharedViewModelFactory(
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
         AcademicViewModel::class.java -> container.makeAcademicViewModel() as T
+        EmptyClassroomViewModel::class.java -> container.makeEmptyClassroomViewModel() as T
         CampusHubViewModel::class.java -> container.makeCampusHubViewModel() as T
         MailViewModel::class.java -> container.makeMailViewModel() as T
         VolunteerViewModel::class.java -> container.makeVolunteerViewModel() as T

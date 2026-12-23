@@ -33,6 +33,8 @@ final class DashboardSnapshot {
     var waterAccount: QuzhiAccountState?
     var laundryAccount: PangguaiAuthState?
     var bus: BusUiState?
+    var study: EmptyClassroomUiState?
+    var studyHeadline: EmptyClassroomHeadline?
 
     func setCampusScope(_ scope: String?, offline: Bool) {
         self.offline = scope != nil && offline
@@ -44,6 +46,8 @@ final class DashboardSnapshot {
         mail = nil
         mailLoad = .initial
         academic = nil
+        study = nil
+        studyHeadline = nil
     }
 
     func refreshCampusBadges(using session: UjsSession) async {
@@ -150,6 +154,30 @@ final class DashboardSnapshot {
             if !laundryActivities.isEmpty { return "计时中" }
         case "bus":
             if let bus, case .maintenance = onEnum(of: bus) { return "维护中" }
+        case "study":
+            guard hasCampusAccess else { return nil }
+            guard let studyHeadline, studyHeadline.available, let count = studyHeadline.availableCount else { return nil }
+            let filter: EmptyClassroomFilterState? = {
+                guard let study else { return nil }
+                switch onEnum(of: study) {
+                case .content(let value): return value.filter
+                case .empty(let value): return value.filter
+                default: return nil
+                }
+            }()
+            let todayIso = StudyDateFormatting.todayIso()
+            let isCurrentSlot = filter?.selectedDateIso == todayIso && filter?.activePresetId == "now"
+            let prefix: String
+            if isCurrentSlot {
+                prefix = ""
+            } else if let selectedIso = filter?.selectedDateIso, selectedIso != todayIso {
+                prefix = "\(StudyDateFormatting.relativeDateLabel(selectedIso)) "
+            } else if !studyHeadline.periodSummary.isEmpty {
+                prefix = "\(studyHeadline.periodSummary) "
+            } else {
+                prefix = ""
+            }
+            return "\(prefix)\(count.intValue) 间空闲" + (studyHeadline.fromCache ? " · 缓存" : "")
         default: break
         }
         return nil
@@ -235,6 +263,20 @@ struct DashboardSubscriptions: ViewModifier {
                 for await value in session.busViewModel.state {
                     guard !Task.isCancelled else { return }
                     dashboard.bus = value
+                }
+            }
+            .task(id: activeScope) {
+                guard let owner = activeScope else { return }
+                for await value in session.emptyClassroomViewModel.state {
+                    guard !Task.isCancelled, dashboard.activeScope == owner else { return }
+                    dashboard.study = value
+                }
+            }
+            .task(id: activeScope) {
+                guard let owner = activeScope else { return }
+                for await value in session.emptyClassroomViewModel.headline {
+                    guard !Task.isCancelled, dashboard.activeScope == owner else { return }
+                    dashboard.studyHeadline = value
                 }
             }
     }
