@@ -9,6 +9,7 @@ import com.ujsbox.app.R
 import com.ujsbox.app.design.UjsEmptyStateView
 import com.ujsbox.app.ui.card.CardScreen
 import com.ujsbox.app.ui.pangguai.PangguaiLaundryPane
+import com.ujsbox.app.ui.parcel.ParcelScreen
 import com.ujsbox.app.ui.quzhi.QuzhiWaterPane
 import com.ujsbox.app.ui.quzhi.WaterOrderNotice
 import com.ujsbox.feature.academic.AcademicTab

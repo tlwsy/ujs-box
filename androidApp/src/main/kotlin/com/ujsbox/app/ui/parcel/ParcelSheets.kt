@@ -1,4 +1,4 @@
-package com.ujsbox.app.ui
+package com.ujsbox.app.ui.parcel
 
 import android.content.ClipboardManager
 import android.content.Context

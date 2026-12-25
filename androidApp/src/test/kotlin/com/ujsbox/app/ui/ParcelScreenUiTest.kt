@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ujsbox.app.design.UjsBoxTheme
+import com.ujsbox.app.ui.parcel.ParcelScreen
 import com.ujsbox.core.common.MaintenanceNotice
 import com.ujsbox.core.common.ModuleAvailability
 import com.ujsbox.core.common.ModuleId

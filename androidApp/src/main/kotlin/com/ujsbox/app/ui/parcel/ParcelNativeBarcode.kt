@@ -1,4 +1,4 @@
-package com.ujsbox.app.ui
+package com.ujsbox.app.ui.parcel
 
 import android.graphics.Bitmap
 import android.view.WindowManager

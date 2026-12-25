@@ -1,4 +1,4 @@
-package com.ujsbox.app.ui
+package com.ujsbox.app.ui.parcel
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
