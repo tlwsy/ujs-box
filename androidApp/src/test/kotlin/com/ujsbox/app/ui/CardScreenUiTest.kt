@@ -267,6 +267,7 @@ class CardScreenUiTest {
             campusSessionClient = container.campusSessionClient,
             campusAuthViewModel = container.makeCampusAuthViewModel(),
             academicViewModel = container.makeAcademicViewModel(),
+            emptyClassroomViewModel = container.makeEmptyClassroomViewModel(),
             hubViewModel = container.makeCampusHubViewModel(),
             mailViewModel = container.makeMailViewModel(),
             volunteerViewModel = container.makeVolunteerViewModel(),
@@ -274,6 +275,7 @@ class CardScreenUiTest {
             pangguaiViewModel = container.makePangguaiViewModel(),
             quzhiViewModel = container.makeQuzhiViewModel(),
             busViewModel = container.makeBusViewModel(),
+            parcelViewModel = container.makeParcelViewModel(),
             cardViewModel = fixture.viewModel,
             cardLaunchGuard = guard,
         )

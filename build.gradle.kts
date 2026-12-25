@@ -27,7 +27,7 @@ val verifyModuleBoundaries by tasks.registering {
                         val allowed = when {
                             owner.startsWith(":core:") -> core
                             owner == ":school-auth" -> core && target != ":core:ble"
-                            owner in setOf(":feature:academic", ":feature:portal", ":feature:volunteer", ":feature:mail") ->
+                            owner in setOf(":feature:academic", ":feature:portal", ":feature:volunteer", ":feature:mail", ":feature:card") ->
                                 target == ":school-auth" || (core && target != ":core:ble")
                             owner.startsWith(":feature:") -> core && (target != ":core:ble" || owner == ":feature:quzhi")
                             else -> true
