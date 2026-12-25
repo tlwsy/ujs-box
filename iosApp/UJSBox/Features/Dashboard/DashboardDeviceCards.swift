@@ -17,7 +17,7 @@ struct DashboardDeviceCards: View {
                         Image(systemName: "chevron.forward").foregroundStyle(.secondary)
                     }
                     let order = active.order
-                    Text("\(formatWaterDuration(order.elapsedSeconds)) · \(formatWaterCharge(order.chargeFen))")
+                    Text("\(QuzhiFormatters.formatDuration(order.elapsedSeconds)) · \(QuzhiFormatters.formatCharge(order.chargeFen))")
                         .font(.title2.bold())
                     Text("\(order.channel == .bleFallback ? "BLE 弱网兜底" : "4G 云端") · 设备 \(order.deviceId)")
                         .font(.subheadline).foregroundStyle(.secondary)

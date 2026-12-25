@@ -21,7 +21,7 @@ enum AcademicEcosystemTab: String, Identifiable, CaseIterable, Hashable {
 }
 
 
-let maxSavedFriendsCount = 4
+let academicMaxSavedFriendsCount = 4
 
 
 struct AcademicEcosystemSheetView: View {

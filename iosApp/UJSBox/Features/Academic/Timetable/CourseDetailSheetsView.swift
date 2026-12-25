@@ -76,28 +76,28 @@ struct CourseDetailSheetView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: UjsSpacing.sm) {
                                 if item.origin == .exam {
-                                    DetailBadgePill(text: "考试日程", highlighted: true, tint: UjsSemanticColors.examTint)
+                                    AcademicDetailBadgePill(text: "考试日程", highlighted: true, tint: UjsSemanticColors.examTint)
                                 } else if item.kind == .cancelled {
-                                    DetailBadgePill(text: "第 \(targetWeek) 周已停课", highlighted: true, tint: UjsSemanticColors.warningTint)
+                                    AcademicDetailBadgePill(text: "第 \(targetWeek) 周已停课", highlighted: true, tint: UjsSemanticColors.warningTint)
                                 } else if item.origin == .custom {
-                                    DetailBadgePill(
+                                    AcademicDetailBadgePill(
                                         text: customEntry?.specificDateIso.map { "单次日程 · \($0)" } ?? "自定义课程",
                                         highlighted: true
                                     )
                                 } else {
-                                    DetailBadgePill(
+                                    AcademicDetailBadgePill(
                                         text: isActiveThisWeek ? "第 \(targetWeek) 周上课" : "第 \(targetWeek) 周无课",
                                         highlighted: isActiveThisWeek
                                     )
                                 }
                                 if item.isRescheduled {
-                                    DetailBadgePill(text: "已临时调课", highlighted: true, tint: UjsSemanticColors.warningTint)
+                                    AcademicDetailBadgePill(text: "已临时调课", highlighted: true, tint: UjsSemanticColors.warningTint)
                                 }
                                 if let creditText {
-                                    DetailBadgePill(text: "\(creditText) 学分", highlighted: true)
+                                    AcademicDetailBadgePill(text: "\(creditText) 学分", highlighted: true)
                                 }
                                 if let staggerBadge {
-                                    DetailBadgePill(text: "错峰 \(staggerBadge)", highlighted: true)
+                                    AcademicDetailBadgePill(text: "错峰 \(staggerBadge)", highlighted: true)
                                 }
                             }
                         }
@@ -309,7 +309,7 @@ struct CourseDetailSheetView: View {
 }
 
 
-struct OverlappingCoursesSheetView: View {
+struct AcademicOverlappingCoursesSheetView: View {
     @Environment(\.dismiss) private var dismiss
     let items: [RenderedCourseItem]
     let onChoose: (RenderedCourseItem) -> Void

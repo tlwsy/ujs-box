@@ -18,7 +18,7 @@ let curatedAcademicTermOptions: [AcademicTermOption] = [
 ]
 
 
-struct DetailBadgePill: View {
+struct AcademicDetailBadgePill: View {
     let text: String
     let highlighted: Bool
     var tint: Color = .accentColor
@@ -174,7 +174,7 @@ func findCourseTransitions(
 let academicNotePrivacyHint = "备忘会同步显示在桌面小组件与提醒中，请勿填写密码或个人隐私凭据。"
 
 
-struct ToneDotPickerRow: View {
+struct AcademicToneDotPickerRow: View {
     @Binding var selectedToneIndex: Int?
 
     var body: some View {
@@ -226,65 +226,67 @@ struct ToneDotPickerRow: View {
     }
 }
 
-func parseStrictShanghaiIso(_ raw: String) -> String? {
-    guard raw.count == 10 else { return nil }
-    let parts = raw.split(separator: "-")
-    guard parts.count == 3,
-          let year = Int(parts[0]),
-          let month = Int(parts[1]),
-          let day = Int(parts[2]),
-          year > 0 else {
-        return nil
+enum AcademicTimeFormatters {
+    static func parseStrictShanghaiIso(_ raw: String) -> String? {
+        guard raw.count == 10 else { return nil }
+        let parts = raw.split(separator: "-")
+        guard parts.count == 3,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let day = Int(parts[2]),
+              year > 0 else {
+            return nil
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        var comps = DateComponents()
+        comps.calendar = calendar
+        comps.timeZone = calendar.timeZone
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        comps.hour = 12
+        guard let date = calendar.date(from: comps) else { return nil }
+        let roundTrip = TimetableWidgetBridge.shanghaiDateComponents(for: date).dateIso
+        return roundTrip == raw ? raw : nil
     }
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
-    var comps = DateComponents()
-    comps.calendar = calendar
-    comps.timeZone = calendar.timeZone
-    comps.year = year
-    comps.month = month
-    comps.day = day
-    comps.hour = 12
-    guard let date = calendar.date(from: comps) else { return nil }
-    let roundTrip = TimetableWidgetBridge.shanghaiDateComponents(for: date).dateIso
-    return roundTrip == raw ? raw : nil
-}
 
-func shanghaiWeekday(forIso iso: String) -> Int? {
-    let parts = iso.split(separator: "-")
-    guard parts.count == 3,
-          let year = Int(parts[0]),
-          let month = Int(parts[1]),
-          let day = Int(parts[2]) else {
-        return nil
+    static func shanghaiWeekday(forIso iso: String) -> Int? {
+        let parts = iso.split(separator: "-")
+        guard parts.count == 3,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              let day = Int(parts[2]) else {
+            return nil
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        var comps = DateComponents()
+        comps.calendar = calendar
+        comps.timeZone = calendar.timeZone
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        comps.hour = 12
+        guard let date = calendar.date(from: comps) else { return nil }
+        return TimetableWidgetBridge.shanghaiDateComponents(for: date).weekday
     }
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
-    var comps = DateComponents()
-    comps.calendar = calendar
-    comps.timeZone = calendar.timeZone
-    comps.year = year
-    comps.month = month
-    comps.day = day
-    comps.hour = 12
-    guard let date = calendar.date(from: comps) else { return nil }
-    return TimetableWidgetBridge.shanghaiDateComponents(for: date).weekday
-}
 
-func parseClockMinutes(_ raw: String) -> Int? {
-    let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "：", with: ":")
-    let parts = normalized.split(separator: ":")
-    guard parts.count == 2,
-          let hour = Int(parts[0]),
-          let minute = Int(parts[1]),
-          (0...23).contains(hour),
-          (0...59).contains(minute) else {
-        return nil
+    static func parseClockMinutes(_ raw: String) -> Int? {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "：", with: ":")
+        let parts = normalized.split(separator: ":")
+        guard parts.count == 2,
+              let hour = Int(parts[0]),
+              let minute = Int(parts[1]),
+              (0...23).contains(hour),
+              (0...59).contains(minute) else {
+            return nil
+        }
+        return hour * 60 + minute
     }
-    return hour * 60 + minute
-}
 
-func formatMinuteClock(_ totalMinutes: Int) -> String {
-    let clamped = max(0, min(1439, totalMinutes))
-    return String(format: "%02d:%02d", clamped / 60, clamped % 60)
+    static func formatMinuteClock(_ totalMinutes: Int) -> String {
+        let clamped = max(0, min(1439, totalMinutes))
+        return String(format: "%02d:%02d", clamped / 60, clamped % 60)
+    }
 }

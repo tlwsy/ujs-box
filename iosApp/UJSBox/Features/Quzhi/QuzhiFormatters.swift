@@ -1,21 +1,23 @@
 import Foundation
 @preconcurrency import UJSBoxShared
 
-func formatWaterDuration(_ seconds: Int64) -> String {
-    let safe = max(0, seconds)
-    let mins = safe / 60
-    let secs = safe % 60
-    return String(format: "%02lld:%02lld", mins, secs)
-}
+enum QuzhiFormatters {
+    static func formatDuration(_ seconds: Int64) -> String {
+        let safe = max(0, seconds)
+        let mins = safe / 60
+        let secs = safe % 60
+        return String(format: "%02lld:%02lld", mins, secs)
+    }
 
-func formatWaterCharge(_ chargeFen: Int64) -> String {
-    let safe = max(0, chargeFen)
-    return String(format: "¥%lld.%02lld", safe / 100, safe % 100)
-}
+    static func formatCharge(_ chargeFen: Int64) -> String {
+        let safe = max(0, chargeFen)
+        return String(format: "¥%lld.%02lld", safe / 100, safe % 100)
+    }
 
-func maskWaterOrderId(_ orderId: String) -> String {
-    let clean = orderId.trimmingCharacters(in: .whitespacesAndNewlines)
-    return clean.count > 4 ? "••••\(clean.suffix(4))" : "••••"
+    static func maskOrderId(_ orderId: String) -> String {
+        let clean = orderId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.count > 4 ? "••••\(clean.suffix(4))" : "••••"
+    }
 }
 
 enum QuzhiPresentation {

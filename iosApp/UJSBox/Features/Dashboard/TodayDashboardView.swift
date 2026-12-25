@@ -261,16 +261,3 @@ extension View {
             .background(.background, in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
     }
 }
-
-struct CampusConnectionIssue: View {
-    @Environment(UjsSession.self) private var session
-    let conflict: DomainErrorVpnConflict
-
-    var body: some View {
-        UjsVpnConflictStateView(error: conflict, onRetry: {
-            session.campusAuthViewModel.onEvent(event: CampusAuthUiEventRetryAfterVpnConflict.shared)
-        }, onIgnoreAndContinue: {
-            session.campusAuthViewModel.onEvent(event: CampusAuthUiEventIgnoreVpnConflictAndRetry.shared)
-        })
-    }
-}

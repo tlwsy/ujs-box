@@ -144,7 +144,7 @@ struct HolidaySwapManagerSheetView: View {
 
     private func saveSwapRule() {
         let trimmedDate = dateIso.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let validated = parseStrictShanghaiIso(trimmedDate) else {
+        guard let validated = AcademicTimeFormatters.parseStrictShanghaiIso(trimmedDate) else {
             validationError = "请输入有效日期，格式为 YYYY-MM-DD"
             return
         }

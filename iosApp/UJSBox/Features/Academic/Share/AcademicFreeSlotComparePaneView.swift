@@ -127,9 +127,9 @@ struct AcademicFreeSlotComparePaneView: View {
                     Label(showImportSection ? "收起导入表单" : "导入好友课表", systemImage: "plus")
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
-                .disabled(friends.count >= maxSavedFriendsCount && !showImportSection)
+                .disabled(friends.count >= academicMaxSavedFriendsCount && !showImportSection)
             } header: {
-                Text("已导入好友（\(friends.count)/\(maxSavedFriendsCount)）")
+                Text("已导入好友（\(friends.count)/\(academicMaxSavedFriendsCount)）")
                     .monospacedDigit()
             }
 

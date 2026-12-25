@@ -1,7 +1,7 @@
 import SwiftUI
 @preconcurrency import UJSBoxShared
 
-struct SingleWeekOverrideSheetView: View {
+struct AcademicSingleWeekOverrideSheetView: View {
     @Environment(\.dismiss) private var dismiss
 
     let item: RenderedCourseItem
@@ -270,7 +270,7 @@ struct CourseStyleOverrideSheetView: View {
                 }
 
                 Section("卡片配色") {
-                    ToneDotPickerRow(selectedToneIndex: $selectedToneIndex)
+                    AcademicToneDotPickerRow(selectedToneIndex: $selectedToneIndex)
                 }
 
                 Section {

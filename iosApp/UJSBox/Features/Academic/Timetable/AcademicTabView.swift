@@ -299,7 +299,7 @@ struct AcademicTabView: View {
                 selectedItem = pending
             }
         }) { slot in
-            OverlappingCoursesSheetView(items: slot.items) { chosen in
+            AcademicOverlappingCoursesSheetView(items: slot.items) { chosen in
                 queuedSelectedItem = SelectedRenderedItem(item: chosen)
                 overlappingSlot = nil
             }
@@ -324,7 +324,7 @@ struct AcademicTabView: View {
         }
         .sheet(item: $singleWeekEditor) { selection in
             if let currentContent = activeContent {
-                SingleWeekOverrideSheetView(
+                AcademicSingleWeekOverrideSheetView(
                     item: selection.item,
                     targetWeek: selection.targetWeek,
                     courses: currentContent.courses,

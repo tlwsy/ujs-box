@@ -259,7 +259,7 @@ struct CustomCourseEditorSheetView: View {
                 }
 
                 Section {
-                    ToneDotPickerRow(selectedToneIndex: $selectedToneIndex)
+                    AcademicToneDotPickerRow(selectedToneIndex: $selectedToneIndex)
                 } header: {
                     Text("卡片配色")
                 }
@@ -348,8 +348,8 @@ struct CustomCourseEditorSheetView: View {
             if let start = entry.customStartMinute?.int32Value,
                let end = entry.customEndMinute?.int32Value {
                 useCustomClock = true
-                startClockText = formatMinuteClock(Int(start))
-                endClockText = formatMinuteClock(Int(end))
+                startClockText = AcademicTimeFormatters.formatMinuteClock(Int(start))
+                endClockText = AcademicTimeFormatters.formatMinuteClock(Int(end))
             }
         } else {
             weekday = today.weekday
@@ -362,7 +362,7 @@ struct CustomCourseEditorSheetView: View {
 
     private func computeConflicts(clampedCount: Int) -> [String] {
         let cleanDate = repeatMode == .singleDate
-            ? parseStrictShanghaiIso(specificDateIso.trimmingCharacters(in: .whitespacesAndNewlines))
+            ? AcademicTimeFormatters.parseStrictShanghaiIso(specificDateIso.trimmingCharacters(in: .whitespacesAndNewlines))
             : nil
         if repeatMode == .singleDate && cleanDate == nil {
             return []
@@ -398,8 +398,8 @@ struct CustomCourseEditorSheetView: View {
         var finalWeekday = weekday
         if repeatMode == .singleDate {
             let trimmedDate = specificDateIso.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let validated = parseStrictShanghaiIso(trimmedDate),
-                  let resolvedWeekday = shanghaiWeekday(forIso: validated) else {
+            guard let validated = AcademicTimeFormatters.parseStrictShanghaiIso(trimmedDate),
+                  let resolvedWeekday = AcademicTimeFormatters.shanghaiWeekday(forIso: validated) else {
                 validationError = "日期格式无效，请使用 YYYY-MM-DD"
                 return
             }
@@ -413,8 +413,8 @@ struct CustomCourseEditorSheetView: View {
         var startMin: KotlinInt?
         var endMin: KotlinInt?
         if useCustomClock {
-            guard let s = parseClockMinutes(startClockText),
-                  let e = parseClockMinutes(endClockText),
+            guard let s = AcademicTimeFormatters.parseClockMinutes(startClockText),
+                  let e = AcademicTimeFormatters.parseClockMinutes(endClockText),
                   s < e else {
                 validationError = "请输入合法的起止时间（HH:mm），且结束时间需晚于开始时间"
                 return

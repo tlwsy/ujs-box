@@ -139,14 +139,14 @@ struct QuzhiChannelHeaderCard: View {
     private var duration: some View {
         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
             Text("出水时长").font(.caption).foregroundStyle(.secondary)
-            Text(formatWaterDuration(elapsedSeconds)).font(.largeTitle.bold()).monospacedDigit()
+            Text(QuzhiFormatters.formatDuration(elapsedSeconds)).font(.largeTitle.bold()).monospacedDigit()
         }
     }
 
     private var charge: some View {
         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
             Text("用水费用").font(.caption).foregroundStyle(.secondary)
-            Text(formatWaterCharge(chargeFen)).font(.title.bold()).monospacedDigit()
+            Text(QuzhiFormatters.formatCharge(chargeFen)).font(.title.bold()).monospacedDigit()
         }
     }
 
@@ -184,7 +184,7 @@ struct QuzhiActiveWaterView: View {
             VStack(spacing: UjsSpacing.lg) {
                 QuzhiChannelHeaderCard(
                     channel: session.channel,
-                    statusText: "\(title) · 订单 \(maskWaterOrderId(session.orderId))",
+                    statusText: "\(title) · 订单 \(QuzhiFormatters.maskOrderId(session.orderId))",
                     deviceId: session.deviceId,
                     deviceName: session.deviceName,
                     elapsedSeconds: session.elapsedSeconds,

@@ -17,7 +17,7 @@ struct QuzhiReconcilingPaneView: View {
             VStack(spacing: UjsSpacing.lg) {
                 QuzhiChannelHeaderCard(
                     channel: reconciling.session.channel,
-                    statusText: "结算核对中 · 订单 \(maskWaterOrderId(reconciling.session.orderId))",
+                    statusText: "结算核对中 · 订单 \(QuzhiFormatters.maskOrderId(reconciling.session.orderId))",
                     deviceId: reconciling.session.deviceId,
                     deviceName: reconciling.session.deviceName,
                     elapsedSeconds: reconciling.session.elapsedSeconds,
@@ -258,7 +258,7 @@ struct QuzhiSettledPaneView: View {
             VStack(spacing: UjsSpacing.lg) {
                 QuzhiChannelHeaderCard(
                     channel: waterSession.channel,
-                    statusText: "已结算 · \(formatWaterCharge(waterSession.chargeFen))（\(QuzhiPresentation.stopTriggerTitle(waterSession.stopTrigger))）",
+                    statusText: "已结算 · \(QuzhiFormatters.formatCharge(waterSession.chargeFen))（\(QuzhiPresentation.stopTriggerTitle(waterSession.stopTrigger))）",
                     deviceId: waterSession.deviceId,
                     deviceName: waterSession.deviceName,
                     elapsedSeconds: waterSession.elapsedSeconds,
@@ -272,7 +272,7 @@ struct QuzhiSettledPaneView: View {
                     )
                     .font(.headline)
                     .foregroundStyle(UjsSemanticColors.successTint)
-                    Text("订单号：\(maskWaterOrderId(waterSession.orderId))")
+                    Text("订单号：\(QuzhiFormatters.maskOrderId(waterSession.orderId))")
                         .font(.subheadline)
                         .monospacedDigit()
                         .privacySensitive()
