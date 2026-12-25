@@ -280,23 +280,12 @@ class CardScreenUiTest {
         val container = TestUiFixtures.createInMemoryContainer()
         val fixture = createLiveCardFixture(automaticAuth = false, delayWebPlanMs = 250L)
         val guard = CardLaunchGuardViewModel()
-        val models = RootModels(
-            diagnosticLogStore = container.diagnosticLogStore,
-            remoteConfigStore = container.remoteConfigStore,
-            campusSessionClient = container.campusSessionClient,
-            campusAuthViewModel = container.makeCampusAuthViewModel(),
-            academicViewModel = container.makeAcademicViewModel(),
-            emptyClassroomViewModel = container.makeEmptyClassroomViewModel(),
-            hubViewModel = container.makeCampusHubViewModel(),
-            mailViewModel = container.makeMailViewModel(),
-            volunteerViewModel = container.makeVolunteerViewModel(),
-            portalViewModel = container.makePortalViewModel(),
-            pangguaiViewModel = container.makePangguaiViewModel(),
-            quzhiViewModel = container.makeQuzhiViewModel(),
-            busViewModel = container.makeBusViewModel(),
-            parcelViewModel = container.makeParcelViewModel(),
-            cardViewModel = fixture.viewModel,
-            cardLaunchGuard = guard,
+        val models = RootModels.forContainer(
+            container = container,
+            overrides = mapOf(
+                CardViewModel::class.java to fixture.viewModel,
+                CardLaunchGuardViewModel::class.java to guard,
+            ),
         )
 
         composeRule.setContent {

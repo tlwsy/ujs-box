@@ -24,6 +24,7 @@ final class UjsSession {
     // Only a direct tap on Today's scanner menu may request camera presentation.
     var requestedScanner: ServiceRoute?
     var visibleService: ServiceRoute? { paths[selectedTab]?.last }
+    @ObservationIgnored var registeredTabs: [RootTabRegistration]
 
     let container: AppContainer
     let campusAuthViewModel: CampusAuthViewModel
@@ -58,17 +59,23 @@ final class UjsSession {
         var settled = false
     }
 
-    convenience init() {
+    convenience init(tabs: [RootTabRegistration] = RootTabRegistration.all) {
         self.init(dependencies: PlatformDependencies(
             database: DatabaseDriverFactory(),
             network: NetworkPlatformContext(),
             laundrySigner: QiekjRequestSigner.companion.defaultClient(),
             laundryOrderAuthority: PangguaiLocationAuthorizer.makeAuthority(),
             laundryPhoneBrand: "Apple"
-        ))
+        ), tabs: tabs)
     }
 
-    private init(dependencies: PlatformDependencies, useFixtures: Bool = false) {
+    private init(
+        dependencies: PlatformDependencies,
+        useFixtures: Bool = false,
+        tabs: [RootTabRegistration] = RootTabRegistration.all
+    ) {
+        self.registeredTabs = tabs
+        self.selectedTab = tabs.first?.id ?? .today
         let appContainer = AppContainer(platformDependencies: dependencies)
         self.container = appContainer
         self.campusAuthViewModel = appContainer.makeCampusAuthViewModel()
@@ -95,15 +102,17 @@ final class UjsSession {
         }
     }
 
-    func handleDeepLink(_ url: URL) {
+    func handleDeepLink(_ url: URL, in tabs: [RootTabRegistration]? = nil) {
+        let activeTabs = tabs ?? registeredTabs
         guard url.scheme?.lowercased() == "ujsbox", let host = url.host?.lowercased() else { return }
         if host == "safepay" {
             PangguaiAlipayBridge.shared.handleOpenURL(url)
             return
         }
-        if let tab = RootTabRegistration.resolve(host: host) {
-            open(tab)
-        } else if let route = ServiceRoute(rawValue: host == "life" ? "water" : host) {
+        if let tab = RootTabRegistration.resolve(host: host, in: activeTabs) {
+            open(tab, in: activeTabs)
+        } else if let route = ServiceRoute(rawValue: host == "life" ? "water" : host),
+                  activeTabs.contains(where: { $0.id == .services }) {
             if route == .parcel,
                let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                let tabParam = components.queryItems?.first(where: { $0.name == "tab" })?.value?.lowercased() {
@@ -113,11 +122,12 @@ final class UjsSession {
                     parcelViewModel.onEvent(event: ParcelUiEventSelectTab(tab: .pickupCodes))
                 }
             }
-            open(.services, route: route)
+            open(.services, route: route, in: activeTabs)
         }
     }
 
-    func open(_ tab: AppTab, route: ServiceRoute? = nil) {
+    func open(_ tab: AppTab, route: ServiceRoute? = nil, in tabs: [RootTabRegistration]? = nil) {
+        let activeTabs = tabs ?? registeredTabs
         // Replace only the target stack. Repeated widget taps must not stack duplicate screens.
         requestedScanner = nil
         portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
@@ -126,7 +136,7 @@ final class UjsSession {
         }
         paths[tab] = route.map { [$0] } ?? []
         selectedTab = tab
-        RootTabRegistration.all.first { $0.id == tab }?.onOpen(self, route)
+        activeTabs.first { $0.id == tab }?.onOpen(self, route)
     }
 
     func isCardAuthPlanSettled(_ plan: CardWebAuthPlan) -> Bool {
@@ -235,7 +245,7 @@ private final class TestNetworkSignalProvider: PlatformNetworkSignalProvider {
 }
 
 extension UjsSession {
-    static func uiTestSession() -> UjsSession {
+    static func uiTestSession(tabs: [RootTabRegistration] = RootTabRegistration.all) -> UjsSession {
         // Repository startup refreshes must never overwrite the two preview models.
         let session = UjsSession(dependencies: PlatformDependencies(
             cache: NamespacedCacheStore(driver: DatabaseDriverFactory().createDriver()),
@@ -243,7 +253,7 @@ extension UjsSession {
             networkSignalProvider: TestNetworkSignalProvider(),
             bleClient: StubBleClient(initial: BleStateReady.shared),
             waterGateway: nil
-        ), useFixtures: true)
+        ), useFixtures: true, tabs: tabs)
         session.academicViewModel.onEvent(event: AcademicUiEventDebugSetState(preset: .content))
         session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventDebugSetState(preset: .content))
         session.pangguaiViewModel.onEvent(event: PangguaiUiEventDebugSetState(preset: .content))

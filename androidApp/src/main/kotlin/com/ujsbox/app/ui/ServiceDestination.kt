@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import com.ujsbox.app.R
 import com.ujsbox.app.design.UjsEmptyStateView
 import com.ujsbox.app.ui.bus.BusScreen
+import com.ujsbox.app.ui.card.CardLaunchGuardViewModel
 import com.ujsbox.app.ui.card.CardScreen
 import com.ujsbox.app.ui.pangguai.PangguaiLaundryPane
 import com.ujsbox.app.ui.parcel.ParcelScreen
@@ -15,6 +16,15 @@ import com.ujsbox.app.ui.quzhi.QuzhiWaterPane
 import com.ujsbox.app.ui.quzhi.WaterOrderNotice
 import com.ujsbox.app.ui.study.StudyScreen
 import com.ujsbox.feature.academic.AcademicTab
+import com.ujsbox.feature.academic.EmptyClassroomViewModel
+import com.ujsbox.feature.bus.BusViewModel
+import com.ujsbox.feature.card.CardViewModel
+import com.ujsbox.feature.mail.MailViewModel
+import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.parcel.ParcelViewModel
+import com.ujsbox.feature.portal.PortalViewModel
+import com.ujsbox.feature.quzhi.QuzhiViewModel
+import com.ujsbox.feature.volunteer.VolunteerViewModel
 
 @Composable
 internal fun ServiceDestination(
@@ -25,28 +35,41 @@ internal fun ServiceDestination(
     onLogin: () -> Unit,
 ) {
     when (destination) {
-        ServicePage.WATER -> QuzhiWaterPane(models.quzhiViewModel, navigation.requestedScanner == ServicePage.WATER) {
+        ServicePage.WATER -> QuzhiWaterPane(
+            viewModel = models.viewModel<QuzhiViewModel>(),
+            scanOnEntry = navigation.requestedScanner == ServicePage.WATER,
+        ) {
             navigation.consumeScan()
         }
         ServicePage.LAUNDRY -> Column(Modifier.fillMaxSize()) {
-            WaterOrderNotice(models.quzhiViewModel) { navigation.page = ServicePage.WATER }
+            WaterOrderNotice(models.viewModel<QuzhiViewModel>()) { navigation.page = ServicePage.WATER }
             Box(Modifier.weight(1f)) {
-                PangguaiLaundryPane(models.pangguaiViewModel, navigation.requestedScanner == ServicePage.LAUNDRY) {
+                PangguaiLaundryPane(
+                    viewModel = models.viewModel<PangguaiViewModel>(),
+                    scanOnEntry = navigation.requestedScanner == ServicePage.LAUNDRY,
+                ) {
                     navigation.consumeScan()
                 }
             }
         }
-        ServicePage.BUS -> BusScreen(models.busViewModel, onBack = { navigation.navigateUp(access.canViewRecords) })
+        ServicePage.BUS -> BusScreen(
+            viewModel = models.viewModel<BusViewModel>(),
+            onBack = { navigation.navigateUp(access.canViewRecords) },
+        )
         ServicePage.STUDY -> StudyScreen(
-            viewModel = models.emptyClassroomViewModel,
+            viewModel = models.viewModel<EmptyClassroomViewModel>(),
             canViewRecords = access.canViewRecords,
             onLogin = onLogin,
             onOpenTimetable = { navigation.openAcademic(AcademicTab.TIMETABLE) },
         )
-        ServicePage.PARCEL -> ParcelScreen(models.parcelViewModel)
-        ServicePage.CARD -> CardScreen(models.cardViewModel, onLogin, launchGuard = models.cardLaunchGuard)
+        ServicePage.PARCEL -> ParcelScreen(models.viewModel<ParcelViewModel>())
+        ServicePage.CARD -> CardScreen(
+            viewModel = models.viewModel<CardViewModel>(),
+            onLogin = onLogin,
+            launchGuard = models.viewModel<CardLaunchGuardViewModel>(),
+        )
         ServicePage.PORTAL, ServicePage.WEB -> PortalScreen(
-            viewModel = models.portalViewModel,
+            viewModel = models.viewModel<PortalViewModel>(),
             campusSessionClient = models.campusSessionClient,
             onDismissService = if (destination == ServicePage.WEB) ({ navigation.closePage(access.canViewRecords) }) else null,
             onOpenCard = { navigation.openNative("card") },
@@ -61,9 +84,9 @@ internal fun ServiceDestination(
                     onAction = onLogin,
                 )
             } else if (destination == ServicePage.MAIL) {
-                MailScreen(models.mailViewModel, onLogin)
+                MailScreen(models.viewModel<MailViewModel>(), onLogin)
             } else {
-                VolunteerScreen(models.volunteerViewModel, onLogin)
+                VolunteerScreen(models.viewModel<VolunteerViewModel>(), onLogin)
             }
         }
     }

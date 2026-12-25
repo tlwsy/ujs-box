@@ -2,7 +2,10 @@ import SwiftUI
 import WebKit
 @preconcurrency import UJSBoxShared
 
+@MainActor
 struct RootTabView: View {
+    let tabs: [RootTabRegistration]
+
     @Environment(UjsSession.self) private var session
     @Environment(\.scenePhase) private var scenePhase
     #if DEBUG
@@ -21,6 +24,10 @@ struct RootTabView: View {
     @State private var hasObservedCacheScope = false
     @State private var previousCacheScope: String?
 
+    init(tabs: [RootTabRegistration] = RootTabRegistration.all) {
+        self.tabs = tabs
+    }
+
     var body: some View {
         @Bindable var bindableSession = session
         let context = RootTabContext(
@@ -31,7 +38,7 @@ struct RootTabView: View {
             onDiagnostics: diagnosticsEntryEnabled ? { showDiagnosticsSheet = true } : nil
         )
         TabView(selection: $bindableSession.selectedTab) {
-            ForEach(RootTabRegistration.all) { registration in
+            ForEach(tabs) { registration in
                 RootTabStack(
                     registration: registration,
                     context: context,
@@ -43,6 +50,9 @@ struct RootTabView: View {
                 .tabItem { Label(registration.title, systemImage: registration.symbol) }
                 .tag(registration.id)
             }
+        }
+        .onChange(of: tabs.map(\.id), initial: true) { _, _ in
+            syncRegisteredTabs()
         }
         .modifier(SystemActivitySubscriptions(
             dashboard: dashboard,
@@ -138,6 +148,13 @@ struct RootTabView: View {
                 .environment(session)
         }
         #endif
+    }
+
+    private func syncRegisteredTabs() {
+        session.registeredTabs = tabs
+        if !tabs.contains(where: { $0.id == session.selectedTab }), let first = tabs.first?.id {
+            session.selectedTab = first
+        }
     }
 
     private func updateDashboardAccess() {

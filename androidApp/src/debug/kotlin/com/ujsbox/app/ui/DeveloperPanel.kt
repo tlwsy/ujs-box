@@ -53,22 +53,28 @@ import com.ujsbox.core.common.ModuleAvailability
 import com.ujsbox.core.common.ModuleId
 import com.ujsbox.feature.academic.AcademicPreset
 import com.ujsbox.feature.academic.AcademicUiEvent
+import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.bus.BusDiagnostics
 import com.ujsbox.feature.bus.BusPreset
 import com.ujsbox.feature.bus.BusUiEvent
 import com.ujsbox.feature.bus.BusUiState
+import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.mail.MailPreset
 import com.ujsbox.feature.mail.MailPreview
 import com.ujsbox.feature.pangguai.PangguaiPreset
 import com.ujsbox.feature.pangguai.PangguaiUiEvent
+import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.portal.PortalPreset
 import com.ujsbox.feature.portal.PortalUiEvent
+import com.ujsbox.feature.portal.PortalViewModel
 import com.ujsbox.feature.quzhi.WaterPreset
 import com.ujsbox.feature.quzhi.WaterSessionUiEvent
+import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.volunteer.VolunteerPreset
 import com.ujsbox.feature.volunteer.VolunteerPreview
 import com.ujsbox.schoolauth.CampusAuthPreset
 import com.ujsbox.schoolauth.CampusAuthUiEvent
+import com.ujsbox.schoolauth.CampusAuthViewModel
 
 private enum class DeveloperTab(val label: String) {
     LOGS("运行日志"),
@@ -78,6 +84,15 @@ private enum class DeveloperTab(val label: String) {
 
 @Composable
 internal fun DeveloperPanel.Content() {
+    val diagnosticLogStore = models.diagnosticLogStore
+    val remoteConfigStore = models.remoteConfigStore
+    val campusAuthViewModel = models.viewModel<CampusAuthViewModel>()
+    val academicViewModel = models.viewModel<AcademicViewModel>()
+    val portalViewModel = models.viewModel<PortalViewModel>()
+    val pangguaiViewModel = models.viewModel<PangguaiViewModel>()
+    val quzhiViewModel = models.viewModel<QuzhiViewModel>()
+    val busViewModel = models.viewModel<BusViewModel>()
+
     DisposableEffect(busViewModel) {
         onDispose { busViewModel.onEvent(BusUiEvent.ClearCatalogFeedback) }
     }

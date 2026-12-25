@@ -5,11 +5,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import com.ujsbox.app.R
+import com.ujsbox.app.ui.card.CardLaunchGuardViewModel
 import com.ujsbox.feature.academic.AcademicTab
 import com.ujsbox.feature.academic.AcademicUiEvent
+import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.card.CardUiEvent
+import com.ujsbox.feature.card.CardViewModel
+import com.ujsbox.feature.mail.MailViewModel
+import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.CampusService
 import com.ujsbox.feature.portal.PortalUiEvent
+import com.ujsbox.feature.portal.PortalViewModel
+import com.ujsbox.feature.volunteer.VolunteerViewModel
 
 internal enum class ServicePage(val titleRes: Int, val key: String? = null) {
     MAIL(R.string.service_mail, "mail"),
@@ -60,7 +67,7 @@ internal class RootNavigation(
     }
 
     fun clearServiceSearch() {
-        models.hubViewModel.search("")
+        models.viewModel<CampusHubViewModel>().search("")
     }
 
     fun openRoute(route: RootRoute, canViewRecords: Boolean) {
@@ -71,30 +78,36 @@ internal class RootNavigation(
     }
 
     fun openAcademic(tab: AcademicTab) {
-        models.academicViewModel.onEvent(AcademicUiEvent.SelectTab(tab))
-        if (tab == AcademicTab.TIMETABLE) models.academicViewModel.onEvent(AcademicUiEvent.JumpToToday)
+        val academic = models.viewModel<AcademicViewModel>()
+        academic.onEvent(AcademicUiEvent.SelectTab(tab))
+        if (tab == AcademicTab.TIMETABLE) academic.onEvent(AcademicUiEvent.JumpToToday)
         selectedId = ACADEMIC_TAB_ID
     }
 
     fun closePage(canViewRecords: Boolean) {
         requestedScanner = null
         if (page == ServicePage.WEB || page == ServicePage.PORTAL) {
-            models.portalViewModel.onEvent(PortalUiEvent.DismissLaunchPlan)
+            models.viewModel<PortalViewModel>().onEvent(PortalUiEvent.DismissLaunchPlan)
         }
         if (page == ServicePage.MAIL) {
-            models.mailViewModel.discardDraft()
-            models.mailViewModel.closeMessage()
+            val mail = models.viewModel<MailViewModel>()
+            mail.discardDraft()
+            mail.closeMessage()
         }
-        if (page == ServicePage.VOLUNTEER && canViewRecords) models.volunteerViewModel.selectActivity("")
+        if (page == ServicePage.VOLUNTEER && canViewRecords) {
+            models.viewModel<VolunteerViewModel>().selectActivity("")
+        }
         if (page == ServicePage.CARD) {
-            models.cardViewModel.onEvent(CardUiEvent.ClosePaymentCode)
+            val card = models.viewModel<CardViewModel>()
+            val cardLaunchGuard = models.viewModel<CardLaunchGuardViewModel>()
+            card.onEvent(CardUiEvent.ClosePaymentCode)
             // Always cancel any in-flight StartWebAuth job, even before webAuthPlan is emitted.
-            models.cardViewModel.webAuthPlan.value?.let { models.cardLaunchGuard.markAuthPlanSettled(it) }
-            models.cardViewModel.onEvent(CardUiEvent.CancelWebAuth)
-            models.cardViewModel.rechargeLaunchPlan.value?.let { activePlan ->
-                val (didSettle, capturedOrderId) = models.cardLaunchGuard.settleRecharge(activePlan)
+            card.webAuthPlan.value?.let { cardLaunchGuard.markAuthPlanSettled(it) }
+            card.onEvent(CardUiEvent.CancelWebAuth)
+            card.rechargeLaunchPlan.value?.let { activePlan ->
+                val (didSettle, capturedOrderId) = cardLaunchGuard.settleRecharge(activePlan)
                 if (didSettle) {
-                    models.cardViewModel.onEvent(CardUiEvent.OnRechargeReturned(activePlan.kind, capturedOrderId))
+                    card.onEvent(CardUiEvent.OnRechargeReturned(activePlan.kind, capturedOrderId))
                 }
             }
         }
@@ -102,16 +115,19 @@ internal class RootNavigation(
     }
 
     fun navigateUp(canViewRecords: Boolean) {
-        val inbox = models.mailViewModel.state.value
-        if (page == ServicePage.MAIL && (inbox.detail != null || inbox.detailLoading)) {
-            models.mailViewModel.closeMessage()
-        } else {
-            closePage(canViewRecords)
+        if (page == ServicePage.MAIL) {
+            val mail = models.viewModel<MailViewModel>()
+            val inbox = mail.state.value
+            if (inbox.detail != null || inbox.detailLoading) {
+                mail.closeMessage()
+                return
+            }
         }
+        closePage(canViewRecords)
     }
 
     fun openPortalService(serviceId: String) {
-        models.portalViewModel.onEvent(PortalUiEvent.OpenService(serviceId))
+        models.viewModel<PortalViewModel>().onEvent(PortalUiEvent.OpenService(serviceId))
         page = ServicePage.WEB
     }
 

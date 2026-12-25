@@ -20,10 +20,17 @@ import com.ujsbox.core.common.ModuleId
 import com.ujsbox.feature.academic.AcademicPreset
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.bus.BusViewModel
+import com.ujsbox.feature.card.CardViewModel
+import com.ujsbox.feature.mail.MailViewModel
+import com.ujsbox.schoolauth.CampusAuthViewModel
 import com.ujsbox.shared.AppContainer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -56,31 +63,24 @@ class RootTabsSmokeTest {
         container.close()
     }
 
-    private fun createModels(): RootModels {
+    private fun createModels(
+        onResolve: ((Class<out androidx.lifecycle.ViewModel>) -> Unit)? = null,
+    ): RootModels {
         val academicVm = AcademicViewModel(null).apply {
             onEvent(AcademicUiEvent.DebugSetState(AcademicPreset.CONTENT))
         }
-        return RootModels(
-            diagnosticLogStore = container.diagnosticLogStore,
-            remoteConfigStore = container.remoteConfigStore,
-            campusSessionClient = container.campusSessionClient,
-            campusAuthViewModel = container.makeCampusAuthViewModel(),
-            academicViewModel = academicVm,
-            emptyClassroomViewModel = container.makeEmptyClassroomViewModel(),
-            hubViewModel = container.makeCampusHubViewModel(),
-            mailViewModel = container.makeMailViewModel(),
-            volunteerViewModel = container.makeVolunteerViewModel(),
-            portalViewModel = container.makePortalViewModel(),
-            pangguaiViewModel = container.makePangguaiViewModel(),
-            quzhiViewModel = container.makeQuzhiViewModel(),
-            busViewModel = container.makeBusViewModel(),
-            parcelViewModel = container.makeParcelViewModel(),
-            cardViewModel = container.makeCardViewModel(),
+        return RootModels.forContainer(
+            container = container,
+            overrides = mapOf(AcademicViewModel::class.java to academicVm),
+            onResolve = onResolve,
         )
     }
 
-    private fun mountRoot(initialRouteHost: String? = null, tabs: List<RootTab> = rootTabs) {
-        val models = createModels()
+    private fun mountRoot(
+        initialRouteHost: String? = null,
+        tabs: List<RootTab> = rootTabs,
+        models: RootModels = createModels(),
+    ) {
         composeRule.setContent {
             UjsBoxTheme(darkTheme = false, dynamicColor = false) {
                 UjsBoxRootScreen(
@@ -199,5 +199,25 @@ class RootTabsSmokeTest {
         nav.openRoute(checkNotNull(resolveRootRoute("life")), canViewRecords = false)
         assertEquals(ServicePage.WATER, nav.page)
         assertNull(nav.requestedScanner)
+    }
+
+    @Test
+    fun rootModelsResolvesViewModelsOnDemandAndCachesPerType() {
+        val resolved = linkedSetOf<Class<out androidx.lifecycle.ViewModel>>()
+        val models = createModels(onResolve = { resolved += it })
+        val standalone = RootTab("sample", R.string.tab_portal, R.drawable.ic_apps) {
+            Text("按需解析示例")
+        }
+        mountRoot(tabs = listOf(standalone), models = models)
+
+        composeRule.onNodeWithText("按需解析示例").assertIsDisplayed()
+        assertTrue(CampusAuthViewModel::class.java in resolved)
+        assertFalse(BusViewModel::class.java in resolved)
+        assertFalse(MailViewModel::class.java in resolved)
+        assertFalse(CardViewModel::class.java in resolved)
+
+        val firstBus = models.viewModel<BusViewModel>()
+        val secondBus = models.viewModel<BusViewModel>()
+        assertSame(firstBus, secondBus)
     }
 }

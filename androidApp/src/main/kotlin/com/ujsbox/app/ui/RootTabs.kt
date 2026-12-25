@@ -16,12 +16,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.lifecycle.ViewModel
 import com.ujsbox.app.R
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.ui.academic.timetable.AcademicScreen
 import com.ujsbox.app.ui.dashboard.TodayDashboardScreen
 import com.ujsbox.feature.academic.AcademicTab
+import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.academic.EmptyClassroomViewModel
+import com.ujsbox.feature.bus.BusViewModel
+import com.ujsbox.feature.card.CardViewModel
+import com.ujsbox.feature.mail.MailViewModel
+import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.parcel.ParcelViewModel
+import com.ujsbox.feature.portal.CampusHubViewModel
+import com.ujsbox.feature.quzhi.QuzhiViewModel
+import com.ujsbox.feature.volunteer.VolunteerViewModel
 import com.ujsbox.schoolauth.CampusAuthUiEvent
+import com.ujsbox.schoolauth.CampusAuthViewModel
 
 // IDs also serve as canonical hosts and saved-state keys. Only cross-tab targets need constants.
 internal const val ACADEMIC_TAB_ID = "academic"
@@ -40,12 +52,16 @@ internal class RootTab(
 )
 
 internal class RootTabScope(
-    val models: RootModels,
+    private val models: RootModels,
     val access: CampusAccess,
     val navigation: RootNavigation,
     val onLogin: () -> Unit,
     val onDiagnostics: (() -> Unit)?,
-)
+) {
+    fun <T : ViewModel> get(modelClass: Class<T>): T = models.get(modelClass)
+
+    inline fun <reified T : ViewModel> viewModel(): T = get(T::class.java)
+}
 
 // One registration supplies the navigation item, URL aliases, actions and screen dependencies.
 internal val rootTabs = listOf(
@@ -53,21 +69,22 @@ internal val rootTabs = listOf(
         "today", R.string.tab_today, R.drawable.ic_dashboard,
         actions = { navigation -> TodayScanMenu(navigation::scan) },
     ) {
+        val campusAuthViewModel = viewModel<CampusAuthViewModel>()
         TodayDashboardScreen(
-            hub = models.hubViewModel,
+            hub = viewModel<CampusHubViewModel>(),
             signedIn = access.signedIn,
             offline = access.offline,
-            academic = models.academicViewModel,
-            study = models.emptyClassroomViewModel,
-            volunteer = models.volunteerViewModel,
-            mail = models.mailViewModel,
-            water = models.quzhiViewModel,
-            laundry = models.pangguaiViewModel,
-            bus = models.busViewModel,
-            parcel = models.parcelViewModel,
-            card = models.cardViewModel,
+            academic = viewModel<AcademicViewModel>(),
+            study = viewModel<EmptyClassroomViewModel>(),
+            volunteer = viewModel<VolunteerViewModel>(),
+            mail = viewModel<MailViewModel>(),
+            water = viewModel<QuzhiViewModel>(),
+            laundry = viewModel<PangguaiViewModel>(),
+            bus = viewModel<BusViewModel>(),
+            parcel = viewModel<ParcelViewModel>(),
+            card = viewModel<CardViewModel>(),
             onLogin = onLogin,
-            onReconnect = { models.campusAuthViewModel.onEvent(CampusAuthUiEvent.RefreshSession) },
+            onReconnect = { campusAuthViewModel.onEvent(CampusAuthUiEvent.RefreshSession) },
             onAcademic = { navigation.openAcademic(AcademicTab.TIMETABLE) },
             onOpen = navigation::openService,
             onNative = navigation::openNative,
@@ -80,7 +97,7 @@ internal val rootTabs = listOf(
         onDeepLink = { it.openAcademic(AcademicTab.TIMETABLE) },
     ) {
         AcademicScreen(
-            viewModel = models.academicViewModel,
+            viewModel = viewModel<AcademicViewModel>(),
             hasLocalCampusScope = access.hasLocalCampusScope,
             onOpenAuthSheet = onLogin,
             onOpenEvaluationPortal = { navigation.openPortalService("jwxt") },
@@ -92,11 +109,11 @@ internal val rootTabs = listOf(
         onDeepLink = { it.clearServiceSearch() },
     ) {
         ServicesHubScreen(
-            hub = models.hubViewModel,
+            hub = viewModel<CampusHubViewModel>(),
             badges = serviceBadges(
-                access.canViewRecords, models.volunteerViewModel, models.mailViewModel,
-                models.quzhiViewModel, models.pangguaiViewModel,
-                models.emptyClassroomViewModel, models.parcelViewModel, models.cardViewModel,
+                access.canViewRecords, viewModel<VolunteerViewModel>(), viewModel<MailViewModel>(),
+                viewModel<QuzhiViewModel>(), viewModel<PangguaiViewModel>(),
+                viewModel<EmptyClassroomViewModel>(), viewModel<ParcelViewModel>(), viewModel<CardViewModel>(),
             ),
             onOpen = navigation::openService,
             onPortal = { navigation.page = ServicePage.PORTAL },
@@ -104,15 +121,15 @@ internal val rootTabs = listOf(
     },
     RootTab(ME_TAB_ID, R.string.tab_me, R.drawable.ic_person, showAccount = false) {
         MeScreen(
-            hub = models.hubViewModel,
+            hub = viewModel<CampusHubViewModel>(),
             auth = access.authState,
             signedIn = access.signedIn,
             offline = access.offline,
-            academic = models.academicViewModel,
-            volunteer = models.volunteerViewModel,
-            mail = models.mailViewModel,
-            water = models.quzhiViewModel,
-            laundry = models.pangguaiViewModel,
+            academic = viewModel<AcademicViewModel>(),
+            volunteer = viewModel<VolunteerViewModel>(),
+            mail = viewModel<MailViewModel>(),
+            water = viewModel<QuzhiViewModel>(),
+            laundry = viewModel<PangguaiViewModel>(),
             onLogin = onLogin,
             onGrades = { navigation.openAcademic(AcademicTab.GRADES) },
             onNative = navigation::openNative,

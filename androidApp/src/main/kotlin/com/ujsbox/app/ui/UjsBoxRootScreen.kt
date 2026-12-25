@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.design.UjsRadius
+import com.ujsbox.schoolauth.CampusAuthViewModel
 
 private const val DEV_PREFS_NAME = "ujs_dev_prefs"
 // Only Debug inherits the old developer switch. An upgrade must not opt Release into diagnostics.
@@ -40,7 +41,8 @@ internal fun UjsBoxRootScreen(
         RootNavigation(models, tabs.first().id)
     }
     val selectedTab = tabs.firstOrNull { it.id == navigation.selectedId } ?: tabs.first()
-    val access = observeCampusAccess(models.campusAuthViewModel, models.campusSessionClient)
+    val campusAuthViewModel = models.viewModel<CampusAuthViewModel>()
+    val access = observeCampusAccess(campusAuthViewModel, models.campusSessionClient)
     var showDevSheet by remember { mutableStateOf(false) }
     var showAuthSheet by remember { mutableStateOf(false) }
     val onLogin = { showAuthSheet = true }
@@ -88,7 +90,7 @@ internal fun UjsBoxRootScreen(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             CampusAuthSheet(
-                viewModel = models.campusAuthViewModel,
+                viewModel = campusAuthViewModel,
                 campusSessionClient = models.campusSessionClient,
             )
         }
@@ -103,14 +105,7 @@ internal fun UjsBoxRootScreen(
             DeveloperPanel(
                 developerModeEnabled = developerModeEnabled,
                 onToggleDeveloperMode = ::setPanelVisible,
-                diagnosticLogStore = models.diagnosticLogStore,
-                remoteConfigStore = models.remoteConfigStore,
-                campusAuthViewModel = models.campusAuthViewModel,
-                academicViewModel = models.academicViewModel,
-                portalViewModel = models.portalViewModel,
-                pangguaiViewModel = models.pangguaiViewModel,
-                quzhiViewModel = models.quzhiViewModel,
-                busViewModel = models.busViewModel,
+                models = models,
                 onOpenAuthSheet = {
                     showDevSheet = false
                     showAuthSheet = true

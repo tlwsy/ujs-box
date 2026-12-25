@@ -44,12 +44,6 @@ import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.core.common.DiagnosticLogLevel
 import com.ujsbox.core.common.DiagnosticLogStore
-import com.ujsbox.core.common.RemoteConfigStore
-import com.ujsbox.feature.academic.AcademicViewModel
-import com.ujsbox.feature.bus.BusViewModel
-import com.ujsbox.feature.pangguai.PangguaiViewModel
-import com.ujsbox.feature.portal.PortalViewModel
-import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.schoolauth.CampusAuthUiEvent
 import com.ujsbox.schoolauth.CampusAuthViewModel
 import com.ujsbox.schoolauth.CampusSessionDiagnosticsUiState
@@ -64,14 +58,7 @@ internal const val UNLOCK_TAPS = 5
 internal class DeveloperPanel(
     val developerModeEnabled: Boolean,
     val onToggleDeveloperMode: (Boolean) -> Unit,
-    val diagnosticLogStore: DiagnosticLogStore,
-    val remoteConfigStore: RemoteConfigStore,
-    val campusAuthViewModel: CampusAuthViewModel,
-    val academicViewModel: AcademicViewModel,
-    val portalViewModel: PortalViewModel,
-    val pangguaiViewModel: PangguaiViewModel,
-    val quzhiViewModel: QuzhiViewModel,
-    val busViewModel: BusViewModel,
+    val models: RootModels,
     val onOpenAuthSheet: () -> Unit,
 ) {
     @Composable

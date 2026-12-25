@@ -1,5 +1,8 @@
 package com.ujsbox.app.ui
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import com.ujsbox.app.ui.card.CardLaunchGuardViewModel
 import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.core.common.RemoteConfigStore
@@ -16,23 +19,75 @@ import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.volunteer.VolunteerViewModel
 import com.ujsbox.schoolauth.CampusAuthViewModel
 import com.ujsbox.schoolauth.CampusSessionClient
+import com.ujsbox.shared.AppContainer
 
-// Activity-owned instances are shared by tab entries, service pages and system bridges.
-internal class RootModels(
-    val diagnosticLogStore: DiagnosticLogStore,
-    val remoteConfigStore: RemoteConfigStore,
-    val campusSessionClient: CampusSessionClient,
-    val campusAuthViewModel: CampusAuthViewModel,
-    val academicViewModel: AcademicViewModel,
-    val emptyClassroomViewModel: EmptyClassroomViewModel,
-    val hubViewModel: CampusHubViewModel,
-    val mailViewModel: MailViewModel,
-    val volunteerViewModel: VolunteerViewModel,
-    val portalViewModel: PortalViewModel,
-    val pangguaiViewModel: PangguaiViewModel,
-    val quzhiViewModel: QuzhiViewModel,
-    val busViewModel: BusViewModel,
-    val parcelViewModel: ParcelViewModel,
-    val cardViewModel: CardViewModel,
-    val cardLaunchGuard: CardLaunchGuardViewModel = CardLaunchGuardViewModel(),
-)
+/**
+ * On-demand provider for Activity-scoped ViewModels and shared container stores.
+ *
+ * Tabs, service destinations, and diagnostic sheets request only the models they actually use
+ * instead of receiving an eagerly constructed bag of every feature ViewModel from MainActivity.
+ */
+internal class RootModels private constructor(
+    private val container: AppContainer,
+    private val resolver: (Class<out ViewModel>) -> ViewModel,
+) {
+    val diagnosticLogStore: DiagnosticLogStore get() = container.diagnosticLogStore
+    val remoteConfigStore: RemoteConfigStore get() = container.remoteConfigStore
+    val campusSessionClient: CampusSessionClient get() = container.campusSessionClient
+
+    @Suppress("UNCHECKED_CAST")
+    fun <T : ViewModel> get(modelClass: Class<T>): T = resolver(modelClass) as T
+
+    inline fun <reified T : ViewModel> viewModel(): T = get(T::class.java)
+
+    companion object {
+        private val factories: Map<Class<out ViewModel>, (AppContainer) -> ViewModel> = mapOf(
+            AcademicViewModel::class.java to { it.makeAcademicViewModel() },
+            EmptyClassroomViewModel::class.java to { it.makeEmptyClassroomViewModel() },
+            CampusHubViewModel::class.java to { it.makeCampusHubViewModel() },
+            MailViewModel::class.java to { it.makeMailViewModel() },
+            VolunteerViewModel::class.java to { it.makeVolunteerViewModel() },
+            PortalViewModel::class.java to { it.makePortalViewModel() },
+            PangguaiViewModel::class.java to { it.makePangguaiViewModel() },
+            QuzhiViewModel::class.java to { it.makeQuzhiViewModel() },
+            BusViewModel::class.java to { it.makeBusViewModel() },
+            ParcelViewModel::class.java to { it.makeParcelViewModel() },
+            CardViewModel::class.java to { it.makeCardViewModel() },
+            CardLaunchGuardViewModel::class.java to { CardLaunchGuardViewModel() },
+            CampusAuthViewModel::class.java to { it.makeCampusAuthViewModel() },
+        )
+
+        fun createViewModelFactory(container: AppContainer): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    val creator = factories[modelClass]
+                        ?: throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+                    return creator(container) as T
+                }
+            }
+
+        fun forOwner(
+            owner: ViewModelStoreOwner,
+            container: AppContainer,
+        ): RootModels {
+            val provider = ViewModelProvider(owner, createViewModelFactory(container))
+            return RootModels(container) { modelClass -> provider[modelClass] }
+        }
+
+        fun forContainer(
+            container: AppContainer,
+            overrides: Map<Class<out ViewModel>, ViewModel> = emptyMap(),
+            onResolve: ((Class<out ViewModel>) -> Unit)? = null,
+        ): RootModels {
+            val cache = LinkedHashMap<Class<out ViewModel>, ViewModel>(overrides)
+            val factory = createViewModelFactory(container)
+            return RootModels(container) { modelClass ->
+                onResolve?.invoke(modelClass)
+                synchronized(cache) {
+                    cache.getOrPut(modelClass) { factory.create(modelClass) }
+                }
+            }
+        }
+    }
+}
