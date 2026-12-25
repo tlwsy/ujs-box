@@ -421,7 +421,12 @@ class LongYiXingTest {
             vm.onEvent(BusUiEvent.SetTrackingVisible(true))
             vm.onEvent(BusUiEvent.UpdateQuery("京江楼"))
             vm.onEvent(BusUiEvent.SelectLine("campus-boxue"))
-            assertEquals("campus-boxue", awaitContent(true).mapLines.single().lineId)
+            val filtered = withTimeout(3_000) {
+                vm.state.filterIsInstance<BusUiState.Content>().first {
+                    it.isLiveTelemetry && it.query == "京江楼" && it.selectedLineId == "campus-boxue"
+                }
+            }
+            assertEquals("campus-boxue", filtered.mapLines.single().lineId)
             assertEquals(6, requests.get())
             val notice = MaintenanceNotice("维护", "暂停", null)
             config.setModuleAvailabilityOverride(ModuleId.BUS, ModuleAvailability.Maintenance(notice))

@@ -471,12 +471,12 @@ private struct CardContentView: View {
                     subBalanceTile(title: "电子账户", amount: "¥ \(cardFormatYuan(elec.int64Value))")
                 }
                 if let phys = content.physicalBalanceFen {
-                    let unsettledNote: String
-                    if let unsettled = content.unsettledFen, unsettled.int64Value != 0 {
-                        unsettledNote = "实体卡（含未结算 ¥\(cardFormatYuan(unsettled.int64Value))）"
-                    } else {
-                        unsettledNote = "实体卡"
-                    }
+                    let unsettledNote: String = {
+                        if let unsettled = content.unsettledFen, unsettled.int64Value != 0 {
+                            return "实体卡（含未结算 ¥\(cardFormatYuan(unsettled.int64Value))）"
+                        }
+                        return "实体卡"
+                    }()
                     subBalanceTile(title: unsettledNote, amount: "¥ \(cardFormatYuan(phys.int64Value))")
                 }
             }
