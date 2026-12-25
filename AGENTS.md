@@ -5,7 +5,7 @@
 ## 1. 项目概览与技术栈
 
 - **架构模式**：Kotlin Multiplatform (KMP) 共享业务逻辑 + 双端全原生 UI。
-- **共享业务层（KMP）**：Kotlin、Ktor（网络）、本地数据库（SQLDelight 或 Room KMP 暂未锁定，待初始化阶段选定单一方案，禁止混用）、Kable（跨平台 BLE）、SKIE（Swift 互操作增强）。
+- **共享业务层（KMP）**：Kotlin、Ktor（网络）、本地数据库（SQLDelight）、Kable（跨平台 BLE）、SKIE（Swift 互操作增强）。
 - **Android 原生端**：Kotlin + Jetpack Compose（Material 3 / Dynamic Color）。
 - **iOS 原生端**：Swift + SwiftUI（适配 iOS 26+ Liquid Glass 与 Live Activities；项目要求兼容 iOS 26 以下旧版本，所有 Liquid Glass 能力必须通过统一封装层做 `#available(iOS 26.0, *)` 保护并降级至系统材质，禁止在业务视图中裸写无版本保护的 iOS 26 API）。
 - **可选轻量配置服务**：如项目包含远程配置/轻量后端服务，仅限承接 Feature Flag、维护公告、静态配置等非敏感元信息，严禁中转用户认证或接收任何凭据。
@@ -84,7 +84,7 @@
 ### 7.1 角色分工
 - **Gemini (Neon) [Orchestrator & UI/UX]**：唯一面向用户的交互窗口。负责需求拆解、任务分派、双端原生 UI 实现（SwiftUI Liquid Glass / Compose Material 3）、壳工程路由与界面集成验收。
 - **GPT-6.3 Astra [Core & Security]**（Orca `codex`，模型 `gpt-6.3-astra`）：负责所有非 UI 的重型与防御性编码，包括 KMP 共享业务层、网络与校内鉴权（CAS/WebVPN）、控水/洗衣状态机与交易链路（含 BLE 弱网兜底）、加密存储基础设施、领域错误处理、测试/CI 基础设施以及可选轻量配置服务。
-- **Gemini Hydrogen [Fast Worker]**：不主动发起任务，仅响应 Neon 的定向指派，负责样板代码生成、单元测试补充、文档维护及 `DESIGN.md` 合规性快检。
+- **Gemini Helium [Fast Worker]**：不主动发起任务，仅响应 Neon 的定向指派，负责样板代码生成、单元测试补充、文档维护及 `DESIGN.md` 合规性快检。
 
 ### 7.2 默认自动派发原则（重要）
 - **本仓库默认启用 Orca 多 Agent 协同**：凡任务涉及 Astra 职责域（KMP 共享层、网络/鉴权、控水与第三方协议/状态机、安全存储、跨端测试与 CI 链路等），Neon **必须默认通过 Orca 主动派发给 Astra（`codex` / `gpt-6.3-astra`），无需等待用户每次额外点名**；不得因通用保守策略而越界由 Neon 单人包揽。
@@ -98,9 +98,53 @@
    - **Astra** 实现底层网络、协议解析、BLE 状态机、本地缓存及必要配置接口，并确保通过对应共享模块的单元测试。
    - **Neon** 基于锁定的 `UiState` 契约，使用 Mock 状态并行编写 Android 与 iOS 双端原生 UI。
    - **禁止跨界写入与契约漂移**：Neon 不得直接修改校内鉴权、BLE 通信、加密存储及后端服务等核心防御逻辑；Astra 不得修改双端原生 UI 的视觉样式与动效代码。若 UI 开发中发现状态契约需增删字段，必须回流由 Astra 修订并重新对齐，禁止单侧擅自改动公共接口。
-3. **辅助与质检（Neon -> Hydrogen）**：
-   - 逻辑与 UI 联调前，Neon 可指派 Hydrogen 执行以下任务：
+3. **辅助与质检（Neon -> Helium）**：
+   - 逻辑与 UI 联调前，Neon 可指派 Helium 执行以下任务：
      - 为核心解析器与状态机补充边界条件单元测试。
      - 扫描双端原生 UI 代码，检查是否违反 `DESIGN.md`（如硬编码色值、滥用 `.glassEffect()`、遗漏低版本降级或遗漏 `VpnConflict` / `Maintenance` 状态处理）。
 4. **安全审查（Astra 最终把关）**：
    - 任何涉及安全存储、网络请求与 Cookie 托管、控水结算（含 BLE 弱网链路）或远程配置服务的改动，合并前必须经由 Astra 复核，确保满足**零凭据上传**、**隔离边界不穿透**与**异常断联可恢复**红线。
+
+---
+
+## 8. 双端原生 UI 目录与拆分规范
+
+为避免多 Agent 并行开发时目录风格割裂或单文件无限膨胀，双端原生 UI 代码统一遵守以下约束：
+
+### 8.1 目录落位与双端对称
+- **按业务域建子目录**：
+  - Android：`androidApp/src/main/kotlin/com/ujsbox/app/ui/<feature>/`（全小写，对齐现有 `ui/academic/`）。文件移入子目录后，Kotlin `package` 必须同步改为 `com.ujsbox.app.ui.<feature>`（禁止目录与包名不一致），并同步更新导航路由与 `androidApp/src/test` 中的引用。
+  - iOS：`iosApp/UJSBox/Features/<Feature>/`（大驼峰，对齐现有 `Features/Academic/`；`iosApp/project.yml` 已整目录扫描 `UJSBox`，CI 会自动执行 `xcodegen generate`，新增子目录无需手工修改 `project.yml`；macOS 本地使用 Xcode 时需重新运行 `xcodegen generate` 刷新 `.xcodeproj`）。
+- **根目录只留公共壳层**：`ui/` 与 `Features/` 根目录仅允许存放全局导航、壳工程入口与跨模块公共弹窗（如 `Root*`、`ServicesHubScreen`、`CampusAuthSheet`、`DiagnosticsSheet` 等；首页仪表盘单文件时可留根目录，一旦拆分为多文件统一收进 `dashboard/` / `Dashboard/`）。新功能及重构后的业务页一律收进各自子目录（如 `study/`、`card/`、`parcel/`、`bus/`、`quzhi/`、`pangguai/`、`mail/`）。
+- **克制嵌套深度**：单个业务子目录下文件数不超过 8 个时直接平铺，禁止为 2–3 个文件继续建二级目录；仅在子业务明显独立（如 `academic/` 含课表、成绩、提醒、分享）时允许二级目录。
+
+### 8.2 拆分触发信号与职责边界
+- **行数作预警，不作硬指标**：单文件超过 **600–800 行** 时必须触发拆分评估；纯算法计算、枚举映射或单测文件只要高内聚，不强制按行数切分。
+- **按变化原因切分，严禁“假解耦”**：
+  - **独立业务域隔离**：不同业务（如趣智饮水与胖乖洗衣、空教室查询与图书馆选座）不得合写在同一个 UI 文件中。
+  - **WebView 策略与 UI 分离**：WebView 隔离引擎、请求拦截门控、Cookie/Bootstrap 脚本注入逻辑与静默提取通道必须从 Dialog / Sheet 视图中剥离。
+  - **重交互子视图独立**：地图图层、座位图网格、复杂编辑器、底部筛选抽屉等高交互组件应独立成文件，主文件只保留页面级状态分发与事件转发。
+  - **展示辅助剥离**：日期/金额/电量格式化函数、状态文案与配色映射、UI 侧二次确认校验应独立存放，不堆在页面文件尾部。
+- **KMP 共享层对齐原则**：KMP 共享业务层同样适用 600–800 行预警与按“传输层 / 协议解析器 / 子域协调器”拆分的原则，由 Astra 按模块内聚性统筹，拆分不得破坏既有对外 `StateFlow` / `UiEvent` 契约与 SKIE 导出符号。
+
+### 8.3 双端统一文件命名后缀
+| 职责角色 | Android 命名 | iOS 命名 | 说明 |
+| :--- | :--- | :--- | :--- |
+| 页面主入口 / 状态分发 | `*Screen.kt` | `*View.swift` / `*TabView.swift` | 承接 ViewModel 状态订阅与核心四态路由 |
+| 子标签页 / 局部面板 | `*Pane.kt` | `*PaneView.swift` / `*SectionView.swift` | 页面内的独立 Tab 或功能区块 |
+| 卡片 / 列表项组件 | `*Cards.kt` | `*CardsView.swift` | 可复用展示卡片与行视图 |
+| 弹窗 / 底部抽屉 | `*Sheets.kt` / `*Dialogs.kt` | `*Sheets.swift` | 确认弹窗、筛选器、选择器等模态视图 |
+| 重交互画布 / 地图 | `*Map.kt` / `*SeatMapSheet.kt` | `*MapView.swift` / `*SeatMapSheetView.swift` | 地图图层、座位网格等自定义绘制与手势 |
+| WebView 策略与隔离 | `*WebPolicy.kt` / `*WebIsolation.kt` | `*WebPolicy.swift` / `*WebSession.swift` / `*WebIsolation.swift` | URL 路由判定、请求门控、Cookie 隔离与脚本桥接 |
+| 系统能力桥接 / 副作用 | `*Effect.kt` / `*Bridge.kt` | `*Bridge.swift` / `*Notifications.swift` | 定位、闹钟/通知、日历、三方 App 唤起等平台桥接 |
+| 格式化与展示辅助 | `*Presentation.kt` / `*Formatters.kt` | `*Presentation.swift` / `*Formatters.swift` | 纯格式化函数、状态文案与配色映射 |
+
+> 表中为常用约定；领域特有文件（如条码渲染、离线地图缓存等）沿用同业务域既有命名风格。
+
+### 8.4 拆分重构纪律（多 Agent 防冲突红线）
+1. **先锁定清单再动文件**：拆分任务由总控（Neon）先给出明确的目标目录树和文件拆分清单，执行 Agent 须严格按清单落位，禁止自行发明目录或后缀。
+2. **纯拆分独立提交与安全保底**：重构必须做成独立的 `refactor` commit，**严禁在拆分过程中顺手修改业务逻辑、调整 UI 样式或重构无关模块**。凡涉及 WebView 隔离引擎、Cookie 抓取或 URL 安全门控的文件拆分，仅允许无行为变动的原样搬迁，合并前须按 §7.3 第 4 条交由 Astra 复核安全边界。
+3. **可见性、命名空间与并发标注收口**：
+   - Android：尽量保持外部路由调用的顶层入口函数名不变；跨同模块文件共享的内部组件统一使用 `internal`，避免无意义暴露 `public`。
+   - iOS：工程已启用 Swift 6 与严格并发检查（`SWIFT_STRICT_CONCURRENCY: complete`）；原同文件内的 `private` 视图或方法拆至同模块新文件时需移除 `private`（改为默认 `internal`），并确保 `@MainActor` 与 `Sendable` 语义不发生漂移。由于 Swift 同 target 共享全局命名空间，升级为 `internal` 的顶层类型与函数**必须带业务域前缀**（如 `Card*`、`Parcel*`、`Bus*`）或收口进无实例命名空间枚举（如 `enum CardPresentation`），严禁引发跨目录符号碰撞。
+4. **单域逐批验收**：每次仅拆分一个业务域，完成后立即执行本仓校验命令（Windows PowerShell：`.\gradlew.bat verifyModuleBoundaries :androidApp:testDebugUnitTest :androidApp:assembleDebug`；POSIX：`./gradlew ...`）；本地校验通过后，由用户确认推送以触发 iOS CI 编译与快照测试验证。禁止一次跨多个业务域批量重构。
