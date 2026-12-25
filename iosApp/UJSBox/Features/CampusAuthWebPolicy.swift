@@ -1,7 +1,29 @@
 import Foundation
+import UIKit
+import WebKit
 @preconcurrency import UJSBoxShared
 
 enum CampusAuthWebPolicy {
+    static func safariApplicationNameForUserAgent(
+        osVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
+        isPad: Bool
+    ) -> String {
+        let major = max(osVersion.majorVersion, 17)
+        let minor = max(osVersion.minorVersion, 0)
+        let version = "\(major).\(minor)"
+        if isPad {
+            return "Version/\(version) Safari/605.1.15"
+        }
+        return "Version/\(version) Mobile/15E148 Safari/604.1"
+    }
+
+    @MainActor
+    static func applySafariCompatibleUserAgent(to configuration: WKWebViewConfiguration) {
+        configuration.applicationNameForUserAgent = safariApplicationNameForUserAgent(
+            isPad: UIDevice.current.userInterfaceIdiom == .pad
+        )
+    }
+
     static func sanitizeLandingUrl(
         _ currentUrl: String,
         fallbackLoginUrl: String,

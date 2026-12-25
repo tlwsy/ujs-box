@@ -159,6 +159,7 @@ private struct CampusPortalWebViewRepresentable: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.defaultWebpagePreferences.allowsContentJavaScript = true
+        CampusAuthWebPolicy.applySafariCompatibleUserAgent(to: config)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
