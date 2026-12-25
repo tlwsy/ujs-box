@@ -55,6 +55,7 @@ import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
+import com.ujsbox.app.ui.bath.formatBathYuanFromFen
 import com.ujsbox.app.ui.card.formatKwh
 import com.ujsbox.app.ui.card.formatYuanFromFen
 import com.ujsbox.app.ui.study.formatStudyRelativeDateLabel
@@ -68,6 +69,7 @@ import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.CampusService
+import com.ujsbox.feature.quzhi.BathViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.quzhi.WaterSessionUiState
 import com.ujsbox.feature.volunteer.VolunteerViewModel
@@ -82,6 +84,7 @@ internal fun serviceBadges(
     study: EmptyClassroomViewModel? = null,
     parcel: ParcelViewModel? = null,
     card: CardViewModel? = null,
+    bath: BathViewModel? = null,
 ): Map<String, String> {
     val hours by volunteer.headline.collectAsStateWithLifecycle()
     val inbox by mail.headline.collectAsStateWithLifecycle()
@@ -92,6 +95,7 @@ internal fun serviceBadges(
     val studyHeadline = study?.headline?.collectAsStateWithLifecycle()?.value
     val studyState = study?.state?.collectAsStateWithLifecycle()?.value
     val parcelHeadline = parcel?.headline?.collectAsStateWithLifecycle()?.value
+    val bathHeadline = bath?.headline?.collectAsStateWithLifecycle()?.value
     return buildMap {
         if (canViewRecords) {
             hours.summary?.let { put("volunteer", "${it.totalHours} h" + if (it.fromCache) " · 缓存" else "") }
@@ -152,6 +156,22 @@ internal fun serviceBadges(
                 parcelHeadline.isMaintenance -> put("parcel", "维护中")
                 parcelHeadline.pendingCount > 0 -> put("parcel", "${parcelHeadline.pendingCount} 件待取")
                 parcelHeadline.inTransitCount > 0 -> put("parcel", "${parcelHeadline.inTransitCount} 件在途")
+            }
+        }
+        if (bathHeadline != null) {
+            when {
+                bathHeadline.isMaintenance -> put("bath", "维护中")
+                bathHeadline.isLowBalance -> {
+                    val lowFen = listOfNotNull(bathHeadline.logisticsBalanceFen, bathHeadline.campusBalanceFen).minOrNull()
+                    put("bath", if (lowFen != null) "低余额 ${formatBathYuanFromFen(lowFen)}" else "低余额")
+                }
+                bathHeadline.available -> {
+                    val displayFen = bathHeadline.logisticsBalanceFen ?: bathHeadline.campusBalanceFen
+                    if (displayFen != null) {
+                        val suffix = if (bathHeadline.isFromCache) " · 缓存" else ""
+                        put("bath", "${formatBathYuanFromFen(displayFen)}$suffix")
+                    }
+                }
             }
         }
     }
@@ -421,6 +441,7 @@ internal fun serviceIconRes(key: String): Int = when (key) {
     "mail" -> R.drawable.ic_mail
     "volunteer" -> R.drawable.ic_volunteer_activism
     "water" -> R.drawable.ic_water_drop
+    "bath" -> R.drawable.ic_shower
     "laundry" -> R.drawable.ic_local_laundry_service
     "parcel" -> R.drawable.ic_inventory_2
     "card" -> R.drawable.ic_credit_card

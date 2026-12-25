@@ -8,6 +8,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import com.ujsbox.app.R
 import com.ujsbox.app.design.*
+import com.ujsbox.app.ui.bath.formatBathSyncedTime
+import com.ujsbox.app.ui.bath.formatBathYuanFromFen
 import com.ujsbox.app.ui.quzhi.formatCharge
 import com.ujsbox.app.ui.quzhi.formatDuration
 import com.ujsbox.feature.bus.BusUiEvent
@@ -15,6 +17,7 @@ import com.ujsbox.feature.bus.BusUiState
 import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.pangguai.LaundryDeviceSummary
 import com.ujsbox.feature.parcel.ParcelHeadlineSnapshot
+import com.ujsbox.feature.quzhi.BathHeadlineSnapshot
 import com.ujsbox.feature.quzhi.WaterChannel
 import com.ujsbox.feature.quzhi.WaterSessionUiState
 
@@ -202,6 +205,42 @@ internal fun ParcelOverview(
                         Text("身份码")
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BathOverview(
+    headline: BathHeadlineSnapshot,
+    onLongClick: (() -> Unit)? = null,
+    onOpen: () -> Unit,
+) {
+    DashboardCardView(
+        label = "洗浴热水",
+        icon = R.drawable.ic_shower,
+        onOpen = onOpen,
+        warning = !headline.isMaintenance && headline.isLowBalance,
+        onLongClick = onLongClick,
+    ) {
+        when {
+            headline.isMaintenance -> DashboardCaption("维护中")
+            !headline.available -> DashboardCaption("登录趣智后勤或趣智校园查看洗浴 / 吹风使用码与余额。")
+            else -> {
+                val summary = listOfNotNull(
+                    headline.logisticsBalanceFen?.let { "后勤 ${formatBathYuanFromFen(it)}" },
+                    headline.campusBalanceFen?.let { "校园 ${formatBathYuanFromFen(it)}" },
+                ).joinToString(" · ")
+                Text(
+                    text = summary.ifEmpty { "进入查看洗浴与吹风机使用码" },
+                    style = MaterialTheme.typography.titleMedium.tabularNumbers(),
+                )
+                val meta = listOfNotNull(
+                    if (headline.isLowBalance) "余额偏低，请及时充值" else null,
+                    if (headline.isFromCache) "缓存" else null,
+                    formatBathSyncedTime(headline.lastSyncedEpochMillis)?.let { "同步于 $it" },
+                ).joinToString(" · ")
+                if (meta.isNotEmpty()) DashboardCaption(meta)
             }
         }
     }

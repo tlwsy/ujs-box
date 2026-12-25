@@ -36,6 +36,7 @@ object DashboardCardRegistry {
         DashboardCardSpec("study", "去哪自习"),
         DashboardCardSpec("parcel", "驿站取件", supportsDensity = false, requiresCampusAccess = false),
         DashboardCardSpec("card", "校园卡"),
+        DashboardCardSpec("bath", "洗浴热水", defaultVisible = false, supportsDensity = false, requiresCampusAccess = false),
     )
     private val byKey = specs.associateBy { it.key }
     internal fun find(key: String) = byKey[key]

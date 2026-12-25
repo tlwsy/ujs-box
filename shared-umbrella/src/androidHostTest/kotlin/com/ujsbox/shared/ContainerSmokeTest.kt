@@ -102,6 +102,23 @@ class ContainerSmokeTest {
             auth.cookies.addCookie(url, Cookie("isolation", "test"))
             assertTrue(auth.cookies.get(url).isNotEmpty())
             val library = container.clients.getValue(NetworkNamespace.LIBRARY)
+            val logistics = container.clients.getValue(NetworkNamespace.QUZHI_LOGISTICS)
+            val campus = container.clients.getValue(NetworkNamespace.QUZHI)
+            assertNotSame(campus, logistics)
+            assertNotSame(campus.client, logistics.client)
+            assertNotSame(campus.cookies, logistics.cookies)
+            assertIs<ConstantCookiesStorage>(logistics.cookies)
+            logistics.cookies.addCookie(url, Cookie("ignored", "fixture"))
+            assertTrue(logistics.cookies.get(url).isEmpty())
+            assertIs<BathModuleEntry>(container.moduleEntries.single { it.id == ModuleId.BATH })
+            val bath = container.makeBathViewModel()
+            bath.onEvent(BathUiEvent.LoadInitial)
+            withTimeout(5000) { bath.state.first { it is BathUiState.Empty } }
+            assertNull(container.remoteConfigStore.applyJson("""{"modules":[{"key":"bath","active":false}]}"""))
+            withTimeout(5000) { bath.state.first { it is BathUiState.Maintenance } }
+            assertTrue(container.moduleEntries.single { it.id == ModuleId.QUZHI }.availability.value == ModuleAvailability.Active)
+            assertNull(container.remoteConfigStore.applyJson("""{"modules":[]}"""))
+            withTimeout(5000) { bath.state.first { it is BathUiState.Empty } }
             assertIs<ConstantCookiesStorage>(library.cookies)
             library.cookies.addCookie(url, Cookie("ignored", "fixture"))
             assertTrue(library.cookies.get(url).isEmpty())

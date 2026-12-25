@@ -20,6 +20,9 @@ struct RootTabStack: View {
                 if previous.contains(.card) && !next.contains(.card) {
                     session.cleanupCardSession()
                 }
+                if previous.contains(.bath) && !next.contains(.bath) {
+                    session.bathViewModel.onEvent(event: BathUiEventCancelDryerCode.shared)
+                }
                 session.paths[tab] = next
             }
         )) {
@@ -49,6 +52,11 @@ struct RootTabStack: View {
                 .navigationTitle(route == .water ? "趣智饮水" : "胖乖洗衣")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { diagnosticsToolbarItem }
+        case .bath:
+            BathView(model: session.bathViewModel, onOpenQuzhiWater: {
+                session.paths[tab] = [.water]
+            })
+            .toolbar { diagnosticsToolbarItem }
         case .card:
             CardView(model: session.cardViewModel, onLogin: { showAuthSheet = true })
                 .id(dashboard.activeScope)

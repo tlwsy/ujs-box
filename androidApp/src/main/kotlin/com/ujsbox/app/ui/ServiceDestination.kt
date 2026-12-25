@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.ujsbox.app.R
 import com.ujsbox.app.design.UjsEmptyStateView
+import com.ujsbox.app.ui.bath.BathScreen
 import com.ujsbox.app.ui.bus.BusScreen
 import com.ujsbox.app.ui.card.CardLaunchGuardViewModel
 import com.ujsbox.app.ui.card.CardScreen
@@ -24,6 +25,7 @@ import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.PortalViewModel
+import com.ujsbox.feature.quzhi.BathViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.volunteer.VolunteerViewModel
 
@@ -42,6 +44,10 @@ internal fun ServiceDestination(
         ) {
             navigation.consumeScan()
         }
+        ServicePage.BATH -> BathScreen(
+            viewModel = models.viewModel<BathViewModel>(),
+            onOpenQuzhiWater = { navigation.page = ServicePage.WATER },
+        )
         ServicePage.LAUNDRY -> Column(Modifier.fillMaxSize()) {
             WaterOrderNotice(models.viewModel<QuzhiViewModel>()) { navigation.page = ServicePage.WATER }
             Box(Modifier.weight(1f)) {

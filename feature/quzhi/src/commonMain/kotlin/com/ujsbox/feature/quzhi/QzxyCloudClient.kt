@@ -9,6 +9,8 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 
 internal val quzhi = StorageNamespace.QUZHI
 internal class VendorError(val reason: DomainError) : Exception()
@@ -26,6 +28,7 @@ class QzxyCloudClient(private val transport: IsolatedHttpClient) {
             else transport.client.get(url) { fields.forEach { (k,v) -> parameter(k,v) } }
         if (!response.status.isSuccess()) throw VendorError(if(unauthenticatedError == null && response.status.value in setOf(401,403)) DomainError.AuthExpired("请重新登录趣智账号") else DomainError.HttpFailure(response.status.value,"趣智服务请求失败"))
         val root = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+        if (path.startsWith("account/useCode/new") && root.text("errorCode") == "79") throw DryerQuotaExhausted()
         val checkingUsage = path == "order/tcpDevice/query/rateOrder/using"
         // 307 is occupancy evidence only. Never treat its payload as a successful end-of-use check.
         if (checkingUsage && root.text("errorCode") == "307") {
@@ -65,6 +68,7 @@ class QzxyCloudClient(private val transport: IsolatedHttpClient) {
 }
 
 class QuzhiAccountRepository(private val api: QzxyCloudClient, private val secure: SecureStorage, private val cache: NamespacedCacheStore) {
+    internal val sessionRevision = MutableStateFlow(0L)
     internal fun session() = secure.read(quzhi,"account")?.let { Json.decodeFromString<LoginSession>(it) }
     internal fun requiredSession() = session() ?: throw VendorError(DomainError.AuthExpired("请先登录趣智账号"))
     internal suspend fun requestSmsCode(phone: String) = api.requestSmsCode(phone)
@@ -82,8 +86,13 @@ class QuzhiAccountRepository(private val api: QzxyCloudClient, private val secur
             cache.clear(quzhi)
         }
         secure.write(quzhi,"account",Json.encodeToString(new))
+        sessionRevision.update { it + 1 }
     }
-    internal fun signOut() { cache.clear(quzhi); secure.clear(quzhi) }
+    internal fun signOut() {
+        cache.clear(quzhi)
+        secure.clear(quzhi)
+        sessionRevision.update { it + 1 }
+    }
     internal suspend fun balance(): String? = (api.get("account/wallet",requiredSession()) as? JsonObject)?.let { it.text("accountRealMoney") ?: it.text("money") }
     internal fun devices(): List<WaterDeviceSummary> = cache.read(quzhi,"devices")?.let { Json.decodeFromString(it) } ?: emptyList()
     private fun saveDevices(list: List<WaterDeviceSummary>) = cache.write(quzhi,"devices",Json.encodeToString(list))

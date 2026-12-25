@@ -676,5 +676,6 @@ internal fun dashboardCardIconRes(key: String): Int = when (key) {
     "study" -> R.drawable.ic_local_library
     "parcel" -> R.drawable.ic_inventory_2
     "card" -> R.drawable.ic_credit_card
+    "bath" -> R.drawable.ic_shower
     else -> R.drawable.ic_dashboard
 }

@@ -30,6 +30,7 @@ import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
+import com.ujsbox.feature.quzhi.BathViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.volunteer.VolunteerViewModel
 import com.ujsbox.schoolauth.CampusAuthUiEvent
@@ -79,6 +80,7 @@ internal val rootTabs = listOf(
             volunteer = viewModel<VolunteerViewModel>(),
             mail = viewModel<MailViewModel>(),
             water = viewModel<QuzhiViewModel>(),
+            bath = viewModel<BathViewModel>(),
             laundry = viewModel<PangguaiViewModel>(),
             bus = viewModel<BusViewModel>(),
             parcel = viewModel<ParcelViewModel>(),
@@ -113,6 +115,7 @@ internal val rootTabs = listOf(
                 access.canViewRecords, viewModel<VolunteerViewModel>(), viewModel<MailViewModel>(),
                 viewModel<QuzhiViewModel>(), viewModel<PangguaiViewModel>(),
                 viewModel<EmptyClassroomViewModel>(), viewModel<ParcelViewModel>(), viewModel<CardViewModel>(),
+                viewModel<BathViewModel>(),
             ),
             onOpen = navigation::openService,
             onPortal = { navigation.page = ServicePage.PORTAL },

@@ -42,6 +42,7 @@ import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.DashboardCardDensity
+import com.ujsbox.feature.quzhi.BathViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.quzhi.WaterPreset
 import com.ujsbox.feature.quzhi.WaterSessionUiEvent
@@ -157,6 +158,7 @@ class DashboardCustomizationUiTest {
                         volunteer = models.viewModel<VolunteerViewModel>(),
                         mail = models.viewModel<MailViewModel>(),
                         water = models.viewModel<QuzhiViewModel>(),
+                        bath = models.viewModel<BathViewModel>(),
                         laundry = models.viewModel<PangguaiViewModel>(),
                         bus = models.viewModel<BusViewModel>(),
                         parcel = models.viewModel<ParcelViewModel>(),
@@ -250,6 +252,7 @@ class DashboardCustomizationUiTest {
                         volunteer = models.viewModel<VolunteerViewModel>(),
                         mail = models.viewModel<MailViewModel>(),
                         water = waterVm,
+                        bath = models.viewModel<BathViewModel>(),
                         laundry = models.viewModel<PangguaiViewModel>(),
                         bus = models.viewModel<BusViewModel>(),
                         parcel = models.viewModel<ParcelViewModel>(),

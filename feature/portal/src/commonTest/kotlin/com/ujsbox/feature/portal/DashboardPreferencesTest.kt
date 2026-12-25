@@ -6,7 +6,7 @@ import kotlin.test.*
 
 class DashboardPreferencesTest {
     private val defaults = listOf("water", "bus", "mail", "volunteer")
-    private val cardKeys = listOf("academic", "volunteer", "mail", "bus", "study", "parcel", "card")
+    private val cardKeys = listOf("academic", "volunteer", "mail", "bus", "study", "parcel", "card", "bath")
 
     private class Store {
         val values = mutableMapOf<String, String>()
@@ -42,13 +42,14 @@ class DashboardPreferencesTest {
         val cards = hub.current.cards
         assertEquals(cardKeys, DashboardCardRegistry.specs.map { it.key })
         assertEquals(cardKeys, cards.map { it.key })
-        assertEquals(listOf("今日课程", "志愿服务", "校园邮箱", "实时公交", "去哪自习", "驿站取件", "校园卡"),
+        assertEquals(listOf("今日课程", "志愿服务", "校园邮箱", "实时公交", "去哪自习", "驿站取件", "校园卡", "洗浴热水"),
             cards.map { it.title })
         for ((spec, card) in DashboardCardRegistry.specs.zip(cards)) {
             val academic = card.key == "academic"
-            val adjustable = card.key !in listOf("bus", "parcel")
-            assertTrue(spec.defaultVisible)
-            assertTrue(card.visible)
+            val adjustable = card.key !in listOf("bus", "parcel", "bath")
+            val defaultVisible = card.key != "bath"
+            assertEquals(defaultVisible, spec.defaultVisible)
+            assertEquals(defaultVisible, card.visible)
             assertEquals(adjustable, card.supportsDensity)
             assertEquals(adjustable, card.requiresCampusAccess)
             assertEquals(if (academic) COMPACT else DETAILED, card.density)
@@ -71,8 +72,8 @@ class DashboardPreferencesTest {
         val hub = store.open()
         hub.assertShortcuts(listOf("mail", "ehall", "water", "bus", "volunteer"))
         val cards = hub.current.cards
-        assertEquals(listOf("bus", "mail", "academic", "volunteer", "study", "parcel", "card"), cards.map { it.key })
-        assertEquals(listOf("bus", "academic"), cards.filterNot { it.visible }.map { it.key })
+        assertEquals(listOf("bus", "mail", "academic", "volunteer", "study", "parcel", "card", "bath"), cards.map { it.key })
+        assertEquals(listOf("bus", "academic", "bath"), cards.filterNot { it.visible }.map { it.key })
         for (card in cards) assertEquals(DashboardCardRegistry.find(card.key)?.defaultDensity, card.density)
         assertEquals(legacy, store.values["dashboard.v1"])
         assertNotNull(store.values["dashboard.v2"])
@@ -103,11 +104,12 @@ class DashboardPreferencesTest {
         val hub = store.open()
         hub.assertShortcuts(listOf("lib"))
         val cards = hub.current.cards
-        assertEquals(listOf("study", "bus", "academic", "volunteer", "mail", "parcel", "card"), cards.map { it.key })
+        assertEquals(listOf("study", "bus", "academic", "volunteer", "mail", "parcel", "card", "bath"), cards.map { it.key })
         assertEquals(DashboardCard("study", "去哪自习", false, COMPACT), cards.first())
         assertEquals(DETAILED, cards[1].density)
         assertEquals(COMPACT, cards[2].density)
-        assertTrue(cards.drop(3).all { it.visible && it.density == DETAILED })
+        assertTrue(cards.drop(3).dropLast(1).all { it.visible && it.density == DETAILED })
+        assertFalse(cards.last().visible)
     }
 
     @Test fun shortcutsSharePinMembershipAndOrderingIncludingEmptyOnRestart() {
@@ -147,11 +149,11 @@ class DashboardPreferencesTest {
         hub.setCardDensity("mail", COMPACT)
         hub.move("volunteer", -1)
         assertEquals("volunteer", hub.current.cards.first().key)
-        hub.moveCard(2, 6)
+        hub.moveCard(2, 7)
         assertEquals("mail", hub.current.cards.last().key)
         hub.reorderCards(listOf("mail", "mail", "removed", "bus"))
         val cards = hub.current.cards
-        assertEquals(listOf("mail", "bus", "volunteer", "academic", "study", "parcel", "card"), cards.map { it.key })
+        assertEquals(listOf("mail", "bus", "volunteer", "academic", "study", "parcel", "card", "bath"), cards.map { it.key })
         assertEquals(DashboardCard("mail", "校园邮箱", false, COMPACT), cards.first())
         assertFalse(cards[1].visible)
         assertEquals(DETAILED, cards[3].density)
@@ -185,7 +187,7 @@ class DashboardPreferencesTest {
         hub.toggleCard("removed")
         hub.setCardVisible("removed", false)
         hub.setCardVisible("academic", true)
-        for (key in listOf("removed", "bus", "parcel")) {
+        for (key in listOf("removed", "bus", "parcel", "bath")) {
             hub.setCardDensity(key, COMPACT)
             hub.toggleCardDensity(key)
         }

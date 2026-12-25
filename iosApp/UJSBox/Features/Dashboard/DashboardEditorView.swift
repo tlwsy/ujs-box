@@ -277,6 +277,7 @@ enum DashboardSymbols {
         case "study": "studentdesk"
         case "parcel": "shippingbox"
         case "card": "creditcard"
+        case "bath": "shower"
         default: "rectangle.grid.1x2"
         }
     }
@@ -286,6 +287,7 @@ enum DashboardSymbols {
         case "mail": "envelope"
         case "volunteer": "heart"
         case "water": "drop"
+        case "bath": "shower"
         case "laundry": "washer"
         case "parcel": "shippingbox"
         case "card": "creditcard"

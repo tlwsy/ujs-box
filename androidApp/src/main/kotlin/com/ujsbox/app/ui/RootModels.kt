@@ -15,6 +15,7 @@ import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.PortalViewModel
+import com.ujsbox.feature.quzhi.BathViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.volunteer.VolunteerViewModel
 import com.ujsbox.schoolauth.CampusAuthViewModel
@@ -50,6 +51,7 @@ internal class RootModels private constructor(
             PortalViewModel::class.java to { it.makePortalViewModel() },
             PangguaiViewModel::class.java to { it.makePangguaiViewModel() },
             QuzhiViewModel::class.java to { it.makeQuzhiViewModel() },
+            BathViewModel::class.java to { it.makeBathViewModel() },
             BusViewModel::class.java to { it.makeBusViewModel() },
             ParcelViewModel::class.java to { it.makeParcelViewModel() },
             CardViewModel::class.java to { it.makeCardViewModel() },

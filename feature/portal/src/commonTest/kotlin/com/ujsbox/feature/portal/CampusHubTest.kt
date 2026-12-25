@@ -7,7 +7,12 @@ class CampusHubTest {
         val state = CampusServiceRegistry.restore("mail,removed,mail,ehall|-bus,mail,bus,removed")
         assertEquals(listOf("mail", "ehall", "water", "bus", "volunteer"), state.pinned.map { it.key })
         assertEquals(state.shortcuts, state.pinned)
-        assertEquals(listOf("bus", "mail", "academic", "volunteer", "study", "parcel", "card"), state.cards.map { it.key })
+        assertEquals(listOf("bus", "mail", "academic", "volunteer", "study", "parcel", "card", "bath"), state.cards.map { it.key })
+        assertFalse(state.cards.last().visible)
+        val bath = CampusServiceRegistry.state("吹风使用码", emptyList(), state.cards).groups.single()
+        assertEquals("宿舍与生活", bath.title)
+        assertEquals(CampusService(CampusServiceId.BATH, "洗浴热水", "洗浴与吹风使用码、余额账单"), bath.services.single())
+        assertTrue(CampusServiceRegistry.restore("bath|bath").cards.first().visible)
         val space = state.groups.single { it.title == "出行与空间" }
         assertEquals(listOf(CampusServiceId.BUS, CampusServiceId.STUDY), space.services.map { it.id })
         assertEquals(DashboardCard("study", "去哪自习"), state.cards.single { it.key == "study" })

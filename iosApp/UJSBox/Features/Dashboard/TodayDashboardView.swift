@@ -225,6 +225,7 @@ struct TodayDashboardView: View {
         case "volunteer": DashboardMetricCard(route: .volunteer, title: card.title, density: card.density, onLogin: onLogin)
         case "mail": DashboardMetricCard(route: .mail, title: card.title, density: card.density, onLogin: onLogin)
         case "bus": DashboardBusCard()
+        case "bath": DashboardBathCard()
         case "parcel": DashboardParcelCard()
         default: EmptyView()
         }
@@ -248,6 +249,9 @@ struct TodayDashboardView: View {
         }
         if hub?.cards.contains(where: { $0.key == "bus" && $0.visible }) == true {
             session.busViewModel.onEvent(event: BusUiEventRefresh.shared)
+        }
+        if hub?.cards.contains(where: { $0.key == "bath" && $0.visible }) == true && dashboard.bath?.isMaintenance != true {
+            session.bathViewModel.onEvent(event: BathUiEventRefresh.shared)
         }
         session.parcelViewModel.onEvent(event: ParcelUiEventRefresh.shared)
         await dashboard.refreshCampusBadges(using: session)

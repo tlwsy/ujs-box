@@ -16,12 +16,15 @@ import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.CampusService
 import com.ujsbox.feature.portal.PortalUiEvent
 import com.ujsbox.feature.portal.PortalViewModel
+import com.ujsbox.feature.quzhi.BathUiEvent
+import com.ujsbox.feature.quzhi.BathViewModel
 import com.ujsbox.feature.volunteer.VolunteerViewModel
 
 internal enum class ServicePage(val titleRes: Int, val key: String? = null) {
     MAIL(R.string.service_mail, "mail"),
     VOLUNTEER(R.string.service_volunteer, "volunteer"),
     WATER(R.string.service_water, "water"),
+    BATH(R.string.service_bath, "bath"),
     LAUNDRY(R.string.service_laundry, "laundry"),
     PARCEL(R.string.service_parcel, "parcel"),
     CARD(R.string.service_card, "card"),
@@ -96,6 +99,9 @@ internal class RootNavigation(
         }
         if (page == ServicePage.VOLUNTEER && canViewRecords) {
             models.viewModel<VolunteerViewModel>().selectActivity("")
+        }
+        if (page == ServicePage.BATH) {
+            models.viewModel<BathViewModel>().onEvent(BathUiEvent.CancelDryerCode)
         }
         if (page == ServicePage.CARD) {
             val card = models.viewModel<CardViewModel>()
