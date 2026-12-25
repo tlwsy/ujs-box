@@ -227,7 +227,7 @@ struct ParcelIsolatedWebView: View {
                         lastPhase = phase
                         onReportPhase(phase, message)
                     },
-                    onScanVisibilityChange: onScanVisibilityChange,
+                    onScanVisibilityChange: onReportScanVisibility,
                     onSessionReadyCookies: onSessionReadyCookies
                 )
                 .id("\(targetUrl)-\(reloadNonce)")
