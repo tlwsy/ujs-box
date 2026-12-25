@@ -20,7 +20,7 @@ class CampusFeatureCookies(
 ) : CookiesStorage {
     init {
         require(parent.storageNamespace == StorageNamespace.SCHOOL_AUTH)
-        require(namespace == StorageNamespace.MAIL || namespace == StorageNamespace.VOLUNTEER)
+        require(namespace in setOf(StorageNamespace.MAIL, StorageNamespace.VOLUNTEER, StorageNamespace.CARD))
     }
     private val local = SecureCookiesStorage(null, namespace)
     private val lock = Mutex()
@@ -38,6 +38,16 @@ class CampusFeatureCookies(
             checkOwner()
             try { block().also { checkOwner() } }
             finally { if (owner != context() || auth.state.value != CampusAuthSessionState.Authenticated) reset() }
+        }
+    }
+    /** Keep a one-hop authenticated card request and its cookie callbacks under the same owner. */
+    @OptIn(kotlin.experimental.ExperimentalObjCRefinement::class)
+    @kotlin.native.HiddenFromObjC
+    suspend fun <T> withCardLease(expectedScope: String, request: suspend () -> T): T {
+        require(namespace == StorageNamespace.CARD)
+        return lease {
+            if (owner?.first != expectedScope) throw CampusFailure(DomainError.AuthExpired("校园账号已变更"))
+            request()
         }
     }
     private suspend fun reset() { owner = null; local.clear() }

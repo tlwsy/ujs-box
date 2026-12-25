@@ -36,6 +36,8 @@ final class DashboardSnapshot {
     var study: EmptyClassroomUiState?
     var studyHeadline: EmptyClassroomHeadline?
     var parcel: ParcelHeadlineSnapshot?
+    var card: CardHeadlineSnapshot?
+    var cardState: CardUiState?
 
     func setCampusScope(_ scope: String?, offline: Bool) {
         self.offline = scope != nil && offline
@@ -49,6 +51,8 @@ final class DashboardSnapshot {
         academic = nil
         study = nil
         studyHeadline = nil
+        card = nil
+        cardState = nil
     }
 
     func refreshCampusBadges(using session: UjsSession) async {
@@ -59,6 +63,7 @@ final class DashboardSnapshot {
         }
         if !volunteerLoad.busy { session.volunteerViewModel.refresh(ignore: false) }
         if !mailLoad.busy { session.mailViewModel.refreshHeadline() }
+        session.cardViewModel.onEvent(event: CardUiEventRefresh.shared)
         for await value in session.volunteerViewModel.state {
             guard !Task.isCancelled, owner == activeScope else { return }
             if !value.loading && !value.refreshing { break }
@@ -186,6 +191,17 @@ final class DashboardSnapshot {
                 if parcel.pendingCount > 0 { return "\(parcel.pendingCount) 件待取" }
                 if parcel.inTransitCount > 0 { return "\(parcel.inTransitCount) 件在途" }
             }
+        case "card":
+            guard hasCampusAccess, let card, card.available else { return nil }
+            if card.isLowBalance, let fen = card.balanceFen {
+                return "低余额 ¥\(cardFormatYuan(fen.int64Value))"
+            }
+            if card.isLowElectricity, let kwh = card.remainingKwh {
+                return "低电量 \(cardFormatKwh(kwh.doubleValue))度"
+            }
+            if let fen = card.balanceFen {
+                return "¥\(cardFormatYuan(fen.int64Value))" + (card.fromCache ? " · 缓存" : "")
+            }
         default: break
         }
         return nil
@@ -285,6 +301,20 @@ struct DashboardSubscriptions: ViewModifier {
                 for await value in session.emptyClassroomViewModel.headline {
                     guard !Task.isCancelled, dashboard.activeScope == owner else { return }
                     dashboard.studyHeadline = value
+                }
+            }
+            .task(id: activeScope) {
+                guard let owner = activeScope else { return }
+                for await value in session.cardViewModel.headline {
+                    guard !Task.isCancelled, dashboard.activeScope == owner else { return }
+                    dashboard.card = value.available ? value : nil
+                }
+            }
+            .task(id: activeScope) {
+                guard let owner = activeScope else { return }
+                for await value in session.cardViewModel.state {
+                    guard !Task.isCancelled, dashboard.activeScope == owner else { return }
+                    dashboard.cardState = value
                 }
             }
             .task {

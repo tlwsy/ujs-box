@@ -75,6 +75,7 @@ class RootTabsSmokeTest {
             quzhiViewModel = container.makeQuzhiViewModel(),
             busViewModel = container.makeBusViewModel(),
             parcelViewModel = container.makeParcelViewModel(),
+            cardViewModel = container.makeCardViewModel(),
         )
     }
 
@@ -157,8 +158,8 @@ class RootTabsSmokeTest {
         mapOf(
             "mail" to ServicePage.MAIL, "volunteer" to ServicePage.VOLUNTEER,
             "life" to ServicePage.WATER, "water" to ServicePage.WATER,
-            "laundry" to ServicePage.LAUNDRY, "parcel" to ServicePage.PARCEL, "bus" to ServicePage.BUS,
-            "study" to ServicePage.STUDY,
+            "laundry" to ServicePage.LAUNDRY, "parcel" to ServicePage.PARCEL, "card" to ServicePage.CARD,
+            "bus" to ServicePage.BUS, "study" to ServicePage.STUDY,
         ).forEach { (host, page) ->
             val route = checkNotNull(resolveRootRoute(host))
             assertEquals("services", route.tab.id)

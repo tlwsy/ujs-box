@@ -5,6 +5,7 @@ import com.ujsbox.core.common.RemoteConfigStore
 import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.bus.BusViewModel
+import com.ujsbox.feature.card.CardViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
@@ -31,4 +32,6 @@ internal class RootModels(
     val quzhiViewModel: QuzhiViewModel,
     val busViewModel: BusViewModel,
     val parcelViewModel: ParcelViewModel,
+    val cardViewModel: CardViewModel,
+    val cardLaunchGuard: CardLaunchGuardViewModel = CardLaunchGuardViewModel(),
 )

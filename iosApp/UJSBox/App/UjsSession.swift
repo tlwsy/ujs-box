@@ -16,7 +16,7 @@ final class UjsSession {
     }
 
     enum ServiceRoute: String, Hashable {
-        case mail, volunteer, water, laundry, parcel, bus, study
+        case mail, volunteer, water, laundry, parcel, card, bus, study
     }
 
     var selectedTab: AppTab = .today
@@ -41,7 +41,22 @@ final class UjsSession {
     let quzhiViewModel: QuzhiViewModel
     let busViewModel: BusViewModel
     let parcelViewModel: ParcelViewModel
+    let cardViewModel: CardViewModel
+    @ObservationIgnored private var cardAuthStates: [ObjectIdentifier: CardAuthRuntimeState] = [:]
+    @ObservationIgnored private var cardRechargeStates: [ObjectIdentifier: CardRechargeRuntimeState] = [:]
     @ObservationIgnored private var notificationDelegate: UjsNotificationCenterDelegate?
+
+    private struct CardAuthRuntimeState {
+        var started = false
+        var settled = false
+    }
+
+    private struct CardRechargeRuntimeState {
+        var started = false
+        var handedToWechat = false
+        var capturedOrderId: String?
+        var settled = false
+    }
 
     convenience init() {
         self.init(dependencies: PlatformDependencies(
@@ -69,6 +84,7 @@ final class UjsSession {
         self.quzhiViewModel = appContainer.makeQuzhiViewModel()
         self.busViewModel = appContainer.makeBusViewModel()
         self.parcelViewModel = appContainer.makeParcelViewModel()
+        self.cardViewModel = appContainer.makeCardViewModel()
 
         if !useFixtures {
             let delegate = UjsNotificationCenterDelegate { [weak self] url in
@@ -105,9 +121,105 @@ final class UjsSession {
         // Replace only the target stack. Repeated widget taps must not stack duplicate screens.
         requestedScanner = nil
         portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
+        if route != .card {
+            cleanupCardSession()
+        }
         paths[tab] = route.map { [$0] } ?? []
         selectedTab = tab
         RootTabRegistration.all.first { $0.id == tab }?.onOpen(self, route)
+    }
+
+    func isCardAuthPlanSettled(_ plan: CardWebAuthPlan) -> Bool {
+        cardAuthStates[ObjectIdentifier(plan)]?.settled == true
+    }
+
+    func tryBeginCardAuthLaunch(_ plan: CardWebAuthPlan) -> Bool {
+        let id = ObjectIdentifier(plan)
+        var state = cardAuthStates[id] ?? CardAuthRuntimeState()
+        guard !state.started, !state.settled else { return false }
+        state.started = true
+        cardAuthStates[id] = state
+        return true
+    }
+
+    func markCardAuthPlanSettled(_ plan: CardWebAuthPlan) {
+        let id = ObjectIdentifier(plan)
+        var state = cardAuthStates[id] ?? CardAuthRuntimeState()
+        state.settled = true
+        cardAuthStates[id] = state
+    }
+
+    func isCardRechargeSettled(_ plan: CardRechargeLaunchPlan) -> Bool {
+        cardRechargeStates[ObjectIdentifier(plan)]?.settled == true
+    }
+
+    func tryBeginCardRechargeLaunch(_ plan: CardRechargeLaunchPlan) -> Bool {
+        let id = ObjectIdentifier(plan)
+        var state = cardRechargeStates[id] ?? CardRechargeRuntimeState()
+        guard !state.started, !state.handedToWechat, !state.settled else { return false }
+        state.started = true
+        cardRechargeStates[id] = state
+        return true
+    }
+
+    func isCardRechargeHandedToWechat(_ plan: CardRechargeLaunchPlan) -> Bool {
+        cardRechargeStates[ObjectIdentifier(plan)]?.handedToWechat == true
+    }
+
+    func recordCardCheckoutOrderId(_ plan: CardRechargeLaunchPlan, orderId: String) {
+        let id = ObjectIdentifier(plan)
+        var state = cardRechargeStates[id] ?? CardRechargeRuntimeState()
+        guard !state.settled else { return }
+        state.capturedOrderId = orderId
+        cardRechargeStates[id] = state
+    }
+
+    func tryBeginCardWechatHandoff(_ plan: CardRechargeLaunchPlan) -> Bool {
+        let id = ObjectIdentifier(plan)
+        var state = cardRechargeStates[id] ?? CardRechargeRuntimeState()
+        guard !state.handedToWechat, !state.settled else { return false }
+        state.handedToWechat = true
+        cardRechargeStates[id] = state
+        return true
+    }
+
+    func rollbackCardWechatHandoff(_ plan: CardRechargeLaunchPlan) {
+        let id = ObjectIdentifier(plan)
+        var state = cardRechargeStates[id] ?? CardRechargeRuntimeState()
+        guard !state.settled else { return }
+        state.handedToWechat = false
+        cardRechargeStates[id] = state
+    }
+
+    func settleCardRecharge(_ plan: CardRechargeLaunchPlan) -> (Bool, String?) {
+        let id = ObjectIdentifier(plan)
+        var state = cardRechargeStates[id] ?? CardRechargeRuntimeState()
+        guard !state.settled else { return (false, nil) }
+        state.settled = true
+        cardRechargeStates[id] = state
+        return (true, state.capturedOrderId)
+    }
+
+    func pruneCardLaunchPlans(activeAuth: CardWebAuthPlan?, activeRecharge: CardRechargeLaunchPlan?) {
+        let authId = activeAuth.map(ObjectIdentifier.init)
+        cardAuthStates = cardAuthStates.filter { $0.key == authId }
+        let rechargeId = activeRecharge.map(ObjectIdentifier.init)
+        cardRechargeStates = cardRechargeStates.filter { $0.key == rechargeId }
+    }
+
+    func cleanupCardSession() {
+        cardViewModel.onEvent(event: CardUiEventClosePaymentCode.shared)
+        // Always cancel any in-flight StartWebAuth job, even before webAuthPlan is emitted.
+        if let activeAuth = cardViewModel.webAuthPlan.value {
+            markCardAuthPlanSettled(activeAuth)
+        }
+        cardViewModel.onEvent(event: CardUiEventCancelWebAuth.shared)
+        if let activePlan = cardViewModel.rechargeLaunchPlan.value {
+            let (didSettle, capturedOrderId) = settleCardRecharge(activePlan)
+            if didSettle {
+                cardViewModel.onEvent(event: CardUiEventOnRechargeReturned(kind: activePlan.kind, capturedOrderId: capturedOrderId))
+            }
+        }
     }
 
     func shutdown() {

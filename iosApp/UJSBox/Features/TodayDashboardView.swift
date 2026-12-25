@@ -141,6 +141,7 @@ struct TodayDashboardView: View {
         switch card.key {
         case "academic": DashboardCourseCard(onLogin: onLogin)
         case "study": DashboardStudyCard(onLogin: onLogin)
+        case "card": DashboardCardOverview(onLogin: onLogin)
         case "volunteer": DashboardMetricCard(route: .volunteer, title: card.title, onLogin: onLogin)
         case "mail": DashboardMetricCard(route: .mail, title: card.title, onLogin: onLogin)
         case "bus": DashboardBusCard()
@@ -156,6 +157,7 @@ struct TodayDashboardView: View {
             if hub?.cards.contains(where: { $0.key == "study" && $0.visible }) == true {
                 session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventRefresh.shared)
             }
+            session.cardViewModel.onEvent(event: CardUiEventRefresh.shared)
         }
         if let account = dashboard.laundryAccount, case .signedIn = onEnum(of: account) {
             session.pangguaiViewModel.onEvent(event: PangguaiUiEventRefresh.shared)

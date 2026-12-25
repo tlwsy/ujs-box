@@ -55,6 +55,10 @@ enum UjsSemanticColors {
     static let scanSurfaceBackground = Color.white
     static let scanSurfaceInk = Color.black
 
+    /// High-contrast optical scan surface (pure black modules on pure white quiet zone in all appearances).
+    static let scanCodeBackground = Color.white
+    static let scanCodeForeground = Color.black
+
     /// 8-slot low-saturation adaptive system palette matching KMP `CourseTitleFormatter.stableToneIndex(paletteSize = 8)`.
     static let courseTones: [Color] = [
         Color.blue.opacity(0.14),

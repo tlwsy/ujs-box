@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import com.ujsbox.app.R
 import com.ujsbox.feature.academic.AcademicTab
 import com.ujsbox.feature.academic.AcademicUiEvent
+import com.ujsbox.feature.card.CardUiEvent
 import com.ujsbox.feature.portal.CampusService
 import com.ujsbox.feature.portal.PortalUiEvent
 
@@ -16,6 +17,7 @@ internal enum class ServicePage(val titleRes: Int, val key: String? = null) {
     WATER(R.string.service_water, "water"),
     LAUNDRY(R.string.service_laundry, "laundry"),
     PARCEL(R.string.service_parcel, "parcel"),
+    CARD(R.string.service_card, "card"),
     BUS(R.string.tab_bus, "bus"),
     STUDY(R.string.service_study, "study"),
     PORTAL(R.string.tab_portal),
@@ -84,6 +86,18 @@ internal class RootNavigation(
             models.mailViewModel.closeMessage()
         }
         if (page == ServicePage.VOLUNTEER && canViewRecords) models.volunteerViewModel.selectActivity("")
+        if (page == ServicePage.CARD) {
+            models.cardViewModel.onEvent(CardUiEvent.ClosePaymentCode)
+            // Always cancel any in-flight StartWebAuth job, even before webAuthPlan is emitted.
+            models.cardViewModel.webAuthPlan.value?.let { models.cardLaunchGuard.markAuthPlanSettled(it) }
+            models.cardViewModel.onEvent(CardUiEvent.CancelWebAuth)
+            models.cardViewModel.rechargeLaunchPlan.value?.let { activePlan ->
+                val (didSettle, capturedOrderId) = models.cardLaunchGuard.settleRecharge(activePlan)
+                if (didSettle) {
+                    models.cardViewModel.onEvent(CardUiEvent.OnRechargeReturned(activePlan.kind, capturedOrderId))
+                }
+            }
+        }
         page = null
     }
 

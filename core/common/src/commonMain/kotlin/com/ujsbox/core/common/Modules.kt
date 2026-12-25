@@ -8,6 +8,7 @@ enum class ModuleId(val key: String, val displayName: String, val category: Modu
     VOLUNTEER("volunteer", "志愿服务", ModuleCategory.SCHOOL),
     MAIL("mail", "校园邮箱", ModuleCategory.SCHOOL),
     PORTAL("portal", "校园门户", ModuleCategory.SCHOOL),
+    CARD("card", "校园卡", ModuleCategory.SCHOOL),
     PANGGUAI("pangguai", "胖乖洗衣", ModuleCategory.THIRD_PARTY),
     QUZHI("quzhi", "趣智饮水", ModuleCategory.THIRD_PARTY),
     BUS("bus", "实时公交", ModuleCategory.THIRD_PARTY),

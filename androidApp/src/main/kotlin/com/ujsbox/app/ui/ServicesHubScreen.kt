@@ -57,6 +57,7 @@ import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.feature.academic.EmptyClassroomUiState
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
+import com.ujsbox.feature.card.CardViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiAuthState
 import com.ujsbox.feature.pangguai.PangguaiUiState
@@ -77,9 +78,11 @@ internal fun serviceBadges(
     laundry: PangguaiViewModel,
     study: EmptyClassroomViewModel? = null,
     parcel: ParcelViewModel? = null,
+    card: CardViewModel? = null,
 ): Map<String, String> {
     val hours by volunteer.headline.collectAsStateWithLifecycle()
     val inbox by mail.headline.collectAsStateWithLifecycle()
+    val cardHeadline = card?.headline?.collectAsStateWithLifecycle()?.value
     val session by water.state.collectAsStateWithLifecycle()
     val devices by laundry.state.collectAsStateWithLifecycle()
     val laundryAuth by laundry.authState.collectAsStateWithLifecycle()
@@ -110,6 +113,18 @@ internal fun serviceBadges(
                 }
                 val cacheTag = if (studyHeadline.fromCache) " · 缓存" else ""
                 put("study", "$prefix$availableRooms 间空闲$cacheTag")
+            }
+            if (cardHeadline != null && cardHeadline.available) {
+                val badge = when {
+                    cardHeadline.isLowBalance && cardHeadline.balanceFen != null ->
+                        "低余额 ¥${formatYuanFromFen(cardHeadline.balanceFen!!)}"
+                    cardHeadline.isLowElectricity && cardHeadline.remainingKwh != null ->
+                        "低电量 ${formatKwh(cardHeadline.remainingKwh!!)}度"
+                    cardHeadline.balanceFen != null ->
+                        "¥${formatYuanFromFen(cardHeadline.balanceFen!!)}" + if (cardHeadline.fromCache) " · 缓存" else ""
+                    else -> null
+                }
+                if (badge != null) put("card", badge)
             }
         }
         when (session) {
@@ -405,6 +420,7 @@ internal fun serviceIconRes(key: String): Int = when (key) {
     "water" -> R.drawable.ic_water_drop
     "laundry" -> R.drawable.ic_local_laundry_service
     "parcel" -> R.drawable.ic_inventory_2
+    "card" -> R.drawable.ic_credit_card
     "bus" -> R.drawable.ic_directions_bus
     "study" -> R.drawable.ic_local_library
     else -> portalServiceIconRes(key)

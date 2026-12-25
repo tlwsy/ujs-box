@@ -374,3 +374,95 @@ struct DashboardStudyCard: View {
         return parts.joined(separator: " · ")
     }
 }
+
+struct DashboardCardOverview: View {
+    @Environment(UjsSession.self) private var session
+    @Environment(DashboardSnapshot.self) private var dashboard
+    let onLogin: () -> Void
+
+    var body: some View {
+        let isWarning = dashboard.card?.available == true &&
+            (dashboard.card?.isLowBalance == true || dashboard.card?.isLowElectricity == true)
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            NavigationLink(value: UjsSession.ServiceRoute.card) {
+                VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                    HStack {
+                        Label("校园卡", systemImage: "creditcard")
+                            .font(.headline)
+                            .foregroundStyle(isWarning ? UjsSemanticColors.warningTint : Color.accentColor)
+                        Spacer()
+                        Image(systemName: "chevron.forward")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let headline = dashboard.card, headline.available {
+                        Text(headline.balanceFen.map { "¥ \(cardFormatYuan($0.int64Value))" } ?? "—")
+                            .font(.title2.bold())
+                            .monospacedDigit()
+                            .privacySensitive()
+                        let details = [
+                            headline.isLowBalance ? "余额偏低" : nil,
+                            headline.remainingKwh.map { kwh in
+                                let dorm = headline.boundDormTitle?.components(separatedBy: " · ").last ?? "宿舍电费"
+                                return "\(dorm) \(cardFormatKwh(kwh.doubleValue)) kWh" + (headline.isLowElectricity ? " · 偏低" : "")
+                            },
+                            headline.fromCache ? "离线缓存" : nil
+                        ].compactMap { $0 }.joined(separator: " · ")
+                        if !details.isEmpty {
+                            Text(details)
+                                .font(.footnote)
+                                .monospacedDigit()
+                                .foregroundStyle(isWarning ? UjsSemanticColors.warningTint : .secondary)
+                        }
+                    } else if let state = dashboard.cardState {
+                        switch onEnum(of: state) {
+                        case .loading:
+                            UjsLoadingSkeletonView(count: 1)
+                        case .cardAuthRequired:
+                            Text("点击进入授权连接校园一卡通")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        case .empty(let empty):
+                            Text(empty.message.isEmpty ? "当前账号下暂无可用校园卡" : empty.message)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        default:
+                            Text("点击查看付款码、账单与宿舍电费")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("点击查看付款码、账单与宿舍电费")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let state = dashboard.cardState {
+                switch onEnum(of: state) {
+                case .error(let err):
+                    DashboardIssue(error: err.error, onLogin: onLogin) { _ in
+                        session.cardViewModel.onEvent(event: CardUiEventRefresh.shared)
+                    }
+                case .vpnConflict(let conflict):
+                    DashboardIssue(error: conflict.error, onLogin: onLogin) { ignore in
+                        session.cardViewModel.onEvent(
+                            event: ignore
+                                ? CardUiEventIgnoreVpnConflictAndRetry.shared
+                                : CardUiEventRetryAfterVpnConflict.shared
+                        )
+                    }
+                default:
+                    EmptyView()
+                }
+            }
+        }
+        .monospacedDigit()
+        .privacySensitive()
+        .dashboardCard()
+    }
+}

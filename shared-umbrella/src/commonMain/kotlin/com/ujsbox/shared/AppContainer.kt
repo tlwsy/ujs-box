@@ -6,6 +6,7 @@ import com.ujsbox.core.network.*
 import com.ujsbox.core.storage.*
 import com.ujsbox.feature.academic.*
 import com.ujsbox.feature.portal.*
+import com.ujsbox.feature.card.*
 import com.ujsbox.feature.mail.*
 import com.ujsbox.feature.volunteer.*
 import kotlinx.coroutines.flow.combine
@@ -60,6 +61,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         platformDependencies.networkSignalProvider, VpnConflictProbe(), rewriter, diagnosticLogStore)
     val campusAuthRepository: CampusAuthRepository = DefaultCampusAuthRepository(campusHttp, schoolCookies, platformDependencies.secureStorage, diagnosticLogStore)
     private val featureCookies = mapOf(
+        NetworkNamespace.CARD to CampusFeatureCookies(schoolCookies, StorageNamespace.CARD, campusAuthRepository),
         NetworkNamespace.VOLUNTEER to CampusFeatureCookies(schoolCookies, StorageNamespace.VOLUNTEER, campusAuthRepository),
         NetworkNamespace.MAIL to CampusFeatureCookies(schoolCookies, StorageNamespace.MAIL, campusAuthRepository),
     )
@@ -68,7 +70,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         persistSessionCookiesTtlMillis = 7L * 24 * 3600 * 1000L)
     private val baseClients = NetworkNamespace.entries.associateWith { namespace ->
         if (namespace == NetworkNamespace.SCHOOL_AUTH) schoolClient else factory.createClient(namespace, when (namespace) {
-            NetworkNamespace.MAIL, NetworkNamespace.VOLUNTEER -> featureCookies.getValue(namespace)
+            NetworkNamespace.MAIL, NetworkNamespace.VOLUNTEER, NetworkNamespace.CARD -> featureCookies.getValue(namespace)
             NetworkNamespace.PARCEL -> parcelCookies
             NetworkNamespace.PANGGUAI, NetworkNamespace.QUZHI, NetworkNamespace.BUS -> io.ktor.client.plugins.cookies.ConstantCookiesStorage()
             else -> null
@@ -90,6 +92,9 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     )
     fun makeVolunteerViewModel() = VolunteerViewModel(featureSession(NetworkNamespace.VOLUNTEER), secureStorage)
     fun makeMailViewModel() = MailViewModel(featureSession(NetworkNamespace.MAIL), secureStorage)
+    private val cardRepository = CardRepository(featureSession(NetworkNamespace.CARD), clients.getValue(NetworkNamespace.CARD),
+        secureStorage, platformDependencies.cache, signals)
+    fun makeCardViewModel() = CardViewModel(cardRepository)
     fun makeCampusHubViewModel() = CampusHubViewModel(cache)
     val campusSessionClient: CampusSessionClient = DefaultCampusSessionClient(campusHttp, schoolCookies, campusAuthRepository, rewriter)
     private val academicRepository = DefaultAcademicRepository(campusSessionClient, platformDependencies.cache, diagnostics = diagnosticLogStore)
@@ -114,7 +119,8 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         override val availability = remoteConfigStore.availabilityFor(module)
     }
     val moduleEntries: List<CampusModuleEntry> = listOf(
-        academic, portal, laundry, water, bus, library, parcel, campusEntry(ModuleId.VOLUNTEER), campusEntry(ModuleId.MAIL),
+        academic, portal, laundry, water, bus, library, parcel,
+        campusEntry(ModuleId.VOLUNTEER), campusEntry(ModuleId.MAIL), campusEntry(ModuleId.CARD),
     )
     private val quzhiCloud = QzxyCloudClient(clients.getValue(NetworkNamespace.QUZHI))
     private val quzhiAccounts = QuzhiAccountRepository(quzhiCloud, platformDependencies.secureStorage, platformDependencies.cache)
@@ -146,6 +152,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val cache = platformDependencies.cache
     init {
         scope.coroutineContext.job.invokeOnCompletion { cache.close() }
+        scope.launch { cardRepository.monitorSession() }
         scope.launch {
             combine(campusAuthRepository.state, campusAuthRepository.networkMode) { auth, mode -> auth to mode }
                 .collect { (auth, _) ->

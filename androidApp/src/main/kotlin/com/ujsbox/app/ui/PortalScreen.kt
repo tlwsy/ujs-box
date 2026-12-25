@@ -74,6 +74,7 @@ fun PortalScreen(
     campusSessionClient: CampusSessionClient,
     modifier: Modifier = Modifier,
     onDismissService: (() -> Unit)? = null,
+    onOpenCard: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val activeLaunchPlan by viewModel.activeLaunchPlan.collectAsStateWithLifecycle()
@@ -208,26 +209,51 @@ fun PortalScreen(
                             }
                         }
 
-                        item(key = "campus-card-wechat-note") {
+                        item(key = "campus-card-native-entry") {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 shape = UjsRadius.cardShape,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = UjsTouchTarget.minimum)
+                                    .then(if (onOpenCard != null) Modifier.clickable(onClick = onOpenCard) else Modifier),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(UjsSpacing.lg),
-                                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(UjsSpacing.lg),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md),
                                 ) {
-                                    Text(
-                                        text = "校园卡充值说明",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_credit_card),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(UjsSpacing.xxl),
                                     )
-                                    Text(
-                                        text = "校内一卡通充值与付款码目前主要通过微信小程序办理，请在微信内打开校园卡小程序使用。",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                                    ) {
+                                        Text(
+                                            text = "校园一卡通已原生接入",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            text = "付款码、余额账单、宿舍电费与官方充值直达均可在「校园卡」页直接使用。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (onOpenCard != null) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_chevron_right),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(UjsSpacing.xl),
+                                        )
+                                    }
                                 }
                             }
                         }

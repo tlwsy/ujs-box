@@ -15,7 +15,13 @@ struct RootTabStack: View {
         let tab = registration.id
         NavigationStack(path: Binding(
             get: { session.paths[tab] ?? [] },
-            set: { session.paths[tab] = $0 }
+            set: { next in
+                let previous = session.paths[tab] ?? []
+                if previous.contains(.card) && !next.contains(.card) {
+                    session.cleanupCardSession()
+                }
+                session.paths[tab] = next
+            }
         )) {
             registration.content(context)
                 .navigationTitle(registration.title)
@@ -43,6 +49,9 @@ struct RootTabStack: View {
                 .navigationTitle(route == .water ? "趣智饮水" : "胖乖洗衣")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { diagnosticsToolbarItem }
+        case .card:
+            CardView(model: session.cardViewModel, onLogin: { showAuthSheet = true })
+                .id(dashboard.activeScope)
         case .bus:
             BusTabView(isActive: busVisible && session.selectedTab == tab)
                 .navigationTitle("实时公交")

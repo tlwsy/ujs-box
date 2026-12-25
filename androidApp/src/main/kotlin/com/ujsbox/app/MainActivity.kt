@@ -15,6 +15,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.ujsbox.app.design.UjsBoxTheme
+import com.ujsbox.app.ui.CardLaunchGuardViewModel
 import com.ujsbox.app.ui.RootModels
 import com.ujsbox.app.ui.UjsBoxRootScreen
 import com.ujsbox.app.widget.ParcelWidgetStore
@@ -23,6 +24,7 @@ import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.bus.BusViewModel
+import com.ujsbox.feature.card.CardViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelTab
@@ -69,6 +71,8 @@ class MainActivity : ComponentActivity() {
             parcelViewModel.onEvent(ParcelUiEvent.SelectTab(tab))
             deepLinkParcelTab = null
         }
+        val cardViewModel = provider[CardViewModel::class.java]
+        val cardLaunchGuard = provider[CardLaunchGuardViewModel::class.java]
         val campusAuthViewModel = provider[CampusAuthViewModel::class.java]
 
         // A plan can change after leaving Life, even while the activity is stopped.
@@ -126,6 +130,8 @@ class MainActivity : ComponentActivity() {
             quzhiViewModel = quzhiViewModel,
             busViewModel = busViewModel,
             parcelViewModel = parcelViewModel,
+            cardViewModel = cardViewModel,
+            cardLaunchGuard = cardLaunchGuard,
         )
         setContent {
             UjsBoxTheme {
@@ -183,6 +189,8 @@ private class SharedViewModelFactory(
         QuzhiViewModel::class.java -> container.makeQuzhiViewModel() as T
         BusViewModel::class.java -> container.makeBusViewModel() as T
         ParcelViewModel::class.java -> container.makeParcelViewModel() as T
+        CardViewModel::class.java -> container.makeCardViewModel() as T
+        CardLaunchGuardViewModel::class.java -> CardLaunchGuardViewModel() as T
         CampusAuthViewModel::class.java -> container.makeCampusAuthViewModel() as T
         else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
     }

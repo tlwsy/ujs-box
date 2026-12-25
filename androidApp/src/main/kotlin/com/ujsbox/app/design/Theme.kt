@@ -109,6 +109,8 @@ data class UjsSemanticColors(
     val busRouteCasing: Color,
     val scanSurfaceBackground: Color,
     val scanSurfaceInk: Color,
+    val scanCodeBackground: Color,
+    val scanCodeForeground: Color,
 )
 
 private val LightSemanticColors = UjsSemanticColors(
@@ -142,6 +144,8 @@ private val LightSemanticColors = UjsSemanticColors(
     busRouteCasing = Color(0xFFFDFEFE),
     scanSurfaceBackground = Color(0xFFFFFFFF),
     scanSurfaceInk = Color(0xFF000000),
+    scanCodeBackground = Color(0xFFFFFFFF),
+    scanCodeForeground = Color(0xFF000000),
 )
 
 private val DarkSemanticColors = UjsSemanticColors(
@@ -175,6 +179,8 @@ private val DarkSemanticColors = UjsSemanticColors(
     busRouteCasing = Color(0xFF0E1418),
     scanSurfaceBackground = Color(0xFFFFFFFF),
     scanSurfaceInk = Color(0xFF000000),
+    scanCodeBackground = Color(0xFFFFFFFF),
+    scanCodeForeground = Color(0xFF000000),
 )
 
 val LocalUjsSemanticColors = staticCompositionLocalOf { LightSemanticColors }

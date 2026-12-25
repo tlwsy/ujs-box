@@ -39,13 +39,6 @@ struct ServicesHubView: View {
                             Text("长按服务可置顶到今日快捷栏。带箭头的校内网页在隔离窗口中打开，关闭后清除网页数据。")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
-                            DisclosureGroup("校园卡充值说明") {
-                                Text("校内一卡通充值与付款码主要通过微信小程序办理，请在微信内打开学校校园卡小程序使用。")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.top, UjsSpacing.sm)
-                            }
-                            .frame(minHeight: UjsTouchTarget.minimum)
                         }
                     }
                 }
@@ -248,6 +241,7 @@ private extension CampusService {
         case "water": "drop"
         case "laundry": "washer"
         case "parcel": "shippingbox"
+        case "card": "creditcard"
         case "bus": "bus"
         case "study": "studentdesk"
         case "jwxt": "graduationcap"

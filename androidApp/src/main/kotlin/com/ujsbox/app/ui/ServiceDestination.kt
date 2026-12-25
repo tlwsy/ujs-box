@@ -37,10 +37,12 @@ internal fun ServiceDestination(
             onOpenTimetable = { navigation.openAcademic(AcademicTab.TIMETABLE) },
         )
         ServicePage.PARCEL -> ParcelScreen(models.parcelViewModel)
+        ServicePage.CARD -> CardScreen(models.cardViewModel, onLogin, launchGuard = models.cardLaunchGuard)
         ServicePage.PORTAL, ServicePage.WEB -> PortalScreen(
             viewModel = models.portalViewModel,
             campusSessionClient = models.campusSessionClient,
             onDismissService = if (destination == ServicePage.WEB) ({ navigation.closePage(access.canViewRecords) }) else null,
+            onOpenCard = { navigation.openNative("card") },
         )
         ServicePage.MAIL, ServicePage.VOLUNTEER -> {
             if (!access.canViewRecords) {

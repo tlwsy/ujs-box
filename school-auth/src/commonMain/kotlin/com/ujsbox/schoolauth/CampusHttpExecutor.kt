@@ -15,7 +15,7 @@ import kotlinx.coroutines.CancellationException
 
 enum class CampusNetworkMode { AUTO, CAMPUS_DIRECT, WEBVPN }
 data class CampusResponse(val statusCode: Int, val finalUrl: String, val body: String, val viaWebVpn: Boolean,
-    val requestUrl: String = finalUrl, val requiresLogin: Boolean = false) {
+    val requestUrl: String = finalUrl, val requiresLogin: Boolean = false, val serviceAuthorization: String? = null) {
     val needsAuthentication: Boolean get() = statusCode == 401 || (statusCode in 200..299 && requiresLogin)
     override fun toString() = "CampusResponse(statusCode=$statusCode, viaWebVpn=$viaWebVpn)"
 }
@@ -37,7 +37,7 @@ internal fun resolveUrl(base: String, relative: String): String {
 class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val signalProvider: PlatformNetworkSignalProvider,
     private val vpnProbe: VpnConflictProbe, internal val urlRewriter: WrdWebVpnUrlRewriter,
     private val diagnostics: DiagnosticLogStore? = null) {
-    init { require(httpClient.namespace in setOf(NetworkNamespace.SCHOOL_AUTH, NetworkNamespace.VOLUNTEER, NetworkNamespace.MAIL)) }
+    init { require(httpClient.namespace in setOf(NetworkNamespace.SCHOOL_AUTH, NetworkNamespace.VOLUNTEER, NetworkNamespace.MAIL, NetworkNamespace.CARD)) }
     internal fun usesCookieJar(jar: CookiesStorage) = httpClient.cookies === jar && when (jar) {
         is CampusFeatureCookies -> httpClient.namespace.name == jar.namespace.name
         else -> httpClient.namespace == NetworkNamespace.SCHOOL_AUTH
@@ -187,6 +187,17 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
                     trusted(urlRewriter.restore(address) ?: protocolFailure()) else dest
                 if (httpClient.namespace != NetworkNamespace.MAIL && upstream.host == "mailqzj.ujs.edu.cn" && upstream.protocol == URLProtocol.HTTP) protocolFailure()
                 if (httpClient.namespace == NetworkNamespace.VOLUNTEER && upstream.host !in setOf("ehall.ujs.edu.cn", "pass.ujs.edu.cn")) protocolFailure()
+                if (httpClient.namespace == NetworkNamespace.CARD) {
+                    if (!strictTargets || submit || upstream.protocol != URLProtocol.HTTPS ||
+                        upstream.host !in setOf("pass.ujs.edu.cn", "ykt.ujs.edu.cn")) protocolFailure()
+                    // Do not forward a credential-bearing redirect, even to another campus service.
+                    val credentialKeys = setOf("access_token", "userToken", "synjones-auth")
+                    if (hops > 0 && (upstream.parameters.names().any { it in credentialKeys } ||
+                            parseQueryString(upstream.fragment.substringAfter('?')).names().any { it in credentialKeys })) {
+                        if (upstream.host != "ykt.ujs.edu.cn") protocolFailure()
+                        return CampusResponse(200, address, "", vpn, start)
+                    }
+                }
                 if (httpClient.namespace == NetworkNamespace.MAIL) {
                     // Only the school's SSO broker is HTTP-only. Never send mail data over HTTP.
                     when (upstream.host) {
@@ -220,6 +231,14 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
                     }
                     else httpClient.client.get(dest)
                     val status = response.status.value
+                    if (httpClient.namespace == NetworkNamespace.CARD && upstream.host == "ykt.ujs.edu.cn" && status in 200..399) {
+                        val credential = response.headers["synjones-auth"] ?: response.headers["access_token"]
+                            ?: response.headers["userToken"]
+                        credential?.let {
+                            response.bodyAsChannel().cancel(null)
+                            return CampusResponse(200, address, "", vpn, start, serviceAuthorization = it)
+                        }
+                    }
                     if (status !in listOf(301, 302, 303, 307, 308)) {
                         val body = response.bodyAsText()
                         val upstream = urlRewriter.restore(address)?.let(::Url) ?: dest
