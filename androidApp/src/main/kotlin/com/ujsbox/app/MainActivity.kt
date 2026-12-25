@@ -32,6 +32,7 @@ import com.ujsbox.feature.parcel.ParcelUiEvent
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.PortalViewModel
+import com.ujsbox.feature.quzhi.BathViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.volunteer.VolunteerViewModel
 import com.ujsbox.schoolauth.CampusAuthViewModel
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
         val portalViewModel = provider[PortalViewModel::class.java]
         val pangguaiViewModel = provider[PangguaiViewModel::class.java]
         val quzhiViewModel = provider[QuzhiViewModel::class.java]
+        val bathViewModel = provider[BathViewModel::class.java]
         val busViewModel = provider[BusViewModel::class.java]
         val parcelViewModel = provider[ParcelViewModel::class.java]
         parcelViewModelRef = parcelViewModel
@@ -128,6 +130,7 @@ class MainActivity : ComponentActivity() {
             portalViewModel = portalViewModel,
             pangguaiViewModel = pangguaiViewModel,
             quzhiViewModel = quzhiViewModel,
+            bathViewModel = bathViewModel,
             busViewModel = busViewModel,
             parcelViewModel = parcelViewModel,
             cardViewModel = cardViewModel,
@@ -187,6 +190,7 @@ private class SharedViewModelFactory(
         PortalViewModel::class.java -> container.makePortalViewModel() as T
         PangguaiViewModel::class.java -> container.makePangguaiViewModel() as T
         QuzhiViewModel::class.java -> container.makeQuzhiViewModel() as T
+        BathViewModel::class.java -> container.makeBathViewModel() as T
         BusViewModel::class.java -> container.makeBusViewModel() as T
         ParcelViewModel::class.java -> container.makeParcelViewModel() as T
         CardViewModel::class.java -> container.makeCardViewModel() as T

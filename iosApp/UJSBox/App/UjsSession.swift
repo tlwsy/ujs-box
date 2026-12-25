@@ -16,7 +16,7 @@ final class UjsSession {
     }
 
     enum ServiceRoute: String, Hashable {
-        case mail, volunteer, water, laundry, parcel, card, bus, study
+        case mail, volunteer, water, bath, laundry, parcel, card, bus, study
     }
 
     var selectedTab: AppTab = .today
@@ -39,6 +39,7 @@ final class UjsSession {
     let parcelNotifications = ParcelNotifications()
     let liveActivities = LiveActivityCoordinator()
     let quzhiViewModel: QuzhiViewModel
+    let bathViewModel: BathViewModel
     let busViewModel: BusViewModel
     let parcelViewModel: ParcelViewModel
     let cardViewModel: CardViewModel
@@ -82,6 +83,7 @@ final class UjsSession {
             ? PangguaiViewModel(entry: PangguaiModuleEntry(config: appContainer.remoteConfigStore))
             : appContainer.makePangguaiViewModel()
         self.quzhiViewModel = appContainer.makeQuzhiViewModel()
+        self.bathViewModel = appContainer.makeBathViewModel()
         self.busViewModel = appContainer.makeBusViewModel()
         self.parcelViewModel = appContainer.makeParcelViewModel()
         self.cardViewModel = appContainer.makeCardViewModel()
@@ -121,8 +123,12 @@ final class UjsSession {
         // Replace only the target stack. Repeated widget taps must not stack duplicate screens.
         requestedScanner = nil
         portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
+        let leavingBath = (paths[tab]?.contains(.bath) == true || visibleService == .bath) && route != .bath
         if route != .card {
             cleanupCardSession()
+        }
+        if leavingBath {
+            bathViewModel.onEvent(event: BathUiEventCancelDryerCode.shared)
         }
         paths[tab] = route.map { [$0] } ?? []
         selectedTab = tab

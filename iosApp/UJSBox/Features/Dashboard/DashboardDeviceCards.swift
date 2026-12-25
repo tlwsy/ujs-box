@@ -238,3 +238,70 @@ struct DashboardParcelCard: View {
         return parcel.overdueCount > 0
     }
 }
+
+struct DashboardBathCard: View {
+    @Environment(UjsSession.self) private var session
+    @Environment(DashboardSnapshot.self) private var dashboard
+
+    var body: some View {
+        NavigationLink(value: UjsSession.ServiceRoute.bath) {
+            VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                HStack {
+                    Label("洗浴热水", systemImage: "shower")
+                        .font(.headline)
+                        .foregroundStyle(isLowBalance ? UjsSemanticColors.warningTint : Color.accentColor)
+                    Spacer(minLength: UjsSpacing.xs)
+                    Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+                }
+
+                if let bath = dashboard.bath {
+                    if bath.isMaintenance {
+                        Text("维护中")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else if !bath.available {
+                        Text("登录趣智后勤或趣智校园查看洗浴 / 吹风使用码与余额。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        let balances = [
+                            bath.logisticsBalanceFen.map { "后勤 \(BathPresentation.formatYuan($0.int64Value))" },
+                            bath.campusBalanceFen.map { "校园 \(BathPresentation.formatYuan($0.int64Value))" },
+                        ].compactMap { $0 }.joined(separator: " · ")
+                        Text(balances.isEmpty ? "进入查看洗浴与吹风机使用码" : balances)
+                            .font(.title3.bold())
+                            .monospacedDigit()
+                            .privacySensitive()
+                        let meta = [
+                            bath.isLowBalance ? "余额偏低，请及时充值" : nil,
+                            bath.isFromCache ? "缓存" : nil,
+                            BathPresentation.formatSyncedTime(bath.lastSyncedEpochMillis?.int64Value).map { "同步于 \($0)" },
+                        ].compactMap { $0 }.joined(separator: " · ")
+                        if !meta.isEmpty {
+                            Text(meta)
+                                .font(.footnote)
+                                .monospacedDigit()
+                                .foregroundStyle(bath.isLowBalance ? UjsSemanticColors.warningTint : .secondary)
+                        }
+                    }
+                } else {
+                    Text("点此查看洗浴分区使用码、吹风使用码与消费记录。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+            .dashboardCard()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .task {
+            session.bathViewModel.onEvent(event: BathUiEventLoadInitial.shared)
+        }
+    }
+
+    private var isLowBalance: Bool {
+        guard let bath = dashboard.bath, !bath.isMaintenance else { return false }
+        return bath.isLowBalance
+    }
+}

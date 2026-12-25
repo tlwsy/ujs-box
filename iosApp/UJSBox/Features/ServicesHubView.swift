@@ -192,8 +192,13 @@ private struct ServiceBadge: View {
             Text(value)
                 .font(.caption.bold())
                 .monospacedDigit()
-                .foregroundStyle(key == "water" && dashboard.waterActivity?.warning == true
-                    ? UjsSemanticColors.dangerTint : Color.accentColor)
+                .foregroundStyle(
+                    (key == "water" && dashboard.waterActivity?.warning == true)
+                        ? UjsSemanticColors.dangerTint
+                        : (key == "bath" && dashboard.bath?.isLowBalance == true
+                            ? UjsSemanticColors.warningTint
+                            : Color.accentColor)
+                )
                 .privacySensitive()
         }
     }
@@ -239,6 +244,7 @@ private extension CampusService {
         case "mail": "envelope"
         case "volunteer": "heart"
         case "water": "drop"
+        case "bath": "shower"
         case "laundry": "washer"
         case "parcel": "shippingbox"
         case "card": "creditcard"

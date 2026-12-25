@@ -109,6 +109,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val portal = PortalModuleEntry(remoteConfigStore)
     private val laundry = PangguaiModuleEntry(remoteConfigStore)
     private val water = QuzhiModuleEntry(remoteConfigStore)
+    private val bath = BathModuleEntry(remoteConfigStore)
     private val bus = BusModuleEntry(remoteConfigStore)
     private val library = LibraryModuleEntry(remoteConfigStore)
     private val parcel = ParcelModuleEntry(remoteConfigStore)
@@ -119,11 +120,13 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         override val availability = remoteConfigStore.availabilityFor(module)
     }
     val moduleEntries: List<CampusModuleEntry> = listOf(
-        academic, portal, laundry, water, bus, library, parcel,
+        academic, portal, laundry, water, bath, bus, library, parcel,
         campusEntry(ModuleId.VOLUNTEER), campusEntry(ModuleId.MAIL), campusEntry(ModuleId.CARD),
     )
     private val quzhiCloud = QzxyCloudClient(clients.getValue(NetworkNamespace.QUZHI))
     private val quzhiAccounts = QuzhiAccountRepository(quzhiCloud, platformDependencies.secureStorage, platformDependencies.cache)
+    private val bathRepository = BathRepository(clients.getValue(NetworkNamespace.QUZHI_LOGISTICS),
+        secureStorage, platformDependencies.cache, quzhiCloud, quzhiAccounts)
     private val gateway = platformDependencies.waterGateway ?: QuzhiWaterGateway(quzhiCloud, quzhiAccounts, platformDependencies.cache,
         platformDependencies.settlementPort?.let { WaterSettlementOutbox(platformDependencies.cache, it) }, diagnosticLogStore)
     private val laundryRepository = PangguaiRepository(QiekjApiClient(clients.getValue(NetworkNamespace.PANGGUAI),
@@ -142,6 +145,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     fun makePortalViewModel(): PortalViewModel = PortalViewModel(portalRepository)
     fun makePangguaiViewModel(): PangguaiViewModel = PangguaiViewModel(laundry, laundryRepository)
     fun makeQuzhiViewModel(): QuzhiViewModel = QuzhiViewModel(waterController, water)
+    fun makeBathViewModel(): BathViewModel = BathViewModel(bath, bathRepository)
     fun makeBusViewModel(): BusViewModel = BusViewModel(bus, busRepository)
     fun makeLibraryViewModel(): LibraryViewModel = LibraryViewModel(library, libraryRepository)
     fun makeParcelViewModel(): ParcelViewModel = ParcelViewModel(parcel, parcelRepository, parcelNativeGateway)

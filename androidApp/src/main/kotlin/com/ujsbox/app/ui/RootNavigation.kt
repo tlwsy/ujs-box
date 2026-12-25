@@ -10,11 +10,13 @@ import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.card.CardUiEvent
 import com.ujsbox.feature.portal.CampusService
 import com.ujsbox.feature.portal.PortalUiEvent
+import com.ujsbox.feature.quzhi.BathUiEvent
 
 internal enum class ServicePage(val titleRes: Int, val key: String? = null) {
     MAIL(R.string.service_mail, "mail"),
     VOLUNTEER(R.string.service_volunteer, "volunteer"),
     WATER(R.string.service_water, "water"),
+    BATH(R.string.service_bath, "bath"),
     LAUNDRY(R.string.service_laundry, "laundry"),
     PARCEL(R.string.service_parcel, "parcel"),
     CARD(R.string.service_card, "card"),
@@ -86,6 +88,9 @@ internal class RootNavigation(
             models.mailViewModel.closeMessage()
         }
         if (page == ServicePage.VOLUNTEER && canViewRecords) models.volunteerViewModel.selectActivity("")
+        if (page == ServicePage.BATH) {
+            models.bathViewModel.onEvent(BathUiEvent.CancelDryerCode)
+        }
         if (page == ServicePage.CARD) {
             models.cardViewModel.onEvent(CardUiEvent.ClosePaymentCode)
             // Always cancel any in-flight StartWebAuth job, even before webAuthPlan is emitted.

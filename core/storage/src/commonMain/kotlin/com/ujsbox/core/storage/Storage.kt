@@ -5,7 +5,7 @@ import com.ujsbox.core.storage.db.UjsBoxCache
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 
-enum class StorageNamespace { SCHOOL_AUTH, ACADEMIC, PORTAL, VOLUNTEER, MAIL, CARD, PANGGUAI, QUZHI, BUS, REMOTE_CONFIG, LIBRARY, PARCEL }
+enum class StorageNamespace { SCHOOL_AUTH, ACADEMIC, PORTAL, VOLUNTEER, MAIL, CARD, PANGGUAI, QUZHI, BUS, REMOTE_CONFIG, LIBRARY, PARCEL, QUZHI_LOGISTICS }
 interface SecureStorage {
     fun read(namespace: StorageNamespace, key: String): String?
     fun write(namespace: StorageNamespace, key: String, value: String)

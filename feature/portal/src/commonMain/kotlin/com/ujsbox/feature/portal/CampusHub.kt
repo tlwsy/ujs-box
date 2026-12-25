@@ -6,7 +6,7 @@ import com.ujsbox.core.storage.StorageNamespace
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-enum class CampusServiceId { MAIL, VOLUNTEER, WATER, LAUNDRY, BUS, JWXT, EHALL, JWC, LIB, CAS, STUDY, PARCEL, CARD }
+enum class CampusServiceId { MAIL, VOLUNTEER, WATER, LAUNDRY, BUS, JWXT, EHALL, JWC, LIB, CAS, STUDY, PARCEL, CARD, BATH }
 data class CampusService(val id: CampusServiceId, val title: String, val subtitle: String, val web: Boolean = false) {
     val key get() = id.name.lowercase()
 }
@@ -26,6 +26,7 @@ object CampusServiceRegistry {
         CampusServiceGroup("宿舍与生活", listOf(
             CampusService(CampusServiceId.CARD, "校园卡", "付款码、余额账单与宿舍电费"),
             CampusService(CampusServiceId.WATER, "趣智饮水", "控水与订单核对"),
+            CampusService(CampusServiceId.BATH, "洗浴热水", "洗浴与吹风使用码、余额账单"),
             CampusService(CampusServiceId.LAUNDRY, "胖乖洗衣", "洗衣状态与结束提醒"),
             CampusService(CampusServiceId.PARCEL, "驿站取件", "取件码与动态身份码"),
         )),
@@ -37,7 +38,7 @@ object CampusServiceRegistry {
     private val services = groups.flatMap { it.services }.associateBy { it.key }
     private val cards = listOf(DashboardCard("academic", "今日课程")) + listOf("volunteer", "mail", "bus", "study", "parcel", "card").map {
         DashboardCard(it, services.getValue(it).title)
-    }
+    } + DashboardCard("bath", "洗浴热水", visible = false)
     internal fun restore(saved: String): CampusHubState {
         val pinned = saved.substringBefore('|').split(',').distinct().mapNotNull(services::get)
         val ordered = saved.substringAfter('|', "").split(',').mapNotNull { token ->

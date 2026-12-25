@@ -4,7 +4,7 @@ import io.ktor.http.*
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.cookies.*
 
-enum class NetworkNamespace { SCHOOL_AUTH, ACADEMIC, PORTAL, VOLUNTEER, MAIL, CARD, PANGGUAI, QUZHI, BUS, REMOTE_CONFIG, LIBRARY, PARCEL }
+enum class NetworkNamespace { SCHOOL_AUTH, ACADEMIC, PORTAL, VOLUNTEER, MAIL, CARD, PANGGUAI, QUZHI, BUS, REMOTE_CONFIG, LIBRARY, PARCEL, QUZHI_LOGISTICS }
 class IsolatedHttpClient constructor(val namespace: NetworkNamespace, val client: HttpClient, val cookies: CookiesStorage) {
     fun close() { client.close() }
 }
@@ -13,10 +13,11 @@ class HttpClientFactory {
         val isPublicConfig = namespace == NetworkNamespace.REMOTE_CONFIG
         val cookies = when {
             isPublicConfig -> NoConfigCookies()
-            namespace == NetworkNamespace.LIBRARY -> ConstantCookiesStorage()
+            namespace == NetworkNamespace.LIBRARY || namespace == NetworkNamespace.QUZHI_LOGISTICS -> ConstantCookiesStorage()
             else -> cookiesStorage ?: AcceptAllCookiesStorage()
         }
         val disableReplay = namespace == NetworkNamespace.PANGGUAI ||
+            namespace == NetworkNamespace.QUZHI_LOGISTICS ||
             namespace == NetworkNamespace.LIBRARY ||
             namespace == NetworkNamespace.CARD
         val disableRedirects = isPublicConfig || disableReplay || namespace in setOf(

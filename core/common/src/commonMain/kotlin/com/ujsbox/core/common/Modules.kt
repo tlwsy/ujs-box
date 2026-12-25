@@ -11,6 +11,7 @@ enum class ModuleId(val key: String, val displayName: String, val category: Modu
     CARD("card", "校园卡", ModuleCategory.SCHOOL),
     PANGGUAI("pangguai", "胖乖洗衣", ModuleCategory.THIRD_PARTY),
     QUZHI("quzhi", "趣智饮水", ModuleCategory.THIRD_PARTY),
+    BATH("bath", "洗浴热水", ModuleCategory.THIRD_PARTY),
     BUS("bus", "实时公交", ModuleCategory.THIRD_PARTY),
     LIBRARY("library", "图书馆座位", ModuleCategory.THIRD_PARTY),
     PARCEL("parcel", "驿站取件", ModuleCategory.THIRD_PARTY)

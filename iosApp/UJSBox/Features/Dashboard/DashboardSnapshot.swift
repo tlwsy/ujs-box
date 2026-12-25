@@ -36,6 +36,7 @@ final class DashboardSnapshot {
     var study: EmptyClassroomUiState?
     var studyHeadline: EmptyClassroomHeadline?
     var parcel: ParcelHeadlineSnapshot?
+    var bath: BathHeadlineSnapshot?
     var card: CardHeadlineSnapshot?
     var cardState: CardUiState?
 
@@ -191,6 +192,19 @@ final class DashboardSnapshot {
                 if parcel.pendingCount > 0 { return "\(parcel.pendingCount) 件待取" }
                 if parcel.inTransitCount > 0 { return "\(parcel.inTransitCount) 件在途" }
             }
+        case "bath":
+            if let bath {
+                if bath.isMaintenance { return "维护中" }
+                if bath.isLowBalance {
+                    let lowFen = [bath.logisticsBalanceFen?.int64Value, bath.campusBalanceFen?.int64Value]
+                        .compactMap { $0 }
+                        .min()
+                    return lowFen.map { "低余额 \(BathPresentation.formatYuan($0))" } ?? "低余额"
+                }
+                if bath.available, let fen = bath.logisticsBalanceFen?.int64Value ?? bath.campusBalanceFen?.int64Value {
+                    return BathPresentation.formatYuan(fen) + (bath.isFromCache ? " · 缓存" : "")
+                }
+            }
         case "card":
             guard hasCampusAccess, let card, card.available else { return nil }
             if card.isLowBalance, let fen = card.balanceFen {
@@ -321,6 +335,12 @@ struct DashboardSubscriptions: ViewModifier {
                 for await value in session.parcelViewModel.headline {
                     guard !Task.isCancelled else { return }
                     dashboard.parcel = value
+                }
+            }
+            .task {
+                for await value in session.bathViewModel.headline {
+                    guard !Task.isCancelled else { return }
+                    dashboard.bath = value
                 }
             }
     }

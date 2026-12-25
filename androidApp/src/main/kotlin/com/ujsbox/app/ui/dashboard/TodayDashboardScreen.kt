@@ -41,6 +41,8 @@ import com.ujsbox.feature.parcel.ParcelUiEvent
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.CampusService
+import com.ujsbox.feature.quzhi.BathUiEvent
+import com.ujsbox.feature.quzhi.BathViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.quzhi.WaterSessionUiState
 import com.ujsbox.feature.volunteer.VolunteerViewModel
@@ -64,6 +66,7 @@ internal fun TodayDashboardScreen(
     volunteer: VolunteerViewModel,
     mail: MailViewModel,
     water: QuzhiViewModel,
+    bath: BathViewModel,
     laundry: PangguaiViewModel,
     bus: BusViewModel,
     parcel: ParcelViewModel,
@@ -85,12 +88,14 @@ internal fun TodayDashboardScreen(
     val laundryAuth by laundry.authState.collectAsStateWithLifecycle()
     val routes by bus.state.collectAsStateWithLifecycle()
     val parcelHeadline by parcel.headline.collectAsStateWithLifecycle()
+    val bathHeadline by bath.headline.collectAsStateWithLifecycle()
     val cardState by card.state.collectAsStateWithLifecycle()
     val canViewRecords = signedIn || offline
-    val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry, study, parcel, card)
+    val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry, study, parcel, card, bath)
     val cards = prefs.cards.filter { it.visible }.map { it.key }
     val showBus = "bus" in cards
     val showStudy = "study" in cards
+    val showBath = "bath" in cards
     val linkedLaundry = laundryAuth == PangguaiAuthState.SignedIn && devices !is PangguaiUiState.Maintenance
     if (linkedLaundry) {
         LifecycleResumeEffect(laundry) {
@@ -103,6 +108,9 @@ internal fun TodayDashboardScreen(
     val todayDate = now.toLocalDate()
     LaunchedEffect(canViewRecords, showStudy, study) {
         if (canViewRecords && showStudy) study.onEvent(EmptyClassroomUiEvent.LoadInitial)
+    }
+    LaunchedEffect(showBath, bath) {
+        if (showBath) bath.onEvent(BathUiEvent.LoadInitial)
     }
     LaunchedEffect(signedIn, showStudy, todayDate, study) {
         if (!signedIn || !showStudy) return@LaunchedEffect
@@ -171,6 +179,7 @@ internal fun TodayDashboardScreen(
             card.onEvent(CardUiEvent.Refresh)
         }
         if (showBus && routes !is BusUiState.Maintenance) bus.onEvent(BusUiEvent.Refresh)
+        if (showBath && !bathHeadline.isMaintenance) bath.onEvent(BathUiEvent.Refresh)
         if (linkedLaundry) laundry.onEvent(PangguaiUiEvent.Refresh)
         parcel.onEvent(ParcelUiEvent.Refresh)
         // Water orders are driven exclusively by the session controller, never by pulling this feed.
@@ -236,6 +245,7 @@ internal fun TodayDashboardScreen(
             cards.forEachIndexed { index, key ->
                 when {
                     key == "bus" -> item(key = key) { BusOverview(routes, bus) { onNative("bus") } }
+                    key == "bath" -> item(key = key) { BathOverview(bathHeadline) { onNative("bath") } }
                     key == "parcel" -> item(key = key) {
                         ParcelOverview(
                             headline = parcelHeadline,

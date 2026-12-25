@@ -293,6 +293,7 @@ class CardScreenUiTest {
             portalViewModel = container.makePortalViewModel(),
             pangguaiViewModel = container.makePangguaiViewModel(),
             quzhiViewModel = container.makeQuzhiViewModel(),
+            bathViewModel = container.makeBathViewModel(),
             busViewModel = container.makeBusViewModel(),
             parcelViewModel = container.makeParcelViewModel(),
             cardViewModel = fixture.viewModel,

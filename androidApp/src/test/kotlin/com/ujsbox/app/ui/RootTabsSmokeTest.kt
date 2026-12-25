@@ -73,6 +73,7 @@ class RootTabsSmokeTest {
             portalViewModel = container.makePortalViewModel(),
             pangguaiViewModel = container.makePangguaiViewModel(),
             quzhiViewModel = container.makeQuzhiViewModel(),
+            bathViewModel = container.makeBathViewModel(),
             busViewModel = container.makeBusViewModel(),
             parcelViewModel = container.makeParcelViewModel(),
             cardViewModel = container.makeCardViewModel(),
@@ -158,6 +159,7 @@ class RootTabsSmokeTest {
         mapOf(
             "mail" to ServicePage.MAIL, "volunteer" to ServicePage.VOLUNTEER,
             "life" to ServicePage.WATER, "water" to ServicePage.WATER,
+            "bath" to ServicePage.BATH,
             "laundry" to ServicePage.LAUNDRY, "parcel" to ServicePage.PARCEL, "card" to ServicePage.CARD,
             "bus" to ServicePage.BUS, "study" to ServicePage.STUDY,
         ).forEach { (host, page) ->

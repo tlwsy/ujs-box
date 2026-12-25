@@ -12,6 +12,7 @@ import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.PortalViewModel
+import com.ujsbox.feature.quzhi.BathViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.volunteer.VolunteerViewModel
 import com.ujsbox.schoolauth.CampusAuthViewModel
@@ -31,6 +32,7 @@ internal class RootModels(
     val portalViewModel: PortalViewModel,
     val pangguaiViewModel: PangguaiViewModel,
     val quzhiViewModel: QuzhiViewModel,
+    val bathViewModel: BathViewModel,
     val busViewModel: BusViewModel,
     val parcelViewModel: ParcelViewModel,
     val cardViewModel: CardViewModel,
