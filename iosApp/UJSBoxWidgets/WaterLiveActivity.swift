@@ -57,6 +57,14 @@ struct WaterLiveActivityWidget: Widget {
                     Text(context.state.chargeText)
                         .font(.caption2.weight(.semibold))
                         .monospacedDigit()
+                } else if context.state.isSettling {
+                    Text("结算中")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                } else if let frozen = context.state.frozenDurationText {
+                    Text(frozen)
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
                 } else {
                     Text(timerInterval: min(context.state.startedAt, Date())...Date.distantFuture, countsDown: false)
                         .monospacedDigit()
@@ -81,6 +89,29 @@ struct WaterLiveActivityWidget: Widget {
                     .font(.headline)
                     .monospacedDigit()
             }
+        } else if state.isSettling {
+            VStack(alignment: .trailing, spacing: 4) {
+                Text("结算中…")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                if let frozen = state.frozenDurationText {
+                    Text(frozen)
+                        .font(.headline)
+                        .monospacedDigit()
+                }
+            }
+        } else if let frozen = state.frozenDurationText {
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(frozen)
+                    .font(.headline)
+                    .monospacedDigit()
+                if !state.chargeText.isEmpty {
+                    Text(state.chargeText)
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
         } else {
             VStack(alignment: .trailing, spacing: 4) {
                 Text(timerInterval: min(state.startedAt, Date())...Date.distantFuture, countsDown: false)
@@ -99,6 +130,7 @@ struct WaterLiveActivityWidget: Widget {
     private func leadingSymbol(for state: WaterLiveActivityAttributes.ContentState) -> String {
         if state.isSettled { return "checkmark.seal" }
         if state.isUnsettledWarning { return "exclamationmark.triangle" }
+        if state.isSettling { return "clock.arrow.circlepath" }
         return "drop.fill"
     }
 
@@ -115,6 +147,9 @@ struct WaterLiveActivityWidget: Widget {
         if state.isUnsettledWarning {
             return "存在未确认结算订单，点击打开 App 核对"
         }
+        if state.isSettling {
+            return "正在自动核对消费账单，完成后自动刷新"
+        }
         return "设备 \(state.deviceId) · 点击打开控制盘（或按机身停止键）"
     }
 
@@ -124,6 +159,9 @@ struct WaterLiveActivityWidget: Widget {
         }
         if state.isUnsettledWarning {
             return "断联预警：请点击进入 App 完成订单核对"
+        }
+        if state.isSettling {
+            return "正在自动核对消费账单…"
         }
         return "设备 \(state.deviceId) · 点击返回控水控制盘"
     }

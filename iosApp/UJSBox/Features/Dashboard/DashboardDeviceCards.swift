@@ -19,9 +19,11 @@ struct DashboardDeviceCards: View {
                     let order = active.order
                     Text("\(QuzhiFormatters.formatDuration(order.elapsedSeconds)) · \(QuzhiFormatters.formatCharge(order.chargeFen))")
                         .font(.title2.bold())
-                    Text("\(order.channel == .bleFallback ? "BLE 弱网兜底" : "4G 云端") · 设备 \(order.deviceId)")
+                    Text(order.channel == .bleFallback
+                         ? "BLE 弱网兜底 · \(QuzhiPresentation.deviceTitle(order))"
+                         : QuzhiPresentation.deviceTitle(order))
                         .font(.subheadline).foregroundStyle(.secondary)
-                    Text(active.warning ? "请进入控水页核对订单，以设备或云端回执为准。" : "进入控水页停水，或直接按机身停止键。")
+                    Text(active.subtitle)
                         .font(.footnote)
                 }
                 .frame(minHeight: UjsTouchTarget.waterPrimary)

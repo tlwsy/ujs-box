@@ -170,7 +170,7 @@ struct QuzhiStartConfirmationSheet: View {
                     submitted = true
                     confirm()
                 } label: {
-                    Text("确认出水 · 4G 云端").frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
+                    Text("确认出水").frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
                 }
                 .disabled(submitted)
                 .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)

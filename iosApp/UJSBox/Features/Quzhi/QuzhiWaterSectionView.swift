@@ -76,10 +76,11 @@ struct QuzhiWaterSectionView: View {
                 case .starting(let starting):
                     QuzhiActiveWaterView(
                         session: starting.session,
-                        title: "正在开启水阀...",
-                        note: "已持久化当前订单上下文，正在等待云端或设备通道回执。",
-                        primaryTitle: "正在开水...",
+                        title: "正在启动…",
+                        note: "正在等待设备响应，也可直接按机身停止键结束。",
+                        primaryTitle: "正在启动…",
                         primaryEnabled: false,
+                        isStarting: true,
                         onPrimary: {},
                         onSyncDeviceStop: {
                             session.quzhiViewModel.onEvent(event: WaterSessionUiEventSyncDeviceStop.shared)
@@ -92,10 +93,11 @@ struct QuzhiWaterSectionView: View {
                 case .dispensing(let dispensing):
                     QuzhiActiveWaterView(
                         session: dispensing.session,
-                        title: "正在出水中",
-                        note: "可在此点击停水，或直接按机身停止键结束。若在机身按停止键，可点击同步或等待回执确认。",
-                        primaryTitle: "点击停水结算",
+                        title: "正在出水",
+                        note: "点击下方停水，或直接按机身停止键结束。",
+                        primaryTitle: "停水",
                         primaryEnabled: true,
+                        tickLiveDuration: true,
                         onPrimary: {
                             hapticCount += 1
                             session.quzhiViewModel.onEvent(event: WaterSessionUiEventStop.shared)
@@ -110,46 +112,51 @@ struct QuzhiWaterSectionView: View {
                     )
 
                 case .stoppingConfirming(let stopping):
-                    QuzhiActiveWaterView(
+                    QuzhiSettlingPaneView(
                         session: stopping.session,
-                        title: "停水结算确认中",
-                        note: "正在向云端/设备核对最终停水回执，请勿强制清理订单上下文。",
-                        primaryTitle: "结算确认中...",
-                        primaryEnabled: false,
-                        onPrimary: {},
-                        onSyncDeviceStop: {
-                            session.quzhiViewModel.onEvent(event: WaterSessionUiEventSyncDeviceStop.shared)
-                        },
-                        onSwitchBle: nil
+                        onManualReconcile: {
+                            hapticCount += 1
+                            session.quzhiViewModel.onEvent(event: WaterSessionUiEventReconcile.shared)
+                        }
                     )
 
                 case .reconcilingUnsettled(let reconciling):
-                    QuzhiReconcilingPaneView(
-                        reconciling: reconciling,
-                        controls: controls,
-                        vendorOrderInput: $vendorOrderInput,
-                        onOpenLogin: { showLoginSheet = true },
-                        onRequestArchive: { orderId in
-                            session.quzhiViewModel.onEvent(
-                                event: WaterSessionUiEventRequestArchive(orderId: orderId)
-                            )
-                        },
-                        onBindVendorOrder: { orderId, vendorOrderNo in
-                            session.quzhiViewModel.onEvent(
-                                event: WaterSessionUiEventBindVendorOrder(
-                                    orderId: orderId,
-                                    vendorOrderNo: vendorOrderNo
+                    if reconciling.isAutoReconciling {
+                        QuzhiSettlingPaneView(
+                            session: reconciling.session,
+                            onManualReconcile: {
+                                hapticCount += 1
+                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventReconcile.shared)
+                            }
+                        )
+                    } else {
+                        QuzhiReconcilingPaneView(
+                            reconciling: reconciling,
+                            controls: controls,
+                            vendorOrderInput: $vendorOrderInput,
+                            onOpenLogin: { showLoginSheet = true },
+                            onRequestArchive: { orderId in
+                                session.quzhiViewModel.onEvent(
+                                    event: WaterSessionUiEventRequestArchive(orderId: orderId)
                                 )
-                            )
-                        },
-                        onSwitchBle: {
-                            session.quzhiViewModel.onEvent(event: WaterSessionUiEventSwitchToBleFallback.shared)
-                        },
-                        onReconcile: {
-                            session.quzhiViewModel.onEvent(event: WaterSessionUiEventReconcile.shared)
-                        },
-                        onHaptic: { hapticCount += 1 }
-                    )
+                            },
+                            onBindVendorOrder: { orderId, vendorOrderNo in
+                                session.quzhiViewModel.onEvent(
+                                    event: WaterSessionUiEventBindVendorOrder(
+                                        orderId: orderId,
+                                        vendorOrderNo: vendorOrderNo
+                                    )
+                                )
+                            },
+                            onSwitchBle: {
+                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventSwitchToBleFallback.shared)
+                            },
+                            onReconcile: {
+                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventReconcile.shared)
+                            },
+                            onHaptic: { hapticCount += 1 }
+                        )
+                    }
 
                 case .blePermissionNeeded(let ble):
                     QuzhiBlePermissionPaneView(
@@ -320,6 +327,7 @@ struct QuzhiWaterSectionView: View {
     private var archivePendingSession: WaterSessionUiStateReconcilingUnsettled? {
         guard let uiState,
               case .reconcilingUnsettled(let reconciling) = onEnum(of: uiState),
+              !reconciling.isAutoReconciling,
               reconciling.canArchive,
               reconciling.archiveConfirmationRequested else {
             return nil

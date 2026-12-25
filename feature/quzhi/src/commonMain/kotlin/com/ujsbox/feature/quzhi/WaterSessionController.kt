@@ -11,6 +11,46 @@ import kotlinx.serialization.json.Json
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
+private const val LIVE_INTERVAL_MS = 3_000L
+private const val SETTLEMENT_INTERVAL_MS = 2_000L
+private const val SETTLEMENT_TIMEOUT_MS = 45_000L
+private const val MAX_SETTLEMENT_POLLS = 18
+private const val RATE_LIMIT_BASE_MS = 6_000L
+private const val RATE_LIMIT_MAX_MS = 24_000L
+
+private val WaterSessionUiEvent.interruptsPolling: Boolean
+    get() = when (this) {
+        WaterSessionUiEvent.Stop, WaterSessionUiEvent.SyncDeviceStop, WaterSessionUiEvent.Reconcile,
+        is WaterSessionUiEvent.BindVendorOrder, is WaterSessionUiEvent.RequestArchive,
+        is WaterSessionUiEvent.ConfirmArchive, WaterSessionUiEvent.SwitchToBleFallback,
+        WaterSessionUiEvent.DismissSettled, WaterSessionUiEvent.SignOut -> true
+        else -> false
+    }
+
+private val WaterReply.rateLimited: Boolean
+    get() = this is WaterReply.Unconfirmed && error is DomainError.HttpFailure && error.statusCode == 429
+
+private val WaterReply.Unconfirmed.transientQuery: Boolean
+    get() {
+        if (rateLimited) return true
+        if (reason != null && reason != WaterRecoveryReason.QUERY_FAILED) return false
+        return when (error) {
+            DomainError.NetworkUnavailable, DomainError.Timeout -> true
+            is DomainError.HttpFailure -> error.statusCode in 500..599 || error.statusCode == 408
+            is DomainError.Unknown -> reason == WaterRecoveryReason.QUERY_FAILED
+            else -> false
+        }
+    }
+
+private fun WaterReply.Unconfirmed.billPending(physical: Boolean): Boolean =
+    error !is DomainError.AuthExpired && error !is DomainError.ParseFailure &&
+        (reason == WaterRecoveryReason.WAITING_BILL || reason == WaterRecoveryReason.ZERO_PENDING ||
+            (physical && reason == WaterRecoveryReason.BILL_NOT_FOUND))
+
+private val WaterSessionUiState.settling: Boolean
+    get() = this is WaterSessionUiState.StoppingConfirming ||
+        (this is WaterSessionUiState.ReconcilingUnsettled && isAutoReconciling)
+
 /** One controller per app container. View recreation does not cancel an in-flight order. */
 class WaterSessionController(
     private val cache: NamespacedCacheStore, private val entry: QuzhiModuleEntry,
@@ -20,6 +60,9 @@ class WaterSessionController(
 ) {
     private val lock = Mutex()
     internal var clock: Clock = Clock.System
+    internal var pollDelay: suspend (Long) -> Unit = { delay(it) }
+    // Cancel from dispatch even while lookup holds the order lock for the gateway's local journal.
+    private val polling = MutableStateFlow<Job?>(null)
     private var session: WaterSessionSnapshot? = null
     private var restored = false
     private val screen = MutableStateFlow<WaterSessionUiState>(WaterSessionUiState.Loading)
@@ -33,13 +76,26 @@ class WaterSessionController(
     private fun idle() = WaterSessionUiState.Idle(accounts?.devices().orEmpty())
     init { scope.launch { perform(WaterSessionUiEvent.Reconcile, restoring = true) } }
 
-    internal fun dispatch(event: WaterSessionUiEvent) { scope.launch { perform(event) } }
+    internal fun dispatch(event: WaterSessionUiEvent) {
+        if (event.interruptsPolling) polling.value?.cancel()
+        scope.launch { perform(event) }
+    }
     private fun save(next: WaterSessionSnapshot) {
         cache.write(StorageNamespace.QUZHI, "water-session", Json.encodeToString(next))
         session = next
     }
     private suspend fun perform(event: WaterSessionUiEvent, restoring: Boolean = false) = lock.withLock {
         try {
+            if (event.interruptsPolling) {
+                polling.value?.cancel()
+                val current = screen.value
+                if (current is WaterSessionUiState.ReconcilingUnsettled && current.isAutoReconciling)
+                    screen.value = current.copy(isAutoReconciling = false)
+                // A duplicate tap or refused sign-out must not leave an unmonitored spinner.
+                if (current is WaterSessionUiState.StoppingConfirming && event != WaterSessionUiEvent.Reconcile &&
+                    event != WaterSessionUiEvent.SyncDeviceStop && event != WaterSessionUiEvent.SwitchToBleFallback)
+                    requireStopCheck(current.session)
+            }
             if (!restored) {
                 session = cache.read(StorageNamespace.QUZHI, "water-session")?.takeIf { it != "null" }?.let { Json.decodeFromString<WaterSessionSnapshot>(it) }
                 if (accounts?.session() != null) account.value = QuzhiAccountState.SignedIn()
@@ -122,7 +178,8 @@ class WaterSessionController(
                         clock.now().toEpochMilliseconds(), device?.name.orEmpty())
                     save(next)
                     screen.value = WaterSessionUiState.Starting(next)
-                    command(next) { gateway.start(next) }
+                    accept(next, boundedReply { gateway.start(next) })
+                    if (screen.value is WaterSessionUiState.ReconcilingUnsettled) reconcile(next)
                 }
                 // A queued second tap after a timeout must never replay closeOrder during reconciliation.
                 WaterSessionUiEvent.Stop -> if (active?.phase == WaterPhase.DISPENSING) {
@@ -130,7 +187,11 @@ class WaterSessionController(
                         elapsedSeconds = active.elapsedAt(clock.now().toEpochMilliseconds()))
                     save(next)
                     screen.value = WaterSessionUiState.StoppingConfirming(next)
-                    command(next) { gateway.stop(next) }
+                    val reply = boundedReply { gateway.stop(next) }
+                    // Preserve one immediate check after an uncertain closeOrder, including BLE outbox recovery.
+                    val checkImmediately = reply is WaterReply.Unconfirmed && reply.transientQuery && !reply.rateLimited
+                    if (checkImmediately && next.channel == WaterChannel.BLE_FALLBACK) reconcile(next)
+                    else accept(next, reply, afterStop = true, immediate = checkImmediately)
                 }
                 WaterSessionUiEvent.SwitchToBleFallback -> if (active != null) {
                     val reason = when (ble.refreshState()) {
@@ -151,7 +212,7 @@ class WaterSessionController(
                         val observed = if (event == WaterSessionUiEvent.SyncDeviceStop && active.phase == WaterPhase.DISPENSING)
                             active.copy(elapsedSeconds = active.elapsedAt(clock.now().toEpochMilliseconds()))
                         else active
-                        reconcile(observed)
+                        reconcile(observed, afterStop = event == WaterSessionUiEvent.SyncDeviceStop)
                     }
                     previous != null && !restoring && event == WaterSessionUiEvent.Reconcile && previous.chargeFen == 0L -> {
                         // Both native clients offer an explicit review for every zero receipt, including uploaded bills.
@@ -216,34 +277,129 @@ class WaterSessionController(
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            diagnostics?.record("QuzhiWater", "session_recovery_failed", DiagnosticLogLevel.ERROR)
-            val error = DomainError.Unknown("订单记录或设备响应不可用，请重新核对")
-            screen.value = session?.takeUnless { it.phase == WaterPhase.SETTLED }?.let { WaterSessionUiState.ReconcilingUnsettled(it, error) }
-                ?: WaterSessionUiState.Error(error)
+            polling.value?.cancel()
+            recoveryFailed()
         }
+    }
+    private fun recoveryFailed() {
+        diagnostics?.record("QuzhiWater", "session_recovery_failed", DiagnosticLogLevel.ERROR)
+        val error = DomainError.Unknown("订单记录或设备响应不可用，请重新核对")
+        screen.value = session?.takeUnless { it.phase == WaterPhase.SETTLED }?.let { WaterSessionUiState.ReconcilingUnsettled(it, error) }
+            ?: WaterSessionUiState.Error(error)
     }
     private suspend fun boundedReply(request: suspend () -> WaterReply): WaterReply = try {
         withTimeoutOrNull(15_000L) { request() } ?: WaterReply.Unconfirmed(DomainError.Timeout)
     } catch (cancelled: CancellationException) {
         throw cancelled
+    } catch (failure: VendorError) {
+        WaterReply.Unconfirmed(failure.reason)
     } catch (failure: Exception) {
         WaterReply.Unconfirmed(DomainError.NetworkUnavailable)
     }
-    private suspend fun command(next: WaterSessionSnapshot, request: suspend () -> WaterReply) {
-        accept(next, boundedReply(request))
-        if (screen.value is WaterSessionUiState.ReconcilingUnsettled) reconcile(next)
-    }
-    private suspend fun reconcile(active: WaterSessionSnapshot) {
+    private suspend fun reconcile(active: WaterSessionSnapshot, afterStop: Boolean = false) {
         val pending = active.copy(phase = WaterPhase.RECONCILING)
         save(pending)
-        screen.value = WaterSessionUiState.ReconcilingUnsettled(pending, null)
-        accept(pending, boundedReply { gateway.lookup(pending) })
+        screen.value = WaterSessionUiState.ReconcilingUnsettled(pending, null,
+            isAutoReconciling = afterStop && pending.channel == WaterChannel.CLOUD_4G)
+        accept(pending, boundedReply { gateway.lookup(pending) }, afterStop)
     }
-    private fun accept(pending: WaterSessionSnapshot, reply: WaterReply) {
+
+    private fun requireStopCheck(active: WaterSessionSnapshot) {
+        val reason = WaterRecoveryReason.ACTIVE_ORDER
+        applyReply(active, WaterReply.Unconfirmed(DomainError.Unknown(reason.message), reason))
+    }
+
+    private fun accept(
+        pending: WaterSessionSnapshot, reply: WaterReply, afterStop: Boolean = false, immediate: Boolean = false
+    ) {
+        applyReply(pending, reply, afterStop)
+        // BLE lookup can drain the upload/acknowledgement outbox. Keep that on the explicit recovery path.
+        if (pending.channel != WaterChannel.CLOUD_4G) {
+            (screen.value as? WaterSessionUiState.StoppingConfirming)?.let { requireStopCheck(it.session) }
+            return
+        }
+        if (screen.value !is WaterSessionUiState.Dispensing && !screen.value.settling) return
+        val firstDelay = nextPollDelay(reply, previousMs = 0L, immediate = immediate)
+        val job = scope.launch(start = CoroutineStart.LAZY) { watchOrder(pending.orderId, firstDelay) }
+        polling.value = job
+        job.invokeOnCompletion { polling.compareAndSet(job, null) }
+        job.start()
+    }
+
+    // Rate limits affect only automatic reads. An explicit Stop cancels this wait immediately.
+    private fun nextPollDelay(reply: WaterReply, previousMs: Long, immediate: Boolean = false): Long = when {
+        reply.rateLimited -> (previousMs * 2).coerceIn(RATE_LIMIT_BASE_MS, RATE_LIMIT_MAX_MS)
+        immediate -> 0L
+        screen.value is WaterSessionUiState.Dispensing -> LIVE_INTERVAL_MS
+        else -> SETTLEMENT_INTERVAL_MS
+    }
+
+    private suspend fun watchOrder(orderId: String, firstDelay: Long) {
+        try {
+            var delayMs = firstDelay
+            while (true) {
+                while (screen.value is WaterSessionUiState.Dispensing) {
+                    pollDelay(delayMs)
+                    delayMs = pollOnce(orderId, live = true, previousMs = delayMs) ?: return
+                }
+                if (!screen.value.settling) return
+                // Leave room for the gateway's two zero probes at least 30 seconds apart.
+                withTimeoutOrNull(SETTLEMENT_TIMEOUT_MS) {
+                    repeat(MAX_SETTLEMENT_POLLS) {
+                        if (delayMs > 0L) pollDelay(delayMs)
+                        delayMs = pollOnce(orderId, live = false, previousMs = delayMs) ?: return@withTimeoutOrNull
+                        if (!screen.value.settling) return@withTimeoutOrNull
+                    }
+                }
+                if (screen.value is WaterSessionUiState.Dispensing) continue
+                lock.withLock {
+                    currentCoroutineContext().ensureActive()
+                    if (session?.orderId != orderId) return
+                    when (val current = screen.value) {
+                        is WaterSessionUiState.StoppingConfirming ->
+                            applyReply(current.session, WaterReply.Unconfirmed(DomainError.Timeout))
+                        is WaterSessionUiState.ReconcilingUnsettled ->
+                            if (current.isAutoReconciling) screen.value = current.copy(isAutoReconciling = false)
+                        else -> return
+                    }
+                }
+                return
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            lock.withLock {
+                currentCoroutineContext().ensureActive()
+                if (session?.orderId == orderId) recoveryFailed()
+            }
+        }
+    }
+
+    private suspend fun pollOnce(orderId: String, live: Boolean, previousMs: Long): Long? = lock.withLock {
+        currentCoroutineContext().ensureActive()
+        val active = session ?: return@withLock null
+        if (active.orderId != orderId || active.channel != WaterChannel.CLOUD_4G) return@withLock null
+        val pending = if (live) {
+            if (screen.value !is WaterSessionUiState.Dispensing) return@withLock null
+            active.copy(elapsedSeconds = active.elapsedAt(clock.now().toEpochMilliseconds()))
+        } else {
+            if (!screen.value.settling) return@withLock null
+            if (active.phase == WaterPhase.RECONCILING) active
+            else active.copy(phase = WaterPhase.RECONCILING).also(::save)
+        }
+        val reply = boundedReply { gateway.lookup(pending) }
+        currentCoroutineContext().ensureActive()
+        val keepDispensing = live && reply is WaterReply.Unconfirmed && reply.transientQuery
+        if (!keepDispensing) applyReply(pending, reply, afterStop = true)
+        nextPollDelay(reply, previousMs)
+    }
+
+    private fun applyReply(pending: WaterSessionSnapshot, reply: WaterReply, afterStop: Boolean = false) {
         val next = when (reply) {
             is WaterReply.Dispensing -> if (reply.orderId == pending.orderId && reply.deviceId == pending.deviceId &&
                 reply.chargeFen >= 0 && reply.elapsedSeconds >= 0) pending.copy(
                     phase = if (pending.stopTrigger == WaterStopTrigger.APP_BUTTON) WaterPhase.STOPPING else WaterPhase.DISPENSING,
+                    stopTrigger = if (pending.stopTrigger == WaterStopTrigger.APP_BUTTON) pending.stopTrigger else WaterStopTrigger.UNKNOWN,
                     elapsedSeconds = reply.elapsedSeconds, chargeFen = reply.chargeFen) else null
             is WaterReply.Settled -> if (reply.orderId == pending.orderId && reply.deviceId == pending.deviceId &&
                 reply.chargeFen >= 0 && reply.elapsedSeconds >= 0) pending.copy(phase = WaterPhase.SETTLED,
@@ -251,9 +407,14 @@ class WaterSessionController(
             is WaterReply.Unconfirmed -> null
         }
         if (next == null) {
-            val unresolved = pending.copy(phase = WaterPhase.RECONCILING)
-            save(unresolved)
             val failure = reply as? WaterReply.Unconfirmed
+            val physical = pending.stopTrigger != WaterStopTrigger.APP_BUTTON
+            val billPending = failure?.billPending(physical) == true
+            val auto = afterStop && pending.channel == WaterChannel.CLOUD_4G &&
+                (billPending || failure?.transientQuery == true)
+            val unresolved = pending.copy(phase = WaterPhase.RECONCILING,
+                stopTrigger = if (auto && physical && billPending) WaterStopTrigger.DEVICE_PHYSICAL_BUTTON else pending.stopTrigger)
+            if (unresolved != session) save(unresolved)
             val reason = failure?.reason ?: when {
                 failure == null || failure.error is DomainError.ParseFailure -> WaterRecoveryReason.FIELD_MISMATCH
                 failure.error == DomainError.Timeout || failure.error == DomainError.NetworkUnavailable -> WaterRecoveryReason.QUERY_FAILED
@@ -262,7 +423,8 @@ class WaterSessionController(
             diagnostics?.record("QuzhiWater", "pending_${reason?.name?.lowercase() ?: "unconfirmed"}", DiagnosticLogLevel.WARN)
             screen.value = WaterSessionUiState.ReconcilingUnsettled(
                 unresolved, failure?.error ?: DomainError.ParseFailure("回执与当前订单不匹配"),
-                reason, failure?.canBindOrder == true, failure?.canArchive == true && reason.allowsUnmatchedArchive
+                reason, failure?.canBindOrder == true, failure?.canArchive == true && reason.allowsUnmatchedArchive,
+                isAutoReconciling = auto
             )
         } else {
             save(next)

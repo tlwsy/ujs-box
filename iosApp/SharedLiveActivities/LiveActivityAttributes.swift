@@ -28,6 +28,8 @@ struct WaterLiveActivityAttributes: ActivityAttributes, Sendable {
         var isUnsettledWarning: Bool
         var isSettled: Bool
         var stopTriggerLabel: String?
+        var isSettling: Bool = false
+        var frozenDurationText: String? = nil
     }
 
     var orderId: String

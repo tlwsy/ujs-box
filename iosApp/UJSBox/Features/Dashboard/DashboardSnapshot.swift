@@ -115,6 +115,7 @@ final class DashboardSnapshot {
 
     struct WaterActivity {
         let title: String
+        let subtitle: String
         let order: WaterSessionSnapshot
         let warning: Bool
     }
@@ -122,11 +123,49 @@ final class DashboardSnapshot {
     var waterActivity: WaterActivity? {
         guard let water else { return nil }
         switch onEnum(of: water) {
-        case .starting(let value): return WaterActivity(title: "正在开水", order: value.session, warning: false)
-        case .dispensing(let value): return WaterActivity(title: "出水中", order: value.session, warning: false)
-        case .stoppingConfirming(let value): return WaterActivity(title: "停水结算确认中", order: value.session, warning: true)
-        case .reconcilingUnsettled(let value): return WaterActivity(title: "未结算 · 待核对", order: value.session, warning: true)
-        case .blePermissionNeeded(let value): return WaterActivity(title: "弱网 · 待授权核对", order: value.session, warning: true)
+        case .starting(let value):
+            return WaterActivity(
+                title: "正在开水",
+                subtitle: "进入控水页查看进度，或直接按机身停止键。",
+                order: value.session,
+                warning: false
+            )
+        case .dispensing(let value):
+            return WaterActivity(
+                title: "出水中",
+                subtitle: "进入控水页停水，或直接按机身停止键。",
+                order: value.session,
+                warning: false
+            )
+        case .stoppingConfirming(let value):
+            return WaterActivity(
+                title: "结算中…",
+                subtitle: "正在自动核对消费账单，完成后自动刷新。",
+                order: value.session,
+                warning: false
+            )
+        case .reconcilingUnsettled(let value):
+            if value.isAutoReconciling {
+                return WaterActivity(
+                    title: "结算中…",
+                    subtitle: "正在自动核对消费账单，完成后自动刷新。",
+                    order: value.session,
+                    warning: false
+                )
+            }
+            return WaterActivity(
+                title: "未结算 · 待核对",
+                subtitle: "请进入控水页核对订单，以设备或云端回执为准。",
+                order: value.session,
+                warning: true
+            )
+        case .blePermissionNeeded(let value):
+            return WaterActivity(
+                title: "弱网 · 待授权核对",
+                subtitle: "请进入控水页核对订单，以设备或云端回执为准。",
+                order: value.session,
+                warning: true
+            )
         case .loading, .idle, .settled, .error, .maintenance: return nil
         }
     }

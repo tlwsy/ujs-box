@@ -37,7 +37,8 @@ sealed interface WaterSessionUiState {
     data class ReconcilingUnsettled(
         val session: WaterSessionSnapshot, val error: DomainError?,
         val reason: WaterRecoveryReason? = null, val canBindOrder: Boolean = false,
-        val canArchive: Boolean = false, val archiveConfirmationRequested: Boolean = false
+        val canArchive: Boolean = false, val archiveConfirmationRequested: Boolean = false,
+        val isAutoReconciling: Boolean = false
     ) : WaterSessionUiState
     data class Settled(val session: WaterSessionSnapshot) : WaterSessionUiState
     data class BlePermissionNeeded(val session: WaterSessionSnapshot, val reason: DomainError) : WaterSessionUiState

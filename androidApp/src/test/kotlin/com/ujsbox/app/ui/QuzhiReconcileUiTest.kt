@@ -269,4 +269,197 @@ class QuzhiReconcileUiTest {
             cache.close()
         }
     }
+
+    @Test
+    fun normalDispensingHidesTechnicalDetailsAndAutoSettlesAfterStop() {
+        val nowMs = System.currentTimeMillis()
+        val startDate = chinaFormatter.format(Instant.ofEpochMilli(nowMs))
+        val vendorOrderNo = "202612250001"
+        val isDispensing = AtomicBoolean(false)
+        val settleLookups = AtomicInteger(0)
+
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also { UjsBoxCache.Schema.create(it) }
+        val cache = NamespacedCacheStore(driver)
+        val secure = InMemorySecureStorage().also(::seedAccount)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val client = HttpClient(MockEngine { req ->
+            val data = when (req.url.encodedPath) {
+                "/order/tcpDevice/downRate/rateOrder", "/order/tcpDevice/query/downRateResult" -> {
+                    isDispensing.set(true)
+                    """{"orderNo":"$vendorOrderNo","snCode":"SN123456","accountId":"fixture-acc","projectId":"fixture-proj"}"""
+                }
+                "/order/tcpDevice/closeOrder", "/order/tcpDevice/closeOrder/result/query" -> {
+                    isDispensing.set(false)
+                    "null"
+                }
+                "/order/tcpDevice/query/rateOrder/using" -> if (isDispensing.get()) {
+                    """{"snCode":"SN123456","orderNo":"$vendorOrderNo","isOwner":true,"state":1,"consumeMoney":40}"""
+                } else {
+                    """{"snCode":"SN123456","orderNo":null,"isOwner":true,"state":0}"""
+                }
+                "/order/consumeOrder/result/query" -> {
+                    val count = settleLookups.incrementAndGet()
+                    if (count == 1) {
+                        """{"orderNo":"$vendorOrderNo","deviceSnCode":"SN123456","orderAccountId":"fixture-acc","projectId":"fixture-proj","consumeMoney":null,"consumeDate":"$startDate"}"""
+                    } else {
+                        """{"orderNo":"$vendorOrderNo","deviceSnCode":"SN123456","orderAccountId":"fixture-acc","projectId":"fixture-proj","consumeMoney":260,"consumeDate":"$startDate","useTime":35}"""
+                    }
+                }
+                "/order/query/account/bill/list" -> if (settleLookups.get() >= 2) {
+                    """[{"consumeBillDTO":{"orderNo":"$vendorOrderNo","deviceSnCode":"SN123456","consumeMoney":"0.26","consumeDate":"$startDate","useTime":35}}]"""
+                } else {
+                    "[]"
+                }
+                else -> error("Unexpected path: ${req.url.encodedPath}")
+            }
+            respond("""{"success":true,"data":$data}""")
+        })
+
+        try {
+            cache.write(StorageNamespace.QUZHI, "devices", """[{"deviceId":"SN123456","name":"1号饮水机"}]""")
+            val api = QzxyCloudClient(IsolatedHttpClient(NetworkNamespace.QUZHI, client, ConstantCookiesStorage()))
+            val accounts = QuzhiAccountRepository(api, secure, cache)
+            val diagnostics = DiagnosticLogStore()
+            val gateway = QuzhiWaterGateway(api, accounts, cache, diagnostics = diagnostics)
+            val entry = QuzhiModuleEntry(RemoteConfigStore())
+            val controller = WaterSessionController(
+                cache, entry, StubBleClient(BleState.Ready), gateway, scope, accounts, diagnostics,
+            )
+            val vm = QuzhiViewModel(controller, entry)
+
+            composeRule.setContent {
+                UjsBoxTheme(darkTheme = false, dynamicColor = false) {
+                    QuzhiWaterPane(
+                        viewModel = vm,
+                        scanOnEntry = false,
+                        onScanConsumed = {},
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // Idle hides verbose channel explanation; saved device opens with a clean primary button.
+            waitForText("开启出水")
+            composeRule.onNodeWithText("4G 云端主通道").assertDoesNotExist()
+            composeRule.onNodeWithText("开启出水").performClick()
+
+            // Active dispensing screen surfaces status, compact channel indicator, metrics, and primary stop button while collapsing details.
+            waitForText("正在出水")
+            composeRule.onNodeWithText("1号饮水机").assertIsDisplayed()
+            composeRule.onNodeWithText("在线").assertIsDisplayed()
+            composeRule.onNodeWithText("停水").assertIsDisplayed()
+            composeRule.onNodeWithText("4G 云端主通道").assertDoesNotExist()
+            composeRule.onNodeWithText("SN123456").assertDoesNotExist()
+
+            // Expanding secondary details reveals channel & device serial on demand.
+            composeRule.onNodeWithText("更多详情与操作").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("4G 云端主通道").assertIsDisplayed()
+            composeRule.onNodeWithText("SN123456").assertIsDisplayed()
+
+            // Stopping enters calm settling and automatically refreshes to Settled without any manual reconcile tap.
+            composeRule.onNodeWithText("停水").performClick()
+            waitForText("结算中…")
+            composeRule.onNodeWithText("未结算 · 请核对订单").assertDoesNotExist()
+            composeRule.onNodeWithText("立即核对未结算订单").assertDoesNotExist()
+
+            waitForText("已结算 · ¥0.26", substring = true)
+            composeRule.onAllNodesWithText("已结算 · ¥0.26", substring = true).onFirst().assertIsDisplayed()
+            composeRule.onNodeWithText("00:35").assertIsDisplayed()
+            composeRule.onNodeWithText("已收到停水回执，结算完成").assertIsDisplayed()
+        } finally {
+            scope.cancel()
+            client.close()
+            cache.close()
+        }
+    }
+
+    @Test
+    fun settlementAnomalyExpandsDiagnosticDetailsAndSupportsManualRetry() {
+        val nowMs = System.currentTimeMillis()
+        val startDate = chinaFormatter.format(Instant.ofEpochMilli(nowMs))
+        val vendorOrderNo = "202612250002"
+        val isDispensing = AtomicBoolean(false)
+        val returnMismatch = AtomicBoolean(true)
+
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also { UjsBoxCache.Schema.create(it) }
+        val cache = NamespacedCacheStore(driver)
+        val secure = InMemorySecureStorage().also(::seedAccount)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val client = HttpClient(MockEngine { req ->
+            val data = when (req.url.encodedPath) {
+                "/order/tcpDevice/downRate/rateOrder", "/order/tcpDevice/query/downRateResult" -> {
+                    isDispensing.set(true)
+                    """{"orderNo":"$vendorOrderNo","snCode":"SN654321","accountId":"fixture-acc","projectId":"fixture-proj"}"""
+                }
+                "/order/tcpDevice/closeOrder", "/order/tcpDevice/closeOrder/result/query" -> {
+                    isDispensing.set(false)
+                    "null"
+                }
+                "/order/tcpDevice/query/rateOrder/using" -> if (isDispensing.get()) {
+                    """{"snCode":"SN654321","orderNo":"$vendorOrderNo","isOwner":true,"state":1,"consumeMoney":20}"""
+                } else {
+                    """{"snCode":"SN654321","orderNo":null,"isOwner":true,"state":0}"""
+                }
+                "/order/consumeOrder/result/query" -> if (returnMismatch.get()) {
+                    """{"orderNo":"$vendorOrderNo","deviceSnCode":"SN654321","orderAccountId":"wrong-acc","projectId":"fixture-proj","consumeMoney":150,"consumeDate":"$startDate","useTime":20}"""
+                } else {
+                    """{"orderNo":"$vendorOrderNo","deviceSnCode":"SN654321","orderAccountId":"fixture-acc","projectId":"fixture-proj","consumeMoney":150,"consumeDate":"$startDate","useTime":20}"""
+                }
+                "/order/query/account/bill/list" -> if (returnMismatch.get()) {
+                    "[]"
+                } else {
+                    """[{"consumeBillDTO":{"orderNo":"$vendorOrderNo","deviceSnCode":"SN654321","consumeMoney":"0.15","consumeDate":"$startDate","useTime":20}}]"""
+                }
+                else -> error("Unexpected path: ${req.url.encodedPath}")
+            }
+            respond("""{"success":true,"data":$data}""")
+        })
+
+        try {
+            cache.write(StorageNamespace.QUZHI, "devices", """[{"deviceId":"SN654321","name":"3号饮水机"}]""")
+            val api = QzxyCloudClient(IsolatedHttpClient(NetworkNamespace.QUZHI, client, ConstantCookiesStorage()))
+            val accounts = QuzhiAccountRepository(api, secure, cache)
+            val diagnostics = DiagnosticLogStore()
+            val gateway = QuzhiWaterGateway(api, accounts, cache, diagnostics = diagnostics)
+            val entry = QuzhiModuleEntry(RemoteConfigStore())
+            val controller = WaterSessionController(
+                cache, entry, StubBleClient(BleState.Ready), gateway, scope, accounts, diagnostics,
+            )
+            val vm = QuzhiViewModel(controller, entry)
+
+            composeRule.setContent {
+                UjsBoxTheme(darkTheme = false, dynamicColor = false) {
+                    QuzhiWaterPane(
+                        viewModel = vm,
+                        scanOnEntry = false,
+                        onScanConsumed = {},
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            waitForText("开启出水")
+            composeRule.onNodeWithText("开启出水").performClick()
+            waitForText("正在出水")
+
+            // Stopping hits a receipt mismatch -> immediately expands full diagnostics and manual reconcile action.
+            composeRule.onNodeWithText("停水").performClick()
+            waitForText("未结算 · 请核对订单")
+            composeRule.onNodeWithText(WaterRecoveryReason.FIELD_MISMATCH.message).assertIsDisplayed()
+            composeRule.onNodeWithText("3号饮水机 · SN654321").assertIsDisplayed()
+            composeRule.onNodeWithText("立即核对未结算订单").assertIsDisplayed()
+
+            // Manual retry recovers and settles once the authoritative receipt matches.
+            returnMismatch.set(false)
+            composeRule.onNodeWithText("立即核对未结算订单").performClick()
+            waitForText("已结算 · ¥0.15", substring = true)
+            composeRule.onAllNodesWithText("已结算 · ¥0.15", substring = true).onFirst().assertIsDisplayed()
+            composeRule.onNodeWithText("00:20").assertIsDisplayed()
+        } finally {
+            scope.cancel()
+            client.close()
+            cache.close()
+        }
+    }
 }

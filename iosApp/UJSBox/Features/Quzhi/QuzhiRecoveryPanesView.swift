@@ -256,27 +256,44 @@ struct QuzhiSettledPaneView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: UjsSpacing.lg) {
-                QuzhiChannelHeaderCard(
-                    channel: waterSession.channel,
-                    statusText: "已结算 · \(QuzhiFormatters.formatCharge(waterSession.chargeFen))（\(QuzhiPresentation.stopTriggerTitle(waterSession.stopTrigger))）",
-                    deviceId: waterSession.deviceId,
-                    deviceName: waterSession.deviceName,
-                    elapsedSeconds: waterSession.elapsedSeconds,
-                    chargeFen: waterSession.chargeFen
-                )
+                VStack(alignment: .leading, spacing: UjsSpacing.lg) {
+                    HStack(alignment: .top, spacing: UjsSpacing.sm) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.title2)
+                            .foregroundStyle(UjsSemanticColors.successTint)
+                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                            Text("已结算 · \(QuzhiFormatters.formatCharge(waterSession.chargeFen))（\(QuzhiPresentation.stopTriggerTitle(waterSession.stopTrigger))）")
+                                .font(.headline)
+                                .monospacedDigit()
+                            Text(waterSession.chargeFen == 0 ? "已确认停水回执，本次费用 ¥0.00" : "已收到停水回执，结算完成")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
 
-                VStack(alignment: .leading, spacing: UjsSpacing.sm) {
-                    Label(
-                        waterSession.chargeFen == 0 ? "已确认停水回执，本次费用 ¥0.00" : "已确认权威回执并完成结算",
-                        systemImage: "checkmark.seal.fill"
-                    )
-                    .font(.headline)
-                    .foregroundStyle(UjsSemanticColors.successTint)
-                    Text("订单号：\(QuzhiFormatters.maskOrderId(waterSession.orderId))")
-                        .font(.subheadline)
-                        .monospacedDigit()
-                        .privacySensitive()
-                        .foregroundStyle(.secondary)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: UjsSpacing.xxxl) {
+                            settledDuration
+                            settledCharge
+                        }
+                        .fixedSize()
+                        VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                            settledDuration
+                            settledCharge
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                        Text(waterSession.deviceName.isEmpty ? "设备 \(waterSession.deviceId)" : "\(waterSession.deviceName) · \(waterSession.deviceId)")
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Text("订单号：\(QuzhiFormatters.maskOrderId(waterSession.orderId))")
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .privacySensitive()
+                            .foregroundStyle(.secondary)
+                    }
                     if waterSession.chargeFen == 0 {
                         Button(action: onRecheckBill) {
                             Text("再次核对账单")
@@ -287,7 +304,7 @@ struct QuzhiSettledPaneView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(UjsSpacing.lg)
+                .padding(UjsSpacing.xl)
                 .background(
                     UjsSemanticColors.successTint.opacity(0.14),
                     in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
@@ -317,6 +334,28 @@ struct QuzhiSettledPaneView: View {
                 .padding(.horizontal, UjsSpacing.lg)
                 .padding(.vertical, UjsSpacing.sm)
             }
+        }
+    }
+
+    private var settledDuration: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+            Text("使用时长")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(QuzhiFormatters.formatDuration(waterSession.elapsedSeconds))
+                .font(.title.bold())
+                .monospacedDigit()
+        }
+    }
+
+    private var settledCharge: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+            Text("结算金额")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(QuzhiFormatters.formatCharge(waterSession.chargeFen))
+                .font(.title.bold())
+                .monospacedDigit()
         }
     }
 }

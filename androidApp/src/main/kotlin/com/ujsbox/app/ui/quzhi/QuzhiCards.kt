@@ -1,5 +1,6 @@
 package com.ujsbox.app.ui.quzhi
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -27,8 +29,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,19 +59,24 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun WaterOrderNotice(viewModel: QuzhiViewModel, onOpen: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val label = when (state) {
-        is WaterSessionUiState.Starting -> "饮水机正在启动"
-        is WaterSessionUiState.Dispensing -> "饮水机正在出水，可按机身停止键结束"
-        is WaterSessionUiState.StoppingConfirming -> "停水结算确认中"
-        is WaterSessionUiState.ReconcilingUnsettled -> "饮水订单尚未结算，请核对"
-        is WaterSessionUiState.BlePermissionNeeded -> "弱网兜底需要处理蓝牙权限"
+    val (label, warning) = when (val current = state) {
+        is WaterSessionUiState.Starting -> "饮水机正在启动" to false
+        is WaterSessionUiState.Dispensing -> "饮水机正在出水，点击返回控制" to false
+        is WaterSessionUiState.StoppingConfirming -> "饮水结算中…" to false
+        is WaterSessionUiState.ReconcilingUnsettled -> if (current.isAutoReconciling) {
+            "饮水结算中…" to false
+        } else {
+            "饮水订单尚未结算，请核对" to true
+        }
+        is WaterSessionUiState.BlePermissionNeeded -> "弱网兜底需要处理蓝牙权限" to true
         else -> return
     }
+    val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onOpen,
         shape = UjsRadius.cardShape,
-        color = MaterialTheme.colorScheme.errorContainer,
-        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        color = if (warning) colors.errorContainer else colors.primaryContainer,
+        contentColor = if (warning) colors.onErrorContainer else colors.onPrimaryContainer,
         modifier = Modifier.padding(horizontal = UjsSpacing.lg).fillMaxWidth().heightIn(min = UjsTouchTarget.waterPrimary),
     ) {
         Row(
@@ -75,7 +84,7 @@ internal fun WaterOrderNotice(viewModel: QuzhiViewModel, onOpen: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
         ) {
-            Icon(painterResource(R.drawable.ic_warning), null)
+            Icon(painterResource(if (warning) R.drawable.ic_warning else R.drawable.ic_water_drop), null)
             Text(label, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelLarge)
             Icon(painterResource(R.drawable.ic_chevron_right), "返回控水页")
         }
@@ -115,7 +124,7 @@ internal fun QuzhiAccountCard(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "使用绑定手机号通过短信验证码或密码登录，凭据与校内身份隔离。",
+                                text = "登录后即可扫码开启饮水机。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -172,12 +181,12 @@ internal fun QuzhiAccountCard(
                             verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
                         ) {
                             Text(
-                                text = "已登录趣智账号",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                text = "趣智余额",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                text = accountState.balanceText?.let { "余额 ¥$it" } ?: "刷新查看余额",
+                                text = accountState.balanceText?.let { "¥$it" } ?: "刷新查看余额",
                                 style = MaterialTheme.typography.titleLarge.tabularNumbers(),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -265,7 +274,7 @@ internal fun ChannelStatusBanner(
                             Modifier.size(UjsSpacing.xl),
                             tint = colors.primary,
                         )
-                        Text(if (cloud) "4G 云端主通道" else "BLE 弱网兜底", style = MaterialTheme.typography.labelLarge)
+                        Text(channelLabel(session?.channel ?: WaterChannel.CLOUD_4G), style = MaterialTheme.typography.labelLarge)
                     }
                 }
                 Text(
@@ -301,10 +310,17 @@ internal fun ChannelStatusBanner(
 }
 
 @Composable
-private fun WaterMetric(label: String, value: String) {
+internal fun WaterMetric(label: String, value: String, prominent: Boolean = false) {
     Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
-        Text(label, style = MaterialTheme.typography.labelMedium)
-        Text(value, style = MaterialTheme.typography.headlineMedium.tabularNumbers())
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = (if (prominent) MaterialTheme.typography.displaySmall else MaterialTheme.typography.headlineMedium).tabularNumbers(),
+        )
     }
 }
 
@@ -336,10 +352,29 @@ internal fun ActiveWaterSessionCard(
     primaryLabel: String,
     primaryEnabled: Boolean,
     isStopPrimary: Boolean,
+    isStarting: Boolean = false,
+    tickLiveDuration: Boolean = false,
     onPrimaryClick: () -> Unit,
     onSecondarySyncClick: () -> Unit,
     onSwitchBleClick: (() -> Unit)?,
 ) {
+    var showDetails by rememberSaveable(session.orderId) { mutableStateOf(false) }
+    var nowMillis by remember(session.orderId, session.startedAtEpochMillis) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(tickLiveDuration, session.orderId, session.startedAtEpochMillis) {
+        if (!tickLiveDuration || session.startedAtEpochMillis <= 0L) return@LaunchedEffect
+        while (true) {
+            nowMillis = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+    val displayedSeconds = if (tickLiveDuration) {
+        liveElapsedSeconds(session, nowMillis)
+    } else {
+        session.elapsedSeconds.coerceAtLeast(0L)
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -348,22 +383,94 @@ internal fun ActiveWaterSessionCard(
                 .padding(UjsSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
         ) {
-            ChannelStatusBanner(
-                statusText = bannerTitle,
-                session = session,
-            )
-
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 shape = UjsRadius.cardShape,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    text = statusNote,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(UjsSpacing.lg),
-                )
+                Column(
+                    modifier = Modifier.padding(UjsSpacing.xl),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.lg),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_water_drop),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(UjsSpacing.xxl),
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                                Text(
+                                    text = bannerTitle,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                )
+                                Text(
+                                    text = formatDeviceTitle(session),
+                                    style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        WaterChannelBadge(channel = session.channel)
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xxxl),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+                    ) {
+                        WaterMetric("已用时长", formatDuration(displayedSeconds), prominent = true)
+                        WaterMetric("当前费用", formatCharge(session.chargeFen), prominent = true)
+                    }
+
+                    if (isStarting) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+
+                    Text(
+                        text = statusNote,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            WaterSecondaryDetailsCard(
+                title = "更多详情与操作",
+                expanded = showDetails,
+                onToggle = { showDetails = !showDetails },
+                session = session,
+            ) {
+                OutlinedButton(
+                    onClick = onSecondarySyncClick,
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("已按机身停止键？立即同步")
+                }
+
+                if (onSwitchBleClick != null && session.channel == WaterChannel.CLOUD_4G) {
+                    TextButton(
+                        onClick = onSwitchBleClick,
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Text("弱网切至蓝牙兜底通道")
+                    }
+                }
             }
         }
 
@@ -396,29 +503,208 @@ internal fun ActiveWaterSessionCard(
                     .fillMaxWidth()
                     .heightIn(min = UjsTouchTarget.waterPrimary),
             ) {
-                Text(if (tapped) "正在提交…" else primaryLabel, style = MaterialTheme.typography.titleMedium)
+                Text(if (tapped) "正在停水…" else primaryLabel, style = MaterialTheme.typography.titleMedium)
             }
+        }
+    }
+}
 
+@Composable
+internal fun QuzhiSettlingPane(
+    session: WaterSessionSnapshot,
+    onManualReconcile: () -> Unit,
+) {
+    var showDetails by rememberSaveable(session.orderId) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(UjsSpacing.lg),
+        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = UjsRadius.cardShape,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(UjsSpacing.xl),
+                verticalArrangement = Arrangement.spacedBy(UjsSpacing.lg),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_water_drop),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(UjsSpacing.xxl),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                            Text(
+                                text = "结算中…",
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            )
+                            Text(
+                                text = formatDeviceTitle(session),
+                                style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    WaterChannelBadge(channel = session.channel)
+                }
+
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xxxl),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+                ) {
+                    WaterMetric("已用时长", formatDuration(session.elapsedSeconds))
+                    WaterMetric(
+                        label = "结算费用",
+                        value = if (session.chargeFen > 0L) formatCharge(session.chargeFen) else "核算中",
+                    )
+                }
+
+                Text(
+                    text = "正在自动核对消费账单，完成后将自动刷新。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        WaterSecondaryDetailsCard(
+            title = "查看订单详情",
+            expanded = showDetails,
+            onToggle = { showDetails = !showDetails },
+            session = session,
+        ) {
             OutlinedButton(
-                onClick = onSecondarySyncClick,
+                onClick = onManualReconcile,
                 shape = UjsRadius.capsuleShape,
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = UjsTouchTarget.minimum),
             ) {
-                Text("已按机身停止键 · 同步状态")
+                Text("立即刷新核对")
             }
+        }
+    }
+}
 
-            if (onSwitchBleClick != null && session.channel == WaterChannel.CLOUD_4G) {
-                TextButton(
-                    onClick = onSwitchBleClick,
+@Composable
+private fun WaterSecondaryDetailsCard(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    session: WaterSessionSnapshot,
+    actions: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = UjsRadius.cardShape,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                onClick = onToggle,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Row(
                     modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        .fillMaxWidth()
+                        .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("弱网时切至蓝牙兜底通道")
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Icon(
+                        painter = painterResource(if (expanded) R.drawable.ic_expand_less else R.drawable.ic_expand_more),
+                        contentDescription = if (expanded) "收起详情" else "展开详情",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = UjsSpacing.lg, end = UjsSpacing.lg, bottom = UjsSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                ) {
+                    HorizontalDivider()
+                    DetailMetaRow("通信通道", channelLabel(session.channel))
+                    DetailMetaRow("设备编号", session.deviceId)
+                    DetailMetaRow("订单编号", maskOrderId(session.orderId))
+                    actions()
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WaterChannelBadge(channel: WaterChannel) {
+    val isBle = channel == WaterChannel.BLE_FALLBACK
+    Surface(
+        shape = UjsRadius.capsuleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+        ) {
+            Icon(
+                painter = painterResource(if (isBle) R.drawable.ic_bluetooth else R.drawable.ic_cloud),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(UjsSpacing.lg),
+            )
+            Text(
+                text = if (isBle) "BLE 兜底" else "在线",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailMetaRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }

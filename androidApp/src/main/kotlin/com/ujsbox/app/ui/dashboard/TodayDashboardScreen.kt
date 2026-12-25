@@ -184,7 +184,8 @@ internal fun TodayDashboardScreen(
     }
 
     val list = rememberLazyListState()
-    val warning = session is WaterSessionUiState.ReconcilingUnsettled || session is WaterSessionUiState.BlePermissionNeeded
+    val warning = (session is WaterSessionUiState.ReconcilingUnsettled && !(session as WaterSessionUiState.ReconcilingUnsettled).isAutoReconciling) ||
+        session is WaterSessionUiState.BlePermissionNeeded
     LaunchedEffect(warning) { if (warning) list.scrollToItem(0) }
     val activeLaundry = (devices as? PangguaiUiState.Content)?.devices.takeIf { linkedLaundry }.orEmpty()
         .filter { it.reminder != null || it.canFollow }.sortedByDescending { it.reminder != null }

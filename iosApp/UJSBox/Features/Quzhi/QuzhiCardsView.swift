@@ -35,9 +35,9 @@ struct QuzhiAccountSummaryCard: View {
                 case .signedIn(let signedIn):
                     HStack {
                         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                            Text("已登录趣智账号")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.tint)
+                            Text("趣智余额")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                             Text(signedIn.balanceText.map { "¥\($0)" } ?? "刷新查看余额")
                                 .font(.title3.bold())
                                 .privacySensitive()
@@ -95,7 +95,7 @@ struct QuzhiAccountSummaryCard: View {
             VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                 Text("趣智账号未登录")
                     .font(.subheadline.weight(.semibold))
-                Text("使用绑定手机号通过短信验证码或密码登录，凭据与校内身份隔离。")
+                Text("登录后即可扫码开启饮水机。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -138,14 +138,14 @@ struct QuzhiChannelHeaderCard: View {
 
     private var duration: some View {
         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-            Text("出水时长").font(.caption).foregroundStyle(.secondary)
+            Text("使用时长").font(.caption).foregroundStyle(.secondary)
             Text(QuzhiFormatters.formatDuration(elapsedSeconds)).font(.largeTitle.bold()).monospacedDigit()
         }
     }
 
     private var charge: some View {
         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-            Text("用水费用").font(.caption).foregroundStyle(.secondary)
+            Text("当前计费").font(.caption).foregroundStyle(.secondary)
             Text(QuzhiFormatters.formatCharge(chargeFen)).font(.title.bold()).monospacedDigit()
         }
     }
@@ -170,11 +170,14 @@ struct QuzhiChannelHeaderCard: View {
 struct QuzhiActiveWaterView: View {
     @Namespace private var controls
     @State private var stopSubmitted = false
+    @State private var showDetails = false
     let session: WaterSessionSnapshot
     let title: String
     let note: String
     let primaryTitle: String
     let primaryEnabled: Bool
+    var isStarting: Bool = false
+    var tickLiveDuration: Bool = false
     let onPrimary: () -> Void
     let onSyncDeviceStop: () -> Void
     let onSwitchBle: (() -> Void)?
@@ -182,64 +185,126 @@ struct QuzhiActiveWaterView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: UjsSpacing.lg) {
-                QuzhiChannelHeaderCard(
-                    channel: session.channel,
-                    statusText: "\(title) · 订单 \(QuzhiFormatters.maskOrderId(session.orderId))",
-                    deviceId: session.deviceId,
-                    deviceName: session.deviceName,
-                    elapsedSeconds: session.elapsedSeconds,
-                    chargeFen: session.chargeFen
+                VStack(alignment: .leading, spacing: UjsSpacing.lg) {
+                    HStack(alignment: .center, spacing: UjsSpacing.sm) {
+                        Image(systemName: "drop.fill")
+                            .font(.title2)
+                            .foregroundStyle(.tint)
+                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                            Text(title)
+                                .font(.title2.bold())
+                            Text(QuzhiPresentation.deviceTitle(session))
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        QuzhiCompactChannelBadge(channel: session.channel)
+                    }
+
+                    if tickLiveDuration && session.startedAtEpochMillis > 0 {
+                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                            metricsRow(elapsed: QuzhiPresentation.liveElapsedSeconds(session, at: context.date))
+                        }
+                    } else {
+                        metricsRow(elapsed: session.elapsedSeconds)
+                    }
+
+                    if isStarting {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    Text(note)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(UjsSpacing.xl)
+                .background(
+                    UjsSemanticColors.surfaceSecondary,
+                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
                 )
 
-                VStack(alignment: .leading, spacing: UjsSpacing.md) {
-                    Text(note)
-                        .font(.body)
-                        .foregroundStyle(.secondary)
+                QuzhiSecondaryDetailsCard(
+                    title: "更多详情与操作",
+                    isExpanded: $showDetails,
+                    session: session
+                ) {
+                    Button(action: onSyncDeviceStop) {
+                        Text("已按机身停止键？立即同步")
+                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
 
                     if let onSwitchBle, !isBle(session.channel) {
                         Button(action: onSwitchBle) {
-                            Text("弱网时切至蓝牙兜底通道")
+                            Text("弱网切至蓝牙兜底通道")
                                 .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                         }
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(UjsSpacing.lg)
-                .background(
-                    UjsSemanticColors.surfaceSecondary,
-                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                )
             }
             .padding(UjsSpacing.lg)
         }
         .ujsBottomBar {
             UjsGlassContainer(spacing: UjsSpacing.sm) {
-                VStack(spacing: UjsSpacing.sm) {
-                    Button {
-                        guard primaryEnabled, !stopSubmitted else { return }
-                        stopSubmitted = true
-                        onPrimary()
-                    } label: {
-                        Text(stopSubmitted ? "停水结算确认中…" : primaryTitle)
-                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
-                    }
-                    .ujsGlassButton(prominent: true, tint: UjsSemanticColors.dangerTint)
-                    .disabled(!primaryEnabled || stopSubmitted)
-                    .onChange(of: primaryEnabled) { _, _ in stopSubmitted = false }
-                    .ujsGlassEffectID("stop", in: controls)
-
-                    Button(action: onSyncDeviceStop) {
-                        Text("已按机身停止键 · 同步状态")
-                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
-                    }
-                    .ujsGlassButton(prominent: false)
-                    .ujsGlassEffectID("sync", in: controls)
+                Button {
+                    guard primaryEnabled, !stopSubmitted else { return }
+                    stopSubmitted = true
+                    onPrimary()
+                } label: {
+                    Text(stopSubmitted ? "正在停水…" : primaryTitle)
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
                 }
+                .ujsGlassButton(prominent: true, tint: UjsSemanticColors.dangerTint)
+                .disabled(!primaryEnabled || stopSubmitted)
+                .onChange(of: primaryEnabled) { _, _ in stopSubmitted = false }
+                .ujsGlassEffectID("stop", in: controls)
                 .padding(.horizontal, UjsSpacing.lg)
                 .padding(.vertical, UjsSpacing.sm)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func metricsRow(elapsed: Int64) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: UjsSpacing.xxxl) {
+                durationMetric(elapsed)
+                chargeMetric
+            }
+            .fixedSize()
+            VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                durationMetric(elapsed)
+                chargeMetric
+            }
+        }
+    }
+
+    private func durationMetric(_ elapsed: Int64) -> some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+            Text("已用时长")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(QuzhiFormatters.formatDuration(elapsed))
+                .font(.largeTitle.bold())
+                .monospacedDigit()
+        }
+    }
+
+    private var chargeMetric: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+            Text("当前费用")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(QuzhiFormatters.formatCharge(session.chargeFen))
+                .font(.largeTitle.bold())
+                .monospacedDigit()
         }
     }
 
@@ -248,5 +313,148 @@ struct QuzhiActiveWaterView: View {
         case .bleFallback: return true
         default: return false
         }
+    }
+}
+
+struct QuzhiSettlingPaneView: View {
+    let session: WaterSessionSnapshot
+    let onManualReconcile: () -> Void
+    @State private var showDetails = false
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: UjsSpacing.lg) {
+                VStack(alignment: .leading, spacing: UjsSpacing.lg) {
+                    HStack(alignment: .center, spacing: UjsSpacing.md) {
+                        ProgressView()
+                            .controlSize(.regular)
+                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                            Text("结算中…")
+                                .font(.title2.bold())
+                            Text(QuzhiPresentation.deviceTitle(session))
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        QuzhiCompactChannelBadge(channel: session.channel)
+                    }
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: UjsSpacing.xxxl) {
+                            settlingDuration
+                            settlingCharge
+                        }
+                        .fixedSize()
+                        VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                            settlingDuration
+                            settlingCharge
+                        }
+                    }
+
+                    Text("正在自动核对消费账单，完成后将自动刷新。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(UjsSpacing.xl)
+                .background(
+                    UjsSemanticColors.surfaceSecondary,
+                    in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                )
+
+                QuzhiSecondaryDetailsCard(
+                    title: "查看订单详情",
+                    isExpanded: $showDetails,
+                    session: session
+                ) {
+                    Button(action: onManualReconcile) {
+                        Text("立即刷新核对")
+                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                }
+            }
+            .padding(UjsSpacing.lg)
+        }
+    }
+
+    private var settlingDuration: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+            Text("已用时长")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(QuzhiFormatters.formatDuration(session.elapsedSeconds))
+                .font(.title.bold())
+                .monospacedDigit()
+        }
+    }
+
+    private var settlingCharge: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+            Text("结算费用")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(session.chargeFen > 0 ? QuzhiFormatters.formatCharge(session.chargeFen) : "核算中")
+                .font(.title.bold())
+                .monospacedDigit()
+        }
+    }
+}
+
+private struct QuzhiCompactChannelBadge: View {
+    let channel: WaterChannel
+
+    private var isBle: Bool {
+        switch channel {
+        case .bleFallback: return true
+        default: return false
+        }
+    }
+
+    var body: some View {
+        Label(
+            isBle ? "BLE 兜底" : "在线",
+            systemImage: isBle ? "antenna.radiowaves.left.and.right" : "cloud.fill"
+        )
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, UjsSpacing.md)
+        .padding(.vertical, UjsSpacing.xs)
+        .background(UjsSemanticColors.surfaceTertiary, in: Capsule())
+    }
+}
+
+private struct QuzhiSecondaryDetailsCard<Actions: View>: View {
+    let title: String
+    @Binding var isExpanded: Bool
+    let session: WaterSessionSnapshot
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        DisclosureGroup(title, isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                Divider()
+                LabeledContent("通信通道", value: QuzhiPresentation.channelTitle(session.channel))
+                    .font(.footnote)
+                LabeledContent("设备编号", value: session.deviceId)
+                    .font(.footnote)
+                    .monospacedDigit()
+                LabeledContent("订单编号", value: QuzhiFormatters.maskOrderId(session.orderId))
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .privacySensitive()
+                actions()
+                    .padding(.top, UjsSpacing.xs)
+            }
+            .padding(.top, UjsSpacing.sm)
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(UjsSpacing.lg)
+        .background(
+            UjsSemanticColors.surfaceSecondary,
+            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+        )
     }
 }

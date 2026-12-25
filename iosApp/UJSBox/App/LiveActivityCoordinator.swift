@@ -180,15 +180,45 @@ final class LiveActivityCoordinator {
     func syncWaterState(_ uiState: WaterSessionUiState) {
         switch onEnum(of: uiState) {
         case .starting(let value):
-            upsertWaterActivity(session: value.session, phaseLabel: "开启水阀中", isWarning: false, isSettled: false)
+            upsertWaterActivity(
+                session: value.session,
+                phaseLabel: "开启水阀中",
+                isWarning: false,
+                isSettling: false,
+                isSettled: false
+            )
         case .dispensing(let value):
-            upsertWaterActivity(session: value.session, phaseLabel: "正在出水", isWarning: false, isSettled: false)
+            upsertWaterActivity(
+                session: value.session,
+                phaseLabel: "正在出水",
+                isWarning: false,
+                isSettling: false,
+                isSettled: false
+            )
         case .stoppingConfirming(let value):
-            upsertWaterActivity(session: value.session, phaseLabel: "停水确认中", isWarning: false, isSettled: false)
+            upsertWaterActivity(
+                session: value.session,
+                phaseLabel: "结算中",
+                isWarning: false,
+                isSettling: true,
+                isSettled: false
+            )
         case .reconcilingUnsettled(let value):
-            upsertWaterActivity(session: value.session, phaseLabel: "待核对订单", isWarning: true, isSettled: false)
+            upsertWaterActivity(
+                session: value.session,
+                phaseLabel: value.isAutoReconciling ? "结算中" : "待核对订单",
+                isWarning: !value.isAutoReconciling,
+                isSettling: value.isAutoReconciling,
+                isSettled: false
+            )
         case .blePermissionNeeded(let value):
-            upsertWaterActivity(session: value.session, phaseLabel: "弱网待授权", isWarning: true, isSettled: false)
+            upsertWaterActivity(
+                session: value.session,
+                phaseLabel: "弱网待授权",
+                isWarning: true,
+                isSettling: false,
+                isSettled: false
+            )
         case .settled(let value):
             settleWaterActivity(session: value.session)
         case .idle, .maintenance:
@@ -206,6 +236,7 @@ final class LiveActivityCoordinator {
         session: WaterSessionSnapshot,
         phaseLabel: String,
         isWarning: Bool,
+        isSettling: Bool,
         isSettled: Bool
     ) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
@@ -217,6 +248,7 @@ final class LiveActivityCoordinator {
             waterStartDates[orderId] = computed
             return computed
         }()
+        let frozenDuration = (isSettling || isWarning) ? formatWaterDurationSeconds(session.elapsedSeconds) : nil
         let state = WaterLiveActivityAttributes.ContentState(
             deviceId: session.deviceId,
             channelLabel: waterChannelLabel(session.channel),
@@ -225,7 +257,9 @@ final class LiveActivityCoordinator {
             chargeText: formatChargeFen(session.chargeFen),
             isUnsettledWarning: isWarning,
             isSettled: isSettled,
-            stopTriggerLabel: nil
+            stopTriggerLabel: nil,
+            isSettling: isSettling,
+            frozenDurationText: frozenDuration
         )
         guard lastWaterStates[orderId] != state else { return }
         lastWaterStates[orderId] = state
@@ -254,7 +288,9 @@ final class LiveActivityCoordinator {
             chargeText: formatChargeFen(session.chargeFen),
             isUnsettledWarning: false,
             isSettled: true,
-            stopTriggerLabel: stopTriggerLabel(session.stopTrigger)
+            stopTriggerLabel: stopTriggerLabel(session.stopTrigger),
+            isSettling: false,
+            frozenDurationText: formatWaterDurationSeconds(session.elapsedSeconds)
         )
         let dismissAt = Date().addingTimeInterval(30)
 
@@ -418,6 +454,11 @@ final class LiveActivityCoordinator {
     private func formatChargeFen(_ chargeFen: Int64) -> String {
         let safe = max(0, chargeFen)
         return String(format: "¥%lld.%02lld", safe / 100, safe % 100)
+    }
+
+    private func formatWaterDurationSeconds(_ seconds: Int64) -> String {
+        let safe = max(0, seconds)
+        return String(format: "%02lld:%02lld", safe / 60, safe % 60)
     }
 
     private static func currentClockText() -> String {

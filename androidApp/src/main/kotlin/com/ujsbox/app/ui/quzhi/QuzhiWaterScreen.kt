@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -151,11 +152,12 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
 
         is WaterSessionUiState.Starting -> ActiveWaterSessionCard(
             session = current.session,
-            bannerTitle = "正在启动饮水机",
-            statusNote = "正在等待设备确认。若已出水，可直接按机身停止键结束。",
+            bannerTitle = "正在启动…",
+            statusNote = "正在等待设备响应，也可直接按机身停止键结束。",
             primaryLabel = "正在启动…",
             primaryEnabled = false,
             isStopPrimary = true,
+            isStarting = true,
             onPrimaryClick = {},
             onSecondarySyncClick = { viewModel.onEvent(WaterSessionUiEvent.SyncDeviceStop) },
             onSwitchBleClick = { viewModel.onEvent(WaterSessionUiEvent.SwitchToBleFallback) },
@@ -164,32 +166,33 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
         is WaterSessionUiState.Dispensing -> ActiveWaterSessionCard(
             session = current.session,
             bannerTitle = "正在出水",
-            statusNote = "可在此点击停水，或直接按机身停止键结束。若在机身按停止键，可点击同步或等待状态回执。",
-            primaryLabel = "点击停水结算",
+            statusNote = "点击下方停水，或直接按机身停止键结束。",
+            primaryLabel = "停水",
             primaryEnabled = true,
             isStopPrimary = true,
+            tickLiveDuration = true,
             onPrimaryClick = { viewModel.onEvent(WaterSessionUiEvent.Stop) },
             onSecondarySyncClick = { viewModel.onEvent(WaterSessionUiEvent.SyncDeviceStop) },
             onSwitchBleClick = { viewModel.onEvent(WaterSessionUiEvent.SwitchToBleFallback) },
         )
 
-        is WaterSessionUiState.StoppingConfirming -> ActiveWaterSessionCard(
+        is WaterSessionUiState.StoppingConfirming -> QuzhiSettlingPane(
             session = current.session,
-            bannerTitle = "停水结算确认中",
-            statusNote = "正在等待云端或设备确认。若仍有水流，请按机身停止键。结算前请勿重复开启。",
-            primaryLabel = "结算确认中…",
-            primaryEnabled = false,
-            isStopPrimary = true,
-            onPrimaryClick = {},
-            onSecondarySyncClick = { viewModel.onEvent(WaterSessionUiEvent.SyncDeviceStop) },
-            onSwitchBleClick = null,
+            onManualReconcile = { viewModel.onEvent(WaterSessionUiEvent.Reconcile) },
         )
 
-        is WaterSessionUiState.ReconcilingUnsettled -> QuzhiReconcilingPane(
-            state = current,
-            onOpenLogin = { showLoginSheet = true },
-            onEvent = viewModel::onEvent,
-        )
+        is WaterSessionUiState.ReconcilingUnsettled -> if (current.isAutoReconciling) {
+            QuzhiSettlingPane(
+                session = current.session,
+                onManualReconcile = { viewModel.onEvent(WaterSessionUiEvent.Reconcile) },
+            )
+        } else {
+            QuzhiReconcilingPane(
+                state = current,
+                onOpenLogin = { showLoginSheet = true },
+                onEvent = viewModel::onEvent,
+            )
+        }
 
         is WaterSessionUiState.BlePermissionNeeded -> QuzhiBlePermissionPane(
             state = current,
@@ -348,80 +351,118 @@ private fun QuzhiSettledPane(
         )
     }
     val semantic = LocalUjsSemanticColors.current
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(UjsSpacing.lg),
-        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
-    ) {
-        ChannelStatusBanner(
-            statusText = "已结算 · ${formatCharge(state.session.chargeFen)}（${stopTriggerLabel(state.session.stopTrigger)}）",
-            session = state.session,
-        )
-
-        Surface(
-            color = semantic.successContainer,
-            contentColor = semantic.onSuccessContainer,
-            shape = UjsRadius.cardShape,
-            modifier = Modifier.fillMaxWidth(),
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(UjsSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
         ) {
-            Column(
-                modifier = Modifier.padding(UjsSpacing.lg),
-                verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+            Surface(
+                color = semantic.successContainer,
+                contentColor = semantic.onSuccessContainer,
+                shape = UjsRadius.cardShape,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                Column(
+                    modifier = Modifier.padding(UjsSpacing.xl),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.lg),
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_check_circle),
-                        contentDescription = null,
-                        modifier = Modifier.size(UjsSpacing.xxl),
-                    )
-                    Text(
-                        text = if (state.session.chargeFen == 0L) {
-                            "已确认停水回执，本次费用 ¥0.00"
-                        } else {
-                            "已收到停水回执，结算完成"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                }
-                Text(
-                    text = "订单号：${maskOrderId(state.session.orderId)}",
-                    style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
-                )
-                if (state.session.chargeFen == 0L) {
-                    OutlinedButton(
-                        onClick = { onEvent(WaterSessionUiEvent.Reconcile) },
-                        shape = UjsRadius.capsuleShape,
-                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
                     ) {
-                        Text("再次核对账单")
+                        Icon(
+                            painter = painterResource(R.drawable.ic_check_circle),
+                            contentDescription = null,
+                            modifier = Modifier.size(UjsSpacing.xxl),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                            Text(
+                                text = "已结算 · ${formatCharge(state.session.chargeFen)}（${stopTriggerLabel(state.session.stopTrigger)}）",
+                                style = MaterialTheme.typography.titleMedium.tabularNumbers(),
+                            )
+                            Text(
+                                text = if (state.session.chargeFen == 0L) {
+                                    "已确认停水回执，本次费用 ¥0.00"
+                                } else {
+                                    "已收到停水回执，结算完成"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xxxl),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                            Text("使用时长", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                text = formatDuration(state.session.elapsedSeconds),
+                                style = MaterialTheme.typography.headlineMedium.tabularNumbers(),
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                            Text("结算金额", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                text = formatCharge(state.session.chargeFen),
+                                style = MaterialTheme.typography.headlineMedium.tabularNumbers(),
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                        Text(
+                            text = if (state.session.deviceName.isNotBlank()) {
+                                "${state.session.deviceName} · ${state.session.deviceId}"
+                            } else {
+                                "设备 ${state.session.deviceId}"
+                            },
+                            style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                        )
+                        Text(
+                            text = "订单号：${maskOrderId(state.session.orderId)}",
+                            style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                        )
+                    }
+
+                    if (state.session.chargeFen == 0L) {
+                        OutlinedButton(
+                            onClick = { onEvent(WaterSessionUiEvent.Reconcile) },
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text("再次核对账单")
+                        }
                     }
                 }
             }
         }
 
-        Button(
-            onClick = { confirmRestart = true },
-            shape = UjsRadius.capsuleShape,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = UjsTouchTarget.waterPrimary),
-        ) {
-            Text("再次使用当前设备")
-        }
+        WaterWetHandDock {
+            Button(
+                onClick = { confirmRestart = true },
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = UjsTouchTarget.waterPrimary),
+            ) {
+                Text("再次使用当前设备")
+            }
 
-        OutlinedButton(
-            onClick = { onEvent(WaterSessionUiEvent.DismissSettled) },
-            shape = UjsRadius.capsuleShape,
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = UjsTouchTarget.minimum),
-        ) {
-            Text("返回设备列表")
+            OutlinedButton(
+                onClick = { onEvent(WaterSessionUiEvent.DismissSettled) },
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text("返回设备列表")
+            }
         }
     }
 }

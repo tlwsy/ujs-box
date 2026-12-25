@@ -21,6 +21,28 @@ enum QuzhiFormatters {
 }
 
 enum QuzhiPresentation {
+    private static let maxLiveDisplaySeconds: Int64 = 2 * 60 * 60
+
+    static func deviceTitle(_ session: WaterSessionSnapshot) -> String {
+        let trimmed = session.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "设备 \(session.deviceId)" : trimmed
+    }
+
+    static func channelTitle(_ channel: WaterChannel) -> String {
+        switch channel {
+        case .bleFallback: return "BLE 弱网兜底"
+        default: return "4G 云端主通道"
+        }
+    }
+
+    static func liveElapsedSeconds(_ session: WaterSessionSnapshot, at date: Date) -> Int64 {
+        let base = max(0, session.elapsedSeconds)
+        guard session.startedAtEpochMillis > 0 else { return base }
+        let nowMillis = Int64(date.timeIntervalSince1970 * 1000.0)
+        let derived = min(maxLiveDisplaySeconds, max(0, (nowMillis - session.startedAtEpochMillis) / 1000))
+        return max(base, derived)
+    }
+
     static func stopTriggerTitle(_ trigger: WaterStopTrigger) -> String {
         switch trigger {
         case .appButton: return "App 按钮停水"

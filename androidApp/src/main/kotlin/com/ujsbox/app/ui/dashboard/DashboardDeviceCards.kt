@@ -29,20 +29,24 @@ internal fun WaterActivity(state: WaterSessionUiState, warning: Boolean, onOpen:
     val (session, status) = when (state) {
         is WaterSessionUiState.Starting -> state.session to "正在启动"
         is WaterSessionUiState.Dispensing -> state.session to "出水中"
-        is WaterSessionUiState.StoppingConfirming -> state.session to "停水结算确认中"
-        is WaterSessionUiState.ReconcilingUnsettled -> state.session to "订单未结算，请核对"
+        is WaterSessionUiState.StoppingConfirming -> state.session to "结算中…"
+        is WaterSessionUiState.ReconcilingUnsettled -> state.session to if (state.isAutoReconciling) "结算中…" else "订单未结算，请核对"
         is WaterSessionUiState.BlePermissionNeeded -> state.session to "蓝牙兜底需要处理"
         else -> return
     }
-    val channel = if (session.channel == WaterChannel.CLOUD_4G) "4G 云端" else "BLE 弱网兜底"
+    val deviceLine = buildString {
+        if (session.channel == WaterChannel.BLE_FALLBACK) append("BLE 弱网兜底 · ")
+        append(session.deviceName.ifBlank { "设备 ${session.deviceId}" })
+    }
     DashboardCardView("趣智饮水 · $status", R.drawable.ic_water_drop, onOpen, warning) {
         Text("${formatDuration(session.elapsedSeconds)} · ${formatCharge(session.chargeFen)}",
             style = MaterialTheme.typography.headlineSmall.tabularNumbers())
-        Text("$channel · 设备 ${session.deviceId}", style = MaterialTheme.typography.bodyMedium.tabularNumbers())
-        Text(when (state) {
-            is WaterSessionUiState.BlePermissionNeeded -> state.reason.toReadableMessage()
-            is WaterSessionUiState.ReconcilingUnsettled -> "进入控水页核对订单，等待结算回执。"
-            is WaterSessionUiState.StoppingConfirming -> "等待设备或云端确认，请勿重复操作。"
+        Text(deviceLine, style = MaterialTheme.typography.bodyMedium.tabularNumbers())
+        Text(when {
+            state is WaterSessionUiState.BlePermissionNeeded -> state.reason.toReadableMessage()
+            state is WaterSessionUiState.ReconcilingUnsettled && !state.isAutoReconciling -> "进入控水页核对订单，等待结算回执。"
+            state is WaterSessionUiState.StoppingConfirming || (state is WaterSessionUiState.ReconcilingUnsettled && state.isAutoReconciling) ->
+                "正在自动核对消费账单，完成后自动刷新。"
             else -> "进入控制页停水，或按设备机身停止键。"
         }, style = MaterialTheme.typography.bodySmall)
     }

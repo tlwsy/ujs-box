@@ -20,14 +20,6 @@ struct QuzhiIdlePaneView: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: UjsSpacing.lg) {
-                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                    Label("4G 云端控水", systemImage: "cloud.fill")
-                        .font(.title2.bold())
-                    Text("正常联网无需蓝牙。弱网时可切换至蓝牙核对订单。")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
                 QuzhiAccountSummaryCard(
                     accountState: accountState,
                     onOpenLogin: onOpenLogin,
@@ -35,16 +27,73 @@ struct QuzhiIdlePaneView: View {
                     onSignOut: onSignOut
                 )
 
-                VStack(alignment: .leading, spacing: UjsSpacing.md) {
-                    Button {
-                        onHaptic()
-                        onOpenQrScanner()
-                    } label: {
-                        Label("扫码绑定饮水机", systemImage: "qrcode.viewfinder")
-                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
+                ForEach(devices, id: \.deviceId) { device in
+                    VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                                Text(device.name)
+                                    .font(.headline)
+                                Text(device.deviceId)
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                onRemoveSavedDevice(device.deviceId)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                            }
+                            .accessibilityLabel("删除已保存设备")
+                        }
+
+                        Button {
+                            onRequestStartDevice(device.deviceId)
+                        } label: {
+                            Text("开启出水")
+                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
+                    .padding(UjsSpacing.lg)
+                    .background(
+                        UjsSemanticColors.surfaceSecondary,
+                        in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                    if devices.isEmpty {
+                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                            Text("扫码开启饮水")
+                                .font(.headline)
+                            Text("对准饮水机机身二维码，绑定后即可一键出水。")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Button {
+                            onHaptic()
+                            onOpenQrScanner()
+                        } label: {
+                            Label("扫码绑定饮水机", systemImage: "qrcode.viewfinder")
+                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                    } else {
+                        Button {
+                            onHaptic()
+                            onOpenQrScanner()
+                        } label: {
+                            Label("扫码绑定饮水机", systemImage: "qrcode.viewfinder")
+                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                    }
 
                     DisclosureGroup("其他绑定方式", isExpanded: $showManualTools) {
                         VStack(alignment: .leading, spacing: UjsSpacing.md) {
@@ -122,59 +171,6 @@ struct QuzhiIdlePaneView: View {
                     UjsSemanticColors.surfaceSecondary,
                     in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
                 )
-
-                if devices.isEmpty {
-                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                        Label("暂无已保存饮水设备", systemImage: "drop")
-                            .font(.headline)
-                        Text("登录趣智账号后，扫描机身二维码绑定设备，再核对设备编号并开启出水。")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(UjsSpacing.lg)
-                    .background(
-                        UjsSemanticColors.surfaceSecondary,
-                        in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                    )
-                }
-
-                ForEach(devices, id: \.deviceId) { device in
-                    VStack(alignment: .leading, spacing: UjsSpacing.md) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                                Text(device.name)
-                                    .font(.headline)
-                                Text("设备编号：\(device.deviceId)")
-                                    .font(.subheadline)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button(role: .destructive) {
-                                onRemoveSavedDevice(device.deviceId)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
-                            }
-                            .accessibilityLabel("删除已保存设备")
-                        }
-
-                        Button {
-                            onRequestStartDevice(device.deviceId)
-                        } label: {
-                            Text("开启出水（4G 主通道）")
-                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                    }
-                    .padding(UjsSpacing.lg)
-                    .background(
-                        UjsSemanticColors.surfaceSecondary,
-                        in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                    )
-                }
             }
             .padding(UjsSpacing.lg)
         }

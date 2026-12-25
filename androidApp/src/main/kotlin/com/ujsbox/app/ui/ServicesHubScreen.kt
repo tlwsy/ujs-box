@@ -130,11 +130,11 @@ internal fun serviceBadges(
                 if (badge != null) put("card", badge)
             }
         }
-        when (session) {
+        when (val currentWater = session) {
             is WaterSessionUiState.Starting -> put("water", "启动中")
             is WaterSessionUiState.Dispensing -> put("water", "出水中")
             is WaterSessionUiState.StoppingConfirming -> put("water", "结算中")
-            is WaterSessionUiState.ReconcilingUnsettled -> put("water", "待核对")
+            is WaterSessionUiState.ReconcilingUnsettled -> put("water", if (currentWater.isAutoReconciling) "结算中" else "待核对")
             is WaterSessionUiState.BlePermissionNeeded -> put("water", "检查蓝牙")
             is WaterSessionUiState.Maintenance -> put("water", "维护中")
             else -> Unit

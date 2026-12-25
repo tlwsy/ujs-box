@@ -73,12 +73,6 @@ internal fun QuzhiIdlePane(
         contentPadding = PaddingValues(UjsSpacing.lg),
         verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
     ) {
-        item(key = "quzhi-channel-banner") {
-            ChannelStatusBanner(
-                statusText = "正常联网时无需开启蓝牙",
-            )
-        }
-
         item(key = "quzhi-account-card") {
             QuzhiAccountCard(
                 accountState = accountState,
@@ -86,6 +80,70 @@ internal fun QuzhiIdlePane(
                 onRefreshAccount = { onEvent(WaterSessionUiEvent.RefreshAccount) },
                 onSignOut = { onEvent(WaterSessionUiEvent.SignOut) },
             )
+        }
+
+        if (state.devices.isNotEmpty()) {
+            items(state.devices, key = { it.deviceId }) { device ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = UjsRadius.cardShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(UjsSpacing.lg),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                            ) {
+                                Text(
+                                    text = device.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = device.deviceId,
+                                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = { onEvent(WaterSessionUiEvent.RemoveSavedDevice(device.deviceId)) },
+                                modifier = Modifier.defaultMinSize(
+                                    minWidth = UjsTouchTarget.minimum,
+                                    minHeight = UjsTouchTarget.minimum,
+                                ),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_delete),
+                                    contentDescription = stringResource(R.string.cd_delete_device),
+                                )
+                            }
+                        }
+                        Button(
+                            enabled = startingDevice == null,
+                            onClick = {
+                                if (startingDevice == null) {
+                                    startingDevice = device.deviceId
+                                    onEvent(WaterSessionUiEvent.Start(device.deviceId))
+                                }
+                            },
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = UjsTouchTarget.waterPrimary),
+                        ) {
+                            Text(if (startingDevice == device.deviceId) "正在启动…" else "开启出水")
+                        }
+                    }
+                }
+            }
         }
 
         item(key = "quzhi-scanner-card") {
@@ -98,29 +156,57 @@ internal fun QuzhiIdlePane(
                     modifier = Modifier.padding(UjsSpacing.lg),
                     verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
                 ) {
-                    Text(
-                        text = "扫码绑定饮水机",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-
-                    Button(
-                        onClick = onOpenQrScanner,
-                        shape = UjsRadius.capsuleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = UjsTouchTarget.waterPrimary),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_qr_code_scanner),
-                                contentDescription = stringResource(R.string.cd_scan_qr),
-                                modifier = Modifier.size(UjsSpacing.xl),
+                    if (state.devices.isEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                            Text(
+                                text = "扫码开启饮水",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
-                            Text("扫码绑定饮水机")
+                            Text(
+                                text = "对准饮水机机身二维码，绑定后即可一键出水。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Button(
+                            onClick = onOpenQrScanner,
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = UjsTouchTarget.waterPrimary),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_qr_code_scanner),
+                                    contentDescription = stringResource(R.string.cd_scan_qr),
+                                    modifier = Modifier.size(UjsSpacing.xl),
+                                )
+                                Text("扫码绑定饮水机")
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onOpenQrScanner,
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_qr_code_scanner),
+                                    contentDescription = stringResource(R.string.cd_scan_qr),
+                                    modifier = Modifier.size(UjsSpacing.xl),
+                                )
+                                Text("扫码绑定饮水机")
+                            }
                         }
                     }
 
@@ -130,7 +216,7 @@ internal fun QuzhiIdlePane(
                             .align(Alignment.End)
                             .defaultMinSize(minHeight = UjsTouchTarget.minimum),
                     ) {
-                        Text(if (showManualTools) "收起手动与蓝牙工具" else "手动输入 MAC 或蓝牙检索")
+                        Text(if (showManualTools) "收起其他绑定方式" else "手动输入 MAC 或蓝牙检索")
                     }
 
                     if (showManualTools) {
@@ -233,94 +319,6 @@ internal fun QuzhiIdlePane(
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (state.devices.isEmpty()) {
-            item(key = "quzhi-empty-devices") {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = UjsRadius.cardShape,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(UjsSpacing.lg),
-                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
-                    ) {
-                        Text(
-                            text = "暂无已保存饮水设备",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "使用步骤：① 短信或密码登录趣智账号 → ② 点击「扫码绑定饮水机」扫描机身二维码 → ③ 点击设备卡片「开启出水」（4G 主通道直控，弱网可切 BLE）。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        } else {
-            items(state.devices, key = { it.deviceId }) { device ->
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = UjsRadius.cardShape,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(UjsSpacing.lg),
-                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
-                            ) {
-                                Text(
-                                    text = device.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = "设备编号：${device.deviceId}",
-                                    style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            IconButton(
-                                onClick = { onEvent(WaterSessionUiEvent.RemoveSavedDevice(device.deviceId)) },
-                                modifier = Modifier.defaultMinSize(
-                                    minWidth = UjsTouchTarget.minimum,
-                                    minHeight = UjsTouchTarget.minimum,
-                                ),
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_delete),
-                                    contentDescription = stringResource(R.string.cd_delete_device),
-                                )
-                            }
-                        }
-                        Button(
-                            enabled = startingDevice == null,
-                            onClick = {
-                                if (startingDevice == null) {
-                                    startingDevice = device.deviceId
-                                    onEvent(WaterSessionUiEvent.Start(device.deviceId))
-                                }
-                            },
-                            shape = UjsRadius.capsuleShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = UjsTouchTarget.waterPrimary),
-                        ) {
-                            Text(if (startingDevice == device.deviceId) "正在启动…" else "开启出水（4G 主通道）")
                         }
                     }
                 }
