@@ -4,6 +4,11 @@ import com.ujsbox.core.common.*
 import com.ujsbox.core.network.SecureCookiesStorage
 import com.ujsbox.core.storage.*
 import io.ktor.http.*
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.*
@@ -21,6 +26,8 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     private val mode = MutableStateFlow(CampusNetworkMode.AUTO)
     private class Verification(val route: CampusNetworkMode)
     private val verifiedSession = MutableStateFlow<Verification?>(null)
+    internal var renewalClock: TimeSource = TimeSource.Monotonic
+    private var nextRefresh: TimeMark? = null
     // Keep AUTO's transport fallback for direct sessions. Gateway cookies never apply to direct requests.
     override val sessionRoute: CampusNetworkMode get() = if (mode.value == CampusNetworkMode.AUTO &&
         verifiedSession.value?.route == CampusNetworkMode.WEBVPN) CampusNetworkMode.WEBVPN else mode.value
@@ -66,16 +73,29 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         ui.value = CampusAuthUiState.SigningIn(id, mode.value)
         val pending = challenge?.takeIf { it.id == id && !captchaCode.isNullOrBlank() }
         challenge = null
+        val result = if (pending == null) newLogin(rememberAccount) {
+            passwordLogin(id, password, null, null, ignoreVpnConflict)
+        } else passwordLogin(id, password, pending, captchaCode, ignoreVpnConflict)
+        if (result.form != null) {
+            showChallenge(id, result.page, result.form)
+            return@action
+        }
+        storage.write(ns, "sessionStudentId", id)
+        if (rememberAccount) storage.write(ns, "savedStudentId", id) else storage.delete(ns, "savedStudentId")
+        authenticated(id, route(result.page))
+    }
+
+    private class LoginResult(val page: CampusResponse, val form: CasLoginForm?)
+    private suspend fun passwordLogin(id: String, password: String, pending: Challenge?, captchaCode: String?,
+        ignoreVpnConflict: Boolean): LoginResult {
         val page: CampusResponse
         val form: CasLoginForm
         if (pending == null) {
-            // A new account must never inherit a previous account's SSO session.
-            clearTransientAuth(rememberAccount, forgetCacheScope = false)
             page = http.get(loginUrl, mode.value, ignoreVpnConflict).checked()
             http.casPage(page)
             form = CasLoginFormParser.parse(page.body) ?: protocolFailure()
             val needs = form.sliderCaptchaRequired || form.captchaRequired || needsCaptcha(page, id, ignoreVpnConflict)
-            if (needs) { showChallenge(id, page, form); return@action }
+            if (needs) return LoginResult(page, form)
         } else { page = pending.page; form = pending.form }
         val route = route(page)
         val original = http.casPage(page)
@@ -90,18 +110,25 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         val message = CasLoginFormParser.errorMessage(result.body).orEmpty()
         val newForm = CasLoginFormParser.parse(result.body)
         if (newForm?.sliderCaptchaRequired == true || message.contains("验证码") || message.contains("captcha", true) || (newForm?.captchaRequired == true && message.isEmpty())) {
-            showChallenge(id, result.checked(), newForm ?: protocolFailure()); return@action
+            return LoginResult(result.checked(), newForm ?: protocolFailure())
         }
         if (message.contains("锁") || message.contains("lock", true)) throw CampusFailure(DomainError.AuthExpired("账户已锁定，请联系学校统一认证服务"))
         if (message.isNotEmpty() || result.statusCode in listOf(401,403) || newForm != null)
             throw CampusFailure(DomainError.AuthExpired("学号或密码错误，或认证未通过"))
         result.checked()
         if (!hasGrant(page.finalUrl) && !http.isServiceLanding(result, page.finalUrl)) protocolFailure()
-        storage.write(ns, "sessionStudentId", id)
-        if (rememberAccount) storage.write(ns, "savedStudentId", id) else storage.delete(ns, "savedStudentId")
-        authenticated(id, route)
+        return LoginResult(page, null)
     }
-    private suspend fun clearTransientAuth(rememberAccount: Boolean, forgetCacheScope: Boolean) {
+    // A new login starts with an empty jar, but a failed preflight must not discard
+    // an existing session. Drop ownership before publishing the replacement cookies.
+    private suspend fun <T> newLogin(rememberAccount: Boolean, prepare: suspend () -> T): T =
+        cookies.withCookieTransaction(commitIf = { true }) {
+            cookies.clear()
+            val result = prepare()
+            clearTransientAuth(rememberAccount, forgetCacheScope = false, clearCookies = false)
+            result
+        }
+    private suspend fun clearTransientAuth(rememberAccount: Boolean, forgetCacheScope: Boolean, clearCookies: Boolean = true) {
         monitor.reset()
         challenge = null
         session.value = CampusAuthSessionState.SignedOut
@@ -113,7 +140,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         storage.delete(ns, "privateCacheScope")
         if (forgetCacheScope) forgetScope() else retainLegacyOwner()
         storage.delete(ns, "sessionStudentId")
-        cookies.clear()
+        if (clearCookies) cookies.clear()
         if (!rememberAccount) storage.delete(ns, "savedStudentId")
     }
 
@@ -125,11 +152,14 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     }
 
     override suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean) = action("打开网页认证") {
-        clearTransientAuth(rememberAccount, forgetCacheScope = false)
         val id = studentId.trim()
         ui.value = CampusAuthUiState.SigningIn(id, mode.value)
-        val page = http.get(webLoginServiceUrl, mode.value, ignoreVpnConflict).checked()
-        http.casPage(page)
+        val page = newLogin(rememberAccount) {
+            http.get(webLoginServiceUrl, mode.value, ignoreVpnConflict).checked().also {
+                http.casPage(it)
+                if (!it.requiresLogin) protocolFailure()
+            }
+        }
         ui.value = CampusAuthUiState.WebLoginRequired(id, mode.value, page.finalUrl, page.viaWebVpn,
             "请在江苏大学官方统一身份认证页面完成登录与滑动验证。")
         diagnostics?.record("CampusAuth", "网页认证已打开")
@@ -148,7 +178,6 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
 
     override suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean,
         landingUrl: String, capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean) = action {
-        clearTransientAuth(rememberAccount, forgetCacheScope = false)
         val id = studentId.trim()
         ui.value = CampusAuthUiState.SigningIn(id, mode.value)
         var verified = false
@@ -156,10 +185,12 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
             if (landingUrl.isNotBlank()) try { validateCampusTarget(landingUrl, http.urlRewriter) }
             catch (_: IllegalArgumentException) { throw CampusFailure(DomainError.ParseFailure("网页认证地址无效")) }
             val imported = capturedCookies.map(::validateCookie)
-            imported.forEach { (url, cookie) -> cookies.importCookie(url, cookie) }
             val route = if (viaWebVpn || mode.value == CampusNetworkMode.WEBVPN) CampusNetworkMode.WEBVPN else CampusNetworkMode.CAMPUS_DIRECT
-            if (imported.isEmpty() || verifySession(route, ignoreVpnConflict) != SessionCheck.VALID) {
-                throw CampusFailure(DomainError.AuthExpired("未检测到有效的校内认证会话，请在网页完成滑动验证并登录后重试"))
+            newLogin(rememberAccount) {
+                imported.forEach { (url, cookie) -> cookies.importCookie(url, cookie) }
+                if (imported.isEmpty() || checkCasResponse(route, ignoreVpnConflict) != SessionCheck.VALID) {
+                    throw CampusFailure(DomainError.AuthExpired("未检测到有效的校内认证会话，请在网页完成滑动验证并登录后重试"))
+                }
             }
             val resolvedId = id.ifEmpty { ANONYMOUS_WEB_LABEL }
             storage.write(ns, "sessionStudentId", resolvedId)
@@ -170,13 +201,13 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         } finally {
             if (!verified) withContext(NonCancellable) {
                 diagnostics?.record("CampusAuth", "网页认证未完成", DiagnosticLogLevel.WARN)
-                clearTransientAuth(rememberAccount, forgetCacheScope = false)
+                if (storage.read(ns, "sessionStudentId") == null) cookies.clear()
             }
         }
     }
 
     override fun cancelWebLogin() = runBlocking { action {
-        if (session.value != CampusAuthSessionState.Authenticated) {
+        if (session.value != CampusAuthSessionState.Authenticated && storage.read(ns, "sessionStudentId") == null) {
             challenge = null
             cookies.clear()
             ui.value = CampusAuthUiState.SignedOut(savedStudentId(), mode.value, null)
@@ -246,29 +277,67 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         verifiedSession.value = Verification(route)
         session.value = CampusAuthSessionState.Authenticated
         ui.value = CampusAuthUiState.Authenticated(id, mode.value)
-        monitor.verified(route)
+        val remaining = monitor.verified(route)
+        val interval = remaining?.let { (it / 2).milliseconds.coerceIn(15.seconds, 30.minutes) } ?: 30.minutes
+        nextRefresh = renewalClock.markNow() + interval
+    }
+    // Foreground maintenance shares the auth lock, but never replaces an interactive
+    // error, cancels a login, or grants access based on a cached profile alone.
+    internal suspend fun refreshIfDue(): Long = mutex.withLock {
+        fun waitMillis() = nextRefresh?.let { (-it.elapsedNow()).inWholeMilliseconds.coerceIn(1_000L, 60_000L) }
+            ?: 60_000L
+        if (session.value != CampusAuthSessionState.Authenticated || ui.value !is CampusAuthUiState.Authenticated)
+            return@withLock 60_000L
+        if (nextRefresh?.hasPassedNow() != true) return@withLock waitMillis()
+        nextRefresh = renewalClock.markNow() + 5.minutes
+        try {
+            monitor.observeFailures { restoreLocked(maintenance = true) }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // The monitor publishes the sanitized failure. Keep the last verified UI
+            // and retry later, without changing offline access or prompting for a login.
+            diagnostics?.record("CampusAuth", "前台会话校验未完成", DiagnosticLogLevel.WARN)
+        }
+        waitMillis()
     }
     private enum class SessionCheck { VALID, EXPIRED, UNRECOGNIZED }
-    private suspend fun verifySession(route: CampusNetworkMode, ignoreVpnConflict: Boolean): SessionCheck {
+    private suspend fun verifySession(route: CampusNetworkMode, ignoreVpnConflict: Boolean): SessionCheck =
+        cookies.withCookieTransaction(commitIf = { it == SessionCheck.VALID }) {
+            checkCasResponse(route, ignoreVpnConflict)
+        }
+
+    private suspend fun checkCasResponse(route: CampusNetworkMode, ignoreVpnConflict: Boolean): SessionCheck {
         val cas = http.loginAddress(webLoginServiceUrl, route)
-        val previousGrants = cookies.get(cas).filter { it.name.equals("CASTGC", true) }.map { it.value }.toSet()
+        // A longer legacy WebKit path would send a stale import before a renewed
+        // server grant. Stage cleanup before the first hop and commit only on success.
+        if (route == CampusNetworkMode.CAMPUS_DIRECT) cookies.discardSupersededImports(cas, "CASTGC")
         val page = http.get(webLoginServiceUrl, route, ignoreVpnConflict)
         // A service error, a maintenance page or an unfamiliar redirect is not a CAS rejection.
-        if (page.needsAuthentication && http.casLoginAddress(page) != null) return SessionCheck.EXPIRED
+        // A password field alone can belong to a captive portal. A gateway 401 may be
+        // issued by WebVPN itself. Only the original probe can reject this CAS session.
+        val form = CasLoginFormParser.parse(page.body)
+        if (page.needsAuthentication && page.finalUrl == page.requestUrl && http.casLoginAddress(page) != null &&
+            (page.statusCode == 401 && !page.viaWebVpn && page.body.isBlank() ||
+                form != null && form.execution.isNotBlank() && (form.pwdEncryptSalt.isNotBlank() || form.sliderCaptchaRequired)))
+            return SessionCheck.EXPIRED
         page.checked()
-        if (page.requiresLogin || CasLoginFormParser.parse(page.body) != null || CasLoginFormParser.errorMessage(page.body) != null)
+        if (page.requiresLogin || form != null || CasLoginFormParser.errorMessage(page.body) != null)
             return SessionCheck.UNRECOGNIZED
-        val freshGrant = cookies.get(cas).any { it.name.equals("CASTGC", true) && it.value.isNotBlank() && it.value !in previousGrants }
-        if (!freshGrant && !http.isCasSuccessPage(page) && !http.isServiceLanding(page, webLoginServiceUrl))
+        if (!http.isCasSuccessPage(page) && !http.isServiceLanding(page, webLoginServiceUrl))
             return SessionCheck.UNRECOGNIZED
-        // A restored jar may already contain both WebKit's /cas/ import and a server
-        // grant at /cas. After validation, retire the import even without a rotation.
+        // This redirect chain may itself have issued a matching server grant.
         if (route == CampusNetworkMode.CAMPUS_DIRECT) {
             cookies.discardSupersededImports(cas, "CASTGC")
         }
         return SessionCheck.VALID
     }
-    override suspend fun restoreSession() = action("恢复认证") { restoreLocked() }
+    override suspend fun restoreSession() {
+        val previous = verifiedSession.value
+        action("恢复认证") {
+            if (previous === verifiedSession.value) restoreLocked()
+        }
+    }
     override suspend fun restoreSessionIgnoringVpnConflict() = action("恢复认证") { restoreLocked(true) }
     override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) {
         val previous = verifiedSession.value
@@ -282,7 +351,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
                 throw CampusFailure(DomainError.AuthExpired("登录已过期，请重新认证"))
         }
     }
-    private suspend fun restoreLocked(ignoreVpnConflict: Boolean = false) {
+    private suspend fun restoreLocked(ignoreVpnConflict: Boolean = false, maintenance: Boolean = false) {
         challenge = null
         val id = storage.read(ns, "sessionStudentId")
         if (id != null) {
@@ -293,7 +362,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
                 .sortedByDescending { it == verifiedSession.value?.route }
             val confirmed = try { confirmRoute(routes, ignoreVpnConflict) }
             catch (failure: CampusFailure) {
-                offline.value = routes.isNotEmpty() && privateScope.value != null &&
+                if (!maintenance) offline.value = routes.isNotEmpty() && privateScope.value != null &&
                     (failure.error == DomainError.NetworkUnavailable || failure.error == DomainError.Timeout)
                 throw failure
             }
@@ -315,9 +384,10 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
             monitor.expired(rejectedByCas = routes.isNotEmpty())
             storage.delete(ns, "sessionStudentId"); cookies.clear()
             session.value = CampusAuthSessionState.Expired
-        } else session.value = CampusAuthSessionState.SignedOut
-        diagnostics?.record("CampusAuth", if (id != null) "校园认证已过期" else "校园认证未登录")
-        ui.value = CampusAuthUiState.SignedOut(savedStudentId(), mode.value, if (id != null) "登录已过期，请重新认证" else null)
+        } else if (session.value != CampusAuthSessionState.Expired) session.value = CampusAuthSessionState.SignedOut
+        val expired = session.value == CampusAuthSessionState.Expired
+        diagnostics?.record("CampusAuth", if (expired) "校园认证已过期" else "校园认证未登录")
+        ui.value = CampusAuthUiState.SignedOut(savedStudentId(), mode.value, if (expired) "登录已过期，请重新认证" else null)
     }
     private suspend fun confirmRoute(routes: List<CampusNetworkMode>, ignore: Boolean): CampusNetworkMode? {
         var unreachable: Exception? = null
@@ -331,8 +401,9 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
             } catch (e: VpnConflictException) {
                 unreachable = e
             } catch (e: CampusFailure) {
-                if (e.error != DomainError.NetworkUnavailable && e.error != DomainError.Timeout) throw e
-                unreachable = e
+                // A temporary service failure on one route must not prevent recovery
+                // through a second route that already has its own cookies.
+                if (unreachable == null) unreachable = e
             }
         }
         // Don't revoke a session on an unreachable route just because the other route rejected it.

@@ -73,16 +73,20 @@ class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private v
     }
     override val sessionState = repository.state
     override val networkMode = repository.networkMode
-    override val cacheScope get() = if (cookies is CampusFeatureCookies) repository.privateCacheScope else repository.cacheScope
+    // Academic offline data is keyed by the retained timetable profile. Its HTTP lease
+    // still belongs to the current private login generation, just like other features.
+    override val cacheScope get() = if (cookies is CampusFeatureCookies &&
+        cookies.namespace != StorageNamespace.ACADEMIC && cookies.namespace != StorageNamespace.PORTAL)
+        repository.privateCacheScope else repository.cacheScope
     override val offlineAccess get() = (repository as? DefaultCampusAuthRepository)?.offlineAccess ?: NO_OFFLINE_ACCESS
 
     override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) =
         withVpnErrors {
             val profile = repository.cacheScope.value
             if (profile == null || cacheScope.value != expectedScope) throw CampusFailure(DomainError.AuthExpired("校园账号已变更"))
-            if (cookies is CampusFeatureCookies) cookies.invalidate()
             repository.revalidateSession(profile, expectedMode, ignoreVpnConflict)
             if (cacheScope.value != expectedScope) throw CampusFailure(DomainError.AuthExpired("校园账号已变更"))
+            if (cookies is CampusFeatureCookies) cookies.invalidate()
         }
 
     override suspend fun get(campusUrl: String, ignoreVpnConflict: Boolean) = request(campusUrl, null, ignoreVpnConflict)

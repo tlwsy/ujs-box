@@ -61,6 +61,8 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         platformDependencies.networkSignalProvider, VpnConflictProbe(), rewriter, diagnosticLogStore)
     val campusAuthRepository: CampusAuthRepository = DefaultCampusAuthRepository(campusHttp, schoolCookies, platformDependencies.secureStorage, diagnosticLogStore)
     private val featureCookies = mapOf(
+        NetworkNamespace.ACADEMIC to CampusFeatureCookies(schoolCookies, StorageNamespace.ACADEMIC, campusAuthRepository),
+        NetworkNamespace.PORTAL to CampusFeatureCookies(schoolCookies, StorageNamespace.PORTAL, campusAuthRepository),
         NetworkNamespace.CARD to CampusFeatureCookies(schoolCookies, StorageNamespace.CARD, campusAuthRepository),
         NetworkNamespace.VOLUNTEER to CampusFeatureCookies(schoolCookies, StorageNamespace.VOLUNTEER, campusAuthRepository),
         NetworkNamespace.MAIL to CampusFeatureCookies(schoolCookies, StorageNamespace.MAIL, campusAuthRepository),
@@ -70,6 +72,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         persistSessionCookiesTtlMillis = 7L * 24 * 3600 * 1000L)
     private val baseClients = NetworkNamespace.entries.associateWith { namespace ->
         if (namespace == NetworkNamespace.SCHOOL_AUTH) schoolClient else factory.createClient(namespace, when (namespace) {
+            NetworkNamespace.ACADEMIC, NetworkNamespace.PORTAL,
             NetworkNamespace.MAIL, NetworkNamespace.VOLUNTEER, NetworkNamespace.CARD -> featureCookies.getValue(namespace)
             NetworkNamespace.PARCEL -> parcelCookies
             NetworkNamespace.PANGGUAI, NetworkNamespace.QUZHI, NetworkNamespace.BUS -> io.ktor.client.plugins.cookies.ConstantCookiesStorage()
@@ -88,7 +91,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val signals = platformDependencies.networkSignalProvider
     private fun featureSession(namespace: NetworkNamespace) = DefaultCampusSessionClient(
         CampusHttpExecutor(clients.getValue(namespace), signals, VpnConflictProbe(), rewriter,
-            diagnostics = diagnosticLogStore.takeIf { namespace == NetworkNamespace.MAIL }),
+            diagnostics = diagnosticLogStore.takeIf { namespace != NetworkNamespace.CARD && namespace != NetworkNamespace.VOLUNTEER }),
         featureCookies.getValue(namespace), campusAuthRepository, rewriter,
     )
     fun makeVolunteerViewModel() = VolunteerViewModel(featureSession(NetworkNamespace.VOLUNTEER), secureStorage)
@@ -97,12 +100,13 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         secureStorage, platformDependencies.cache, signals)
     fun makeCardViewModel() = CardViewModel(cardRepository)
     fun makeCampusHubViewModel() = CampusHubViewModel(cache)
-    val campusSessionClient: CampusSessionClient = DefaultCampusSessionClient(campusHttp, schoolCookies, campusAuthRepository, rewriter)
+    val campusSessionClient: CampusSessionClient = featureSession(NetworkNamespace.ACADEMIC)
     private val academicRepository = DefaultAcademicRepository(campusSessionClient, platformDependencies.cache, diagnostics = diagnosticLogStore)
     private val classroomRepository = DefaultEmptyClassroomRepository(
         campusSessionClient, academicRepository, platformDependencies.cache, diagnostics = diagnosticLogStore,
     )
-    private val portalRepository = DefaultPortalRepository(campusSessionClient, platformDependencies.cache, diagnostics = diagnosticLogStore)
+    private val portalRepository = DefaultPortalRepository(featureSession(NetworkNamespace.PORTAL), platformDependencies.cache,
+        diagnostics = diagnosticLogStore)
     fun makeCampusAuthViewModel(): CampusAuthViewModel = CampusAuthViewModel(campusAuthRepository)
     val remoteConfigDataSource: RemoteConfigDataSource = PublicConfigDataSource(clients.getValue(NetworkNamespace.REMOTE_CONFIG))
     val remoteConfigStore = RemoteConfigStore()

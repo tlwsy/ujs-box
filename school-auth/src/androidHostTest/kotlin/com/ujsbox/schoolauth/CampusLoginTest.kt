@@ -268,6 +268,8 @@ class CampusLoginTest {
             assertEquals(CampusAuthSessionState.SignedOut, f.repo.state.value)
             assertEquals(scope, f.repo.cacheScope.value)
             assertEquals(1, checks)
+            f.repo.cancelWebLogin()
+            assertEquals("fixture", f.cookies.get(Url(url)).single().value)
             f.repo.setNetworkMode(CampusNetworkMode.AUTO)
             assertEquals(2, checks)
             assertEquals(scope, f.repo.cacheScope.value)
@@ -585,7 +587,7 @@ class CampusLoginTest {
             legacy.addCookie(cas, Cookie("CASTGC", "renewed", path = "/cas", secure = true, maxAge = 60))
 
             Fixture(storage) { req ->
-                assertEquals("CASTGC=old; CASTGC=renewed", req.headers[HttpHeaders.Cookie])
+                assertEquals("CASTGC=renewed", req.headers[HttpHeaders.Cookie])
                 if (reissue) respond("登录成功", headers = headersOf(HttpHeaders.SetCookie,
                     "CASTGC=renewed; Path=/cas; Secure; HttpOnly; Max-Age=120"))
                 else respond("登录成功")
@@ -625,7 +627,7 @@ class CampusLoginTest {
             f.repo.restoreSession()
             assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value)
             assertEquals(CampusAuthSessionState.SignedOut, f.repo.state.value)
-            assertEquals(listOf("/cas/", "/cas"), f.cookies.get(Url(url)).map { it.path })
+            assertEquals(listOf("/cas/"), f.cookies.get(Url(url)).map { it.path })
         }
     }
 

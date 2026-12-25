@@ -150,7 +150,9 @@ class Phase3SchoolRepositoryTest {
             var entries = 0
             Fixture { req ->
                 when (req.url.encodedPath) {
-                    "/cas/login" -> respond(if (++checks > 1 && casExpired) "<input type='password'>" else "登录成功")
+                    "/cas/login" -> respond(if (++checks > 1 && casExpired)
+                        "<input type='password'><input name='execution' value='step'><input id='pwdDefaultEncryptSalt' value='fixture'>"
+                        else "登录成功")
                     "/sso/jziotlogin" -> {
                         entries++
                         respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "http://jwxt.ujs.edu.cn/xtgl/login_slogin.html"))

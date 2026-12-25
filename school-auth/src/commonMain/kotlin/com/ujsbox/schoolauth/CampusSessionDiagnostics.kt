@@ -40,12 +40,14 @@ internal class CampusSessionMonitor(
     private fun now() = Clock.System.now().toEpochMilliseconds()
     fun reset() { history.value = History() }
 
-    suspend fun verified(route: CampusNetworkMode) {
+    suspend fun verified(route: CampusNetworkMode): Long? {
         // Retain the last observation even after a subsequent rejection clears the jar.
-        val updatedAt = try { cookies.timingFor(address(route), "CASTGC")?.serverUpdatedAtMillis ?: 0L }
+        val timing = try { cookies.timingFor(address(route), "CASTGC") }
         catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { 0L } // Unavailable metadata must not turn a successful login into a failure.
-        history.value = history.value.copy(verifiedAt = now(), route = route, cookieUpdatedAt = updatedAt)
+        catch (_: Exception) { null } // Unavailable metadata must not turn a successful login into a failure.
+        history.value = history.value.copy(verifiedAt = now(), route = route,
+            cookieUpdatedAt = timing?.serverUpdatedAtMillis ?: 0L)
+        return timing?.remainingMillis
     }
 
     private fun failed(reason: String) {

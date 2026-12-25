@@ -21,7 +21,8 @@ class CampusFeatureCookies(
 ) : CookiesStorage {
     init {
         require(parent.storageNamespace == StorageNamespace.SCHOOL_AUTH)
-        require(namespace in setOf(StorageNamespace.MAIL, StorageNamespace.VOLUNTEER, StorageNamespace.CARD))
+        require(namespace in setOf(StorageNamespace.MAIL, StorageNamespace.VOLUNTEER, StorageNamespace.CARD,
+            StorageNamespace.ACADEMIC, StorageNamespace.PORTAL))
     }
     private val local = SecureCookiesStorage(null, namespace)
     // Only the HTTPS mailbox can read or write this jar. Keep the original domain in
@@ -31,10 +32,15 @@ class CampusFeatureCookies(
     private fun jar(url: Url) = if (mailbox != null && url.host == "mail.ujs.edu.cn" &&
         url.protocol == URLProtocol.HTTPS && url.port == 443) mailbox else local
     private val lock = Mutex()
-    private var owner: Pair<String?, CampusNetworkMode>? = null
-    private fun context() = auth.privateCacheScope.value to auth.networkMode.value
+    private data class Owner(val generation: String?, val mode: CampusNetworkMode, val route: CampusNetworkMode)
+    private var owner: Owner? = null
+    private fun context() = Owner(
+        auth.privateCacheScope.value.takeIf { auth.state.value == CampusAuthSessionState.Authenticated },
+        auth.networkMode.value, auth.sessionRoute,
+    )
     private fun checkOwner() {
-        if (owner != context() || owner?.first == null || auth.state.value != CampusAuthSessionState.Authenticated)
+        // The portal also serves public pages. Anonymous leases cannot access the parent jar.
+        if (owner != context() || owner?.generation == null && namespace != StorageNamespace.PORTAL)
             throw CampusFailure(DomainError.AuthExpired("校园账号已变更，请重新登录"))
     }
     internal suspend fun <T> lease(block: suspend () -> T): T {
@@ -44,7 +50,7 @@ class CampusFeatureCookies(
             owner = start
             checkOwner()
             try { block().also { checkOwner() } }
-            finally { if (owner != context() || auth.state.value != CampusAuthSessionState.Authenticated) reset() }
+            finally { if (owner != context()) reset() }
         }
     }
     /** Keep a one-hop authenticated card request and its cookie callbacks under the same owner. */
@@ -53,7 +59,7 @@ class CampusFeatureCookies(
     suspend fun <T> withCardLease(expectedScope: String, request: suspend () -> T): T {
         require(namespace == StorageNamespace.CARD)
         return lease {
-            if (owner?.first != expectedScope) throw CampusFailure(DomainError.AuthExpired("校园账号已变更"))
+            if (owner?.generation != expectedScope) throw CampusFailure(DomainError.AuthExpired("校园账号已变更"))
             request()
         }
     }
@@ -67,9 +73,10 @@ class CampusFeatureCookies(
         if (owner == null) return emptyList()
         checkOwner()
         val app = jar(requestUrl).get(requestUrl)
-        val shared = when (requestUrl.host) {
+        val shared = if (owner?.generation == null) emptyList() else when (requestUrl.host) {
             "pass.ujs.edu.cn", "webvpn.ujs.edu.cn" -> parent.get(requestUrl)
-            "ehall.ujs.edu.cn" -> if (namespace == StorageNamespace.VOLUNTEER) parent.get(requestUrl) else emptyList()
+            "ehall.ujs.edu.cn" -> if (namespace in setOf(StorageNamespace.VOLUNTEER, StorageNamespace.PORTAL,
+                StorageNamespace.ACADEMIC)) parent.get(requestUrl) else emptyList()
             else -> emptyList()
         }
         checkOwner()

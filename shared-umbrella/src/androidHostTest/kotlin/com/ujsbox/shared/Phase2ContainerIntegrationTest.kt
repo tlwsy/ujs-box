@@ -14,7 +14,10 @@ import com.ujsbox.feature.quzhi.OfflineWaterGateway
 import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusAuthUiEvent
 import com.ujsbox.schoolauth.CampusAuthUiState
+import com.ujsbox.schoolauth.CampusFeatureCookies
 import com.ujsbox.schoolauth.CampusNetworkMode
+import io.ktor.client.plugins.HttpRedirect
+import io.ktor.client.plugins.pluginOrNull
 import io.ktor.http.Cookie
 import io.ktor.http.Url
 import kotlinx.coroutines.flow.first
@@ -54,6 +57,11 @@ class Phase2ContainerIntegrationTest {
 
             val casUrl = Url("https://pass.ujs.edu.cn/cas/login")
             val schoolCookies = container.clients.getValue(NetworkNamespace.SCHOOL_AUTH).cookies
+            for (namespace in listOf(NetworkNamespace.ACADEMIC, NetworkNamespace.PORTAL)) {
+                val feature = container.clients.getValue(namespace)
+                assertIs<CampusFeatureCookies>(feature.cookies)
+                assertNull(feature.client.pluginOrNull(HttpRedirect))
+            }
             schoolCookies.addCookie(
                 casUrl,
                 Cookie(

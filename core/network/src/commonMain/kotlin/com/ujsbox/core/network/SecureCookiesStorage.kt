@@ -4,6 +4,11 @@ import com.ujsbox.core.storage.*
 import io.ktor.client.plugins.cookies.CookiesStorage
 import io.ktor.http.*
 import io.ktor.util.date.GMTDate
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -23,7 +28,8 @@ class SecureCookiesStorage(
     init {
         // Only isolated feature jars may opt out of persistence. The authentication jar must
         // always have system-backed storage in production.
-        require(secureStorage != null || storageNamespace in setOf(StorageNamespace.VOLUNTEER, StorageNamespace.MAIL, StorageNamespace.CARD))
+        require(secureStorage != null || storageNamespace in setOf(StorageNamespace.VOLUNTEER, StorageNamespace.MAIL,
+            StorageNamespace.CARD, StorageNamespace.ACADEMIC, StorageNamespace.PORTAL))
     }
     @Serializable private data class Entry(val name: String, val value: String, val encoding: String,
         val domain: String, val hostOnly: Boolean, val path: String, val secure: Boolean,
@@ -35,10 +41,34 @@ class SecureCookiesStorage(
     private val revision = MutableStateFlow(0L)
     val changes = revision.asStateFlow()
     private var entries: List<Entry>? = null
-    private fun current(): List<Entry> = (entries ?: secureStorage?.read(storageNamespace, key)?.let {
+    private fun committed(): List<Entry> = (entries ?: secureStorage?.read(storageNamespace, key)?.let {
         Json.decodeFromString<List<Entry>>(it)
     }.orEmpty()).also { entries = it }
-    private fun replace(next: List<Entry>) {
+    // Ktor runs its cookie hooks before the caller can inspect status or the next redirect.
+    // Only this request chain sees tentative updates. Other readers keep the last committed jar.
+    private class Pending(val owner: SecureCookiesStorage, val version: Long, var entries: List<Entry>) :
+        AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<Pending>
+    }
+    private suspend fun pending() = currentCoroutineContext()[Pending]?.takeIf { it.owner === this }
+    private suspend fun current() = pending()?.entries ?: committed()
+
+    @OptIn(kotlin.experimental.ExperimentalObjCRefinement::class)
+    @kotlin.native.HiddenFromObjC
+    suspend fun <T> withCookieTransaction(commitIf: (T) -> Boolean, block: suspend () -> T): T {
+        check(pending() == null)
+        val changes = mutex.withLock { Pending(this, revision.value, committed()) }
+        val result = withContext(changes) { block() }
+        mutex.withLock {
+            currentCoroutineContext().ensureActive()
+            // Never overwrite a simultaneous clear or renewal, even on a rejected check.
+            check(changes.version == revision.value) { "Cookie store changed during verification" }
+            if (commitIf(result) && changes.entries != committed()) replace(changes.entries)
+        }
+        return result
+    }
+    private suspend fun replace(next: List<Entry>) {
+        pending()?.let { it.entries = next; return }
         if (secureStorage != null) {
             val persistent = next.filter { it.expires != null }
             if (persistent.isEmpty()) secureStorage.delete(storageNamespace, key)
@@ -47,9 +77,10 @@ class SecureCookiesStorage(
         entries = next
         revision.value++
     }
-    private fun active(): List<Entry> {
+    private suspend fun active(): List<Entry> {
         val all = current()
-        val live = all.filter { it.expires == null || it.expires > clockMillis() }
+        val now = clockMillis()
+        val live = all.filter { it.expires == null || it.expires > now }
         if (live.size != all.size) replace(live)
         return live
     }
@@ -108,10 +139,7 @@ class SecureCookiesStorage(
             serverUpdatedAtMillis = if (fromServer) now else 0L))
     }
     suspend fun clear() = mutex.withLock {
-        entries = emptyList()
-        revision.value++
-        secureStorage?.delete(storageNamespace, key)
-        Unit
+        replace(emptyList())
     }
     override fun close() = Unit
 }

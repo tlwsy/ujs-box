@@ -22,6 +22,34 @@ class CampusFeatureIsolationTest {
     private val cas = Url("https://pass.ujs.edu.cn/cas/login")
     private val ehall = Url("http://ehall.ujs.edu.cn/appShow")
 
+    @Test fun academicAndPortalResponsesCannotMutateTheSchoolJarOrEachOther() = runBlocking {
+        val portal = CampusFeatureCookies(parent, StorageNamespace.PORTAL, auth)
+        val academic = CampusFeatureCookies(parent, StorageNamespace.ACADEMIC, auth)
+        val grant = Cookie("CASTGC", "fixture", path = "/cas", secure = true)
+        parent.addCookie(cas, grant)
+        parent.addCookie(ehall, Cookie("campus", "fixture", path = "/"))
+        academic.lease {
+            academic.addCookie(cas, grant.copy(value = "", maxAge = 0))
+            academic.addCookie(ehall, Cookie("academic", "private", path = "/"))
+        }
+        portal.lease {
+            assertEquals("fixture", portal.get(cas).single().value)
+            assertEquals("campus", portal.get(ehall).single().name)
+            portal.addCookie(cas, grant.copy(value = "local"))
+        }
+        assertEquals("fixture", parent.get(cas).single().value)
+        academic.lease { assertEquals("fixture", academic.get(cas).single().value) }
+        auth.state.value = CampusAuthSessionState.SignedOut
+        portal.lease {
+            assertTrue(portal.get(cas).isEmpty())
+            assertTrue(portal.get(ehall).isEmpty())
+        }
+        assertFailsWith<CampusFailure> { academic.lease { academic.get(cas) } }
+        auth.state.value = CampusAuthSessionState.Authenticated
+        generation.value = "local-b"
+        academic.lease { assertEquals("campus", academic.get(ehall).single().name) }
+    }
+
     @Test fun applicationCookiesAreLocalAndInvalidatedOnOwnerChange() = runBlocking {
         parent.addCookie(cas, Cookie("parent", "fixture", path = "/cas", secure = true))
         parent.addCookie(ehall, Cookie("campus", "fixture", path = "/"))

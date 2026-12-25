@@ -21,7 +21,8 @@ class HttpClientFactory {
             namespace == NetworkNamespace.LIBRARY ||
             namespace == NetworkNamespace.CARD
         val disableRedirects = isPublicConfig || disableReplay || namespace in setOf(
-            NetworkNamespace.SCHOOL_AUTH, NetworkNamespace.VOLUNTEER, NetworkNamespace.MAIL, NetworkNamespace.PARCEL,
+            NetworkNamespace.SCHOOL_AUTH, NetworkNamespace.ACADEMIC, NetworkNamespace.PORTAL,
+            NetworkNamespace.VOLUNTEER, NetworkNamespace.MAIL, NetworkNamespace.PARCEL,
         )
         return IsolatedHttpClient(namespace, platformClient(cookies, disableRedirects, disableReplay), cookies)
     }

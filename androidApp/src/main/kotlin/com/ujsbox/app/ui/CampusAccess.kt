@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusAuthUiEvent
@@ -43,6 +44,11 @@ internal fun observeCampusAccess(
 
     LaunchedEffect(Unit) {
         campusAuthViewModel.onEvent(CampusAuthUiEvent.RefreshSession)
+    }
+
+    LifecycleResumeEffect(campusAuthViewModel) {
+        campusAuthViewModel.setForeground(true)
+        onPauseOrDispose { campusAuthViewModel.setForeground(false) }
     }
 
     LaunchedEffect(campusSessionClient) {

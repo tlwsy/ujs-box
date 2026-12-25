@@ -97,8 +97,12 @@ struct RootTabView: View {
         .onChange(of: busVisible, initial: true) { _, visible in
             session.busViewModel.onEvent(event: BusUiEventSetTrackingVisible(visible: visible))
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            session.campusAuthViewModel.setForeground(active: phase == .active)
+        }
         .onDisappear {
             session.busViewModel.onEvent(event: BusUiEventSetTrackingVisible(visible: false))
+            session.campusAuthViewModel.setForeground(active: false)
         }
         .task {
             session.campusAuthViewModel.onEvent(event: CampusAuthUiEventRefreshSession.shared)

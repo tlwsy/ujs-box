@@ -43,6 +43,26 @@ class CampusAuthViewModel(private val repository: CampusAuthRepository) : ViewMo
     )
     private var operation: Job? = null
     private var retry: CampusAuthUiEvent? = null
+    private var foreground: Job? = null
+
+    /** Called on the UI thread by the root lifecycle. Initial restore remains explicit. */
+    fun setForeground(active: Boolean) {
+        val auth = repository as? DefaultCampusAuthRepository ?: return
+        if (!active) {
+            foreground?.cancel()
+            foreground = null
+        } else if (foreground?.isActive != true) {
+            foreground = viewModelScope.launch(Dispatchers.Default) {
+                auth.state.collectLatest { state ->
+                    if (state == CampusAuthSessionState.Authenticated) {
+                        while (isActive) {
+                            delay(auth.refreshIfDue())
+                        }
+                    }
+                }
+            }
+        }
+    }
     /** Dispatch from the native UI thread. Serialize cancellation before starting the next intent. */
     fun onEvent(event: CampusAuthUiEvent) {
         val previous = operation

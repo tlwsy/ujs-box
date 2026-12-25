@@ -37,7 +37,8 @@ internal fun resolveUrl(base: String, relative: String): String {
 class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val signalProvider: PlatformNetworkSignalProvider,
     private val vpnProbe: VpnConflictProbe, internal val urlRewriter: WrdWebVpnUrlRewriter,
     private val diagnostics: DiagnosticLogStore? = null) {
-    init { require(httpClient.namespace in setOf(NetworkNamespace.SCHOOL_AUTH, NetworkNamespace.VOLUNTEER, NetworkNamespace.MAIL, NetworkNamespace.CARD)) }
+    init { require(httpClient.namespace in setOf(NetworkNamespace.SCHOOL_AUTH, NetworkNamespace.ACADEMIC,
+        NetworkNamespace.PORTAL, NetworkNamespace.VOLUNTEER, NetworkNamespace.MAIL, NetworkNamespace.CARD)) }
     internal fun usesCookieJar(jar: CookiesStorage) = httpClient.cookies === jar && when (jar) {
         is CampusFeatureCookies -> httpClient.namespace.name == jar.namespace.name
         else -> httpClient.namespace == NetworkNamespace.SCHOOL_AUTH

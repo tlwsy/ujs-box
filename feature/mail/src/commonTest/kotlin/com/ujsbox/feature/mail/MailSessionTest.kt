@@ -54,7 +54,8 @@ class MailSessionTest {
         val school = isolated(NetworkNamespace.SCHOOL_AUTH, parent) { request ->
             verifications++
             assertContains(request.headers[HttpHeaders.Cookie].orEmpty(), "CASTGC=")
-            if (expireCas && verifications > 1) return@isolated respond("<input type='password'>")
+            if (expireCas && verifications > 1) return@isolated respond(
+                "<input type='password'><input name='execution' value='step'><input id='pwdDefaultEncryptSalt' value='fixture'>")
             val path = if (vpn) "/" else "/cas"
             respond("登录成功", headers = headersOf("set-cookie", "CASTGC=renewed; Path=$path; Secure; HttpOnly; Max-Age=60"))
         }

@@ -2,10 +2,50 @@ package com.ujsbox.core.network
 
 import com.ujsbox.core.storage.*
 import io.ktor.http.*
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import kotlin.test.*
 
 class SecureCookiesStorageTest {
+    @Test fun wireExpiryOverridesFallbackAndMaxAgeWinsOverAnOldExpiresDate() = runBlocking {
+        val storage = InMemorySecureStorage()
+        var now = 1_000L
+        val url = Url("https://pass.ujs.edu.cn/cas/login")
+        fun jar() = SecureCookiesStorage(storage, StorageNamespace.SCHOOL_AUTH, clockMillis = { now },
+            persistSessionCookiesTtlMillis = 604_800_000L)
+        val old = "Thu, 01 Jan 1970 00:00:00 GMT"
+        jar().addCookie(url, parseServerSetCookieHeader("grant=fixture; Secure; Max-Age=45; Expires=$old"))
+        jar().addCookie(url, parseServerSetCookieHeader("other=fixture; Secure; Expires=Thu, 01 Jan 1970 00:01:00 GMT"))
+        assertEquals(45_000L, jar().timingFor(url, "grant")?.remainingMillis)
+        assertEquals(59_000L, jar().timingFor(url, "other")?.remainingMillis)
+        now += 45_000L
+        assertEquals("other", jar().get(url).single().name)
+        jar().addCookie(url, parseServerSetCookieHeader("other=; Secure; Expires=$old"))
+        assertTrue(jar().get(url).isEmpty())
+    }
+
+    @Test fun staleVerificationCannotUndoAnIndependentClear() = runBlocking {
+        val storage = InMemorySecureStorage()
+        val jar = SecureCookiesStorage(storage, StorageNamespace.SCHOOL_AUTH)
+        val url = Url("https://pass.ujs.edu.cn/cas/login")
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val verification = async {
+            assertFailsWith<IllegalStateException> {
+                jar.withCookieTransaction(commitIf = { true }) {
+                    jar.addCookie(url, Cookie("grant", "fixture", maxAge = 60))
+                    started.complete(Unit)
+                    finish.await()
+                }
+            }
+        }
+        started.await()
+        jar.clear()
+        finish.complete(Unit)
+        verification.await()
+        assertTrue(jar.get(url).isEmpty())
+        assertNull(storage.read(StorageNamespace.SCHOOL_AUTH, "http_cookies"))
+    }
+
     @Test fun renewalRetiresOnlyMatchingBrowserImportsAndNeverResurrectsThem() = runBlocking {
         val storage = InMemorySecureStorage()
         var now = 1_000L
