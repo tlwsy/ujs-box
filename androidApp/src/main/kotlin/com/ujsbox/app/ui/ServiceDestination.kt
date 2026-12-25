@@ -10,6 +10,7 @@ import com.ujsbox.app.design.UjsEmptyStateView
 import com.ujsbox.app.ui.bus.BusScreen
 import com.ujsbox.app.ui.card.CardLaunchGuardViewModel
 import com.ujsbox.app.ui.card.CardScreen
+import com.ujsbox.app.ui.mail.MailScreen
 import com.ujsbox.app.ui.pangguai.PangguaiLaundryPane
 import com.ujsbox.app.ui.parcel.ParcelScreen
 import com.ujsbox.app.ui.quzhi.QuzhiWaterPane

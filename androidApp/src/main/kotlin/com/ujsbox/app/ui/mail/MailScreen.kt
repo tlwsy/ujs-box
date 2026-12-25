@@ -1,4 +1,4 @@
-package com.ujsbox.app.ui
+package com.ujsbox.app.ui.mail
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,6 +24,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.R
 import com.ujsbox.app.design.*
+import com.ujsbox.app.ui.CampusCacheLabel
+import com.ujsbox.app.ui.CampusRecordError
+import com.ujsbox.app.ui.CampusRecordSearch
+import com.ujsbox.app.ui.campusErrorForDisplay
 import com.ujsbox.core.common.DomainError
 import com.ujsbox.feature.mail.*
 import java.time.Instant

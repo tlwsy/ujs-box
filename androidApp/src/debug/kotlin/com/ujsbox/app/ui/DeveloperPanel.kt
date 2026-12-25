@@ -48,6 +48,7 @@ import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
+import com.ujsbox.app.ui.mail.MailScreen
 import com.ujsbox.core.common.MaintenanceNotice
 import com.ujsbox.core.common.ModuleAvailability
 import com.ujsbox.core.common.ModuleId

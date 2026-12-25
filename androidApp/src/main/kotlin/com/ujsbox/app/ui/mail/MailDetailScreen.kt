@@ -1,4 +1,4 @@
-package com.ujsbox.app.ui
+package com.ujsbox.app.ui.mail
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import com.ujsbox.app.R
 import com.ujsbox.app.design.*
+import com.ujsbox.app.ui.CampusRecordError
 import com.ujsbox.feature.mail.*
 import java.io.ByteArrayInputStream
 

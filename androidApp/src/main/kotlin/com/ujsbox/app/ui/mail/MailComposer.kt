@@ -1,4 +1,4 @@
-package com.ujsbox.app.ui
+package com.ujsbox.app.ui.mail
 
 import android.content.ContentResolver
 import android.net.Uri
