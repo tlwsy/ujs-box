@@ -4,6 +4,7 @@ plugins {
 }
 
 kotlin.sourceSets {
+    getByName("commonTest").dependencies { implementation(libs.ktor.client.mock) }
     getByName("commonMain").dependencies {
         implementation(libs.serialization.json)
         api(project(":core:common"))

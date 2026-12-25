@@ -259,8 +259,14 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         if (page.requiresLogin || CasLoginFormParser.parse(page.body) != null || CasLoginFormParser.errorMessage(page.body) != null)
             return SessionCheck.UNRECOGNIZED
         val freshGrant = cookies.get(cas).any { it.name.equals("CASTGC", true) && it.value.isNotBlank() && it.value !in previousGrants }
-        return if (freshGrant || http.isCasSuccessPage(page) || http.isServiceLanding(page, webLoginServiceUrl)) SessionCheck.VALID
-            else SessionCheck.UNRECOGNIZED
+        if (!freshGrant && !http.isCasSuccessPage(page) && !http.isServiceLanding(page, webLoginServiceUrl))
+            return SessionCheck.UNRECOGNIZED
+        // A restored jar may already contain both WebKit's /cas/ import and a server
+        // grant at /cas. After validation, retire the import even without a rotation.
+        if (route == CampusNetworkMode.CAMPUS_DIRECT) {
+            cookies.discardSupersededImports(cas, "CASTGC")
+        }
+        return SessionCheck.VALID
     }
     override suspend fun restoreSession() = action("恢复认证") { restoreLocked() }
     override suspend fun restoreSessionIgnoringVpnConflict() = action("恢复认证") { restoreLocked(true) }

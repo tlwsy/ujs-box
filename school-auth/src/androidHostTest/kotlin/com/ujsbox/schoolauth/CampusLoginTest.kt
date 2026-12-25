@@ -573,6 +573,62 @@ class CampusLoginTest {
         }
     }
 
+    @Test fun upgradeRetiresPersistedImportWithoutRequiringGrantRotation() = runBlocking {
+        for (reissue in listOf(false, true)) {
+            val storage = InMemorySecureStorage()
+            val ns = StorageNamespace.SCHOOL_AUTH
+            val cas = Url(url)
+            val start = System.currentTimeMillis()
+            storage.write(ns, "sessionStudentId", "fixture")
+            val legacy = SecureCookiesStorage(storage, ns, clockMillis = { start })
+            legacy.importCookie(cas, Cookie("CASTGC", "old", domain = cas.host, path = "/cas/", secure = true, maxAge = 600))
+            legacy.addCookie(cas, Cookie("CASTGC", "renewed", path = "/cas", secure = true, maxAge = 60))
+
+            Fixture(storage) { req ->
+                assertEquals("CASTGC=old; CASTGC=renewed", req.headers[HttpHeaders.Cookie])
+                if (reissue) respond("登录成功", headers = headersOf(HttpHeaders.SetCookie,
+                    "CASTGC=renewed; Path=/cas; Secure; HttpOnly; Max-Age=120"))
+                else respond("登录成功")
+            }.use { f ->
+                f.nowMillis = start + 30_000
+                f.repo.restoreSession()
+                assertEquals(CampusAuthSessionState.Authenticated, f.repo.state.value)
+                val mail = CampusFeatureCookies(f.cookies, StorageNamespace.MAIL, f.repo)
+                mail.lease { assertEquals(listOf("renewed"), mail.get(cas).map { it.value }) }
+            }
+            // Reopen again to check that cleanup persisted and did not extend the server lifetime.
+            var now = start + 30_000
+            val reopened = SecureCookiesStorage(storage, ns, clockMillis = { now })
+            assertEquals(listOf("renewed"), reopened.get(cas).map { it.value })
+            now = start + if (reissue) 150_000L else 60_000L
+            assertTrue(reopened.get(cas).isEmpty())
+        }
+    }
+
+    @Test fun verifiedWebLoginRetiresSameValueImportAtLongerPath() = runBlocking {
+        Fixture { respond("登录成功", headers = headersOf(HttpHeaders.SetCookie,
+            "CASTGC=fixture; Path=/cas; Secure; Max-Age=60")) }.use { f ->
+            f.repo.completeWebLogin("", false, false, url,
+                listOf(SyncedWebCookie("CASTGC", "fixture", "pass.ujs.edu.cn", "/cas/", true, true)))
+            assertEquals(CampusAuthSessionState.Authenticated, f.repo.state.value)
+            assertEquals("/cas", f.cookies.get(Url(url)).single().path)
+            f.nowMillis += 60_000
+            assertTrue(f.cookies.get(Url(url)).isEmpty())
+        }
+    }
+
+    @Test fun sameValueRenewalDoesNotValidateAnUnrecognizedCasResponse() = runBlocking {
+        Fixture { respond("maintenance", headers = headersOf(HttpHeaders.SetCookie,
+            "CASTGC=fixture; Path=/cas; Secure; Max-Age=60")) }.use { f ->
+            f.storage.write(StorageNamespace.SCHOOL_AUTH, "sessionStudentId", "fixture")
+            f.cookies.importCookie(Url(url), Cookie("CASTGC", "fixture", path = "/cas/", secure = true, maxAge = 600))
+            f.repo.restoreSession()
+            assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value)
+            assertEquals(CampusAuthSessionState.SignedOut, f.repo.state.value)
+            assertEquals(listOf("/cas/", "/cas"), f.cookies.get(Url(url)).map { it.path })
+        }
+    }
+
     @Test fun casRenewalUsesOnlyTheServerIssuedLifetimeAcrossRestart() = runBlocking {
         for (issued in listOf("fixture", "rotated", null)) {
             val storage = InMemorySecureStorage()

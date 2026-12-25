@@ -87,7 +87,8 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val secureStorage = platformDependencies.secureStorage
     private val signals = platformDependencies.networkSignalProvider
     private fun featureSession(namespace: NetworkNamespace) = DefaultCampusSessionClient(
-        CampusHttpExecutor(clients.getValue(namespace), signals, VpnConflictProbe(), rewriter),
+        CampusHttpExecutor(clients.getValue(namespace), signals, VpnConflictProbe(), rewriter,
+            diagnostics = diagnosticLogStore.takeIf { namespace == NetworkNamespace.MAIL }),
         featureCookies.getValue(namespace), campusAuthRepository, rewriter,
     )
     fun makeVolunteerViewModel() = VolunteerViewModel(featureSession(NetworkNamespace.VOLUNTEER), secureStorage)

@@ -148,6 +148,21 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
         }
     }
 
+    private fun diagnosticTarget(address: String): String {
+        if (!allowedCampusAddress(address)) return "[INVALID_URL]"
+        if (httpClient.namespace != NetworkNamespace.MAIL) return sanitizeUrlForLog(address)
+        // Redirect paths can contain opaque identifiers too. Log only known mail stages.
+        return when (sanitizeUrlForLog(urlRewriter.restore(address) ?: address)) {
+            "https://pass.ujs.edu.cn/cas/login" -> "mail.cas"
+            "http://mailqzj.ujs.edu.cn/", "https://mailqzj.ujs.edu.cn/" -> "mail.broker"
+            "https://mail.ujs.edu.cn/cgi-bin/login" -> "mail.login"
+            "https://mail.ujs.edu.cn/cgi-bin/frame_html" -> "mail.frame"
+            "https://mail.ujs.edu.cn/cgi-bin/folderlist" -> "mail.folders"
+            "https://mail.ujs.edu.cn/cgi-bin/mail_list" -> "mail.list"
+            else -> "mail.other"
+        }
+    }
+
     private suspend fun execute(campusUrl: String, form: Map<String, String>?, mode: CampusNetworkMode, ignore: Boolean,
         strictTargets: Boolean = false, multipart: Boolean = false): CampusResponse {
         if (!allowedCampusAddress(campusUrl)) {
@@ -164,7 +179,7 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
             catch (failure: TransportFailure) {
                 if (vpn != routes.last() && !(httpClient.namespace == NetworkNamespace.MAIL && form != null)) continue
                 if (vpnProbe.assess(CampusReachabilityResult.UNREACHABLE, signalProvider.currentSignal(), ignore) == VpnConflictVerdict.POSSIBLE_CONFLICT) {
-                    diagnostics?.record("CampusHttp", "${if (form == null) "GET" else "POST"} ${if (vpn) "WEBVPN" else "DIRECT"} ${sanitizeUrlForLog(campusUrl)} VpnConflict", DiagnosticLogLevel.WARN)
+                    diagnostics?.record("CampusHttp", "${if (form == null) "GET" else "POST"} ${if (vpn) "WEBVPN" else "DIRECT"} ${diagnosticTarget(campusUrl)} VpnConflict", DiagnosticLogLevel.WARN)
                     throw VpnConflictException(true)
                 }
                 throw CampusFailure(if (failure.timeout) DomainError.Timeout else DomainError.NetworkUnavailable)
@@ -177,7 +192,7 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
         var submit = form != null
         var hops = 0
         fun trace(outcome: String, level: DiagnosticLogLevel) {
-            diagnostics?.record("CampusHttp", "${if (form == null) "GET" else "POST"} ${if (vpn) "WEBVPN" else "DIRECT"} start=${sanitizeUrlForLog(start)} final=${if (allowedCampusAddress(address)) sanitizeUrlForLog(address) else "[INVALID_URL]"} hops=$hops $outcome", level)
+            diagnostics?.record("CampusHttp", "${if (form == null) "GET" else "POST"} ${if (vpn) "WEBVPN" else "DIRECT"} start=${diagnosticTarget(start)} final=${diagnosticTarget(address)} hops=$hops $outcome", level)
         }
         try {
             repeat(12) {

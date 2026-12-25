@@ -5,6 +5,7 @@ import com.ujsbox.core.network.SecureCookiesStorage
 import com.ujsbox.core.storage.StorageNamespace
 import io.ktor.client.plugins.cookies.CookiesStorage
 import io.ktor.http.Cookie
+import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,6 +24,12 @@ class CampusFeatureCookies(
         require(namespace in setOf(StorageNamespace.MAIL, StorageNamespace.VOLUNTEER, StorageNamespace.CARD))
     }
     private val local = SecureCookiesStorage(null, namespace)
+    // Only the HTTPS mailbox can read or write this jar. Keep the original domain in
+    // the key so a parent-domain deletion cannot erase a same-name host cookie.
+    private val mailbox = if (namespace == StorageNamespace.MAIL)
+        SecureCookiesStorage(null, namespace, sharedCookieDomains = setOf("ujs.edu.cn")) else null
+    private fun jar(url: Url) = if (mailbox != null && url.host == "mail.ujs.edu.cn" &&
+        url.protocol == URLProtocol.HTTPS && url.port == 443) mailbox else local
     private val lock = Mutex()
     private var owner: Pair<String?, CampusNetworkMode>? = null
     private fun context() = auth.privateCacheScope.value to auth.networkMode.value
@@ -50,12 +57,16 @@ class CampusFeatureCookies(
             request()
         }
     }
-    private suspend fun reset() { owner = null; local.clear() }
+    private suspend fun reset() {
+        owner = null
+        local.clear()
+        mailbox?.clear()
+    }
     suspend fun invalidate() = lock.withLock { reset() }
     override suspend fun get(requestUrl: Url): List<Cookie> {
         if (owner == null) return emptyList()
         checkOwner()
-        val app = local.get(requestUrl)
+        val app = jar(requestUrl).get(requestUrl)
         val shared = when (requestUrl.host) {
             "pass.ujs.edu.cn", "webvpn.ujs.edu.cn" -> parent.get(requestUrl)
             "ehall.ujs.edu.cn" -> if (namespace == StorageNamespace.VOLUNTEER) parent.get(requestUrl) else emptyList()
@@ -66,7 +77,11 @@ class CampusFeatureCookies(
     }
     override suspend fun addCookie(requestUrl: Url, cookie: Cookie) {
         checkOwner()
-        local.addCookie(requestUrl, cookie)
+        val target = jar(requestUrl)
+        target.addCookie(requestUrl, if (target === mailbox) cookie.copy(secure = true) else cookie)
     }
-    override fun close() = local.close()
+    override fun close() {
+        local.close()
+        mailbox?.close()
+    }
 }

@@ -65,6 +65,21 @@ class SecureCookiesStorage(
     override suspend fun get(requestUrl: Url): List<Cookie> = mutex.withLock {
         matching(requestUrl, active()).map { it.cookie() }
     }
+    // A browser snapshot can have a different path from a later server renewal. Retire only
+    // matching imports, never unrelated paths or server cookies, and keep the new expiry intact.
+    @OptIn(kotlin.experimental.ExperimentalObjCRefinement::class)
+    @kotlin.native.HiddenFromObjC
+    suspend fun discardSupersededImports(requestUrl: Url, name: String) = mutex.withLock {
+        val all = active()
+        val host = requestUrl.host.lowercase()
+        val matches = matching(requestUrl, all).filter { it.name == name }
+        val hasServerCookie = matches.any {
+            it.serverUpdatedAtMillis > 0L && it.domain == host && it.secure && it.value.isNotBlank()
+        }
+        if (!hasServerCookie) return@withLock
+        val stale = matches.filter { it.serverUpdatedAtMillis == 0L }
+        if (stale.isNotEmpty()) replace(all - stale.toSet())
+    }
     // Unlike get(), a diagnostic read must not prune or rewrite the jar.
     suspend fun timingFor(requestUrl: Url, name: String): StoredCookieTiming? = mutex.withLock {
         val now = clockMillis()

@@ -6,6 +6,46 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 class SecureCookiesStorageTest {
+    @Test fun renewalRetiresOnlyMatchingBrowserImportsAndNeverResurrectsThem() = runBlocking {
+        val storage = InMemorySecureStorage()
+        var now = 1_000L
+        fun jar() = SecureCookiesStorage(storage, StorageNamespace.SCHOOL_AUTH, clockMillis = { now })
+        val jar = jar()
+        val login = Url("https://pass.ujs.edu.cn/cas/login")
+        val imported = Cookie("grant", "old", path = "/cas/", secure = true, maxAge = 600)
+        jar.importCookie(login, imported)
+        jar.importCookie(login, imported.copy(path = "/other"))
+        jar.importCookie(login, imported.copy(name = "other"))
+        val renewal = imported.copy(value = "new", path = "/cas", maxAge = 10)
+        jar.discardSupersededImports(login, "grant")
+        assertEquals("old", jar.get(login).single { it.name == "grant" }.value)
+        jar.addCookie(login, renewal)
+        jar.discardSupersededImports(login, "grant")
+        assertEquals("new", jar().get(login).single { it.name == "grant" }.value)
+        now += 10_000
+        assertEquals(listOf("other"), jar().get(login).map { it.name })
+        assertEquals("old", jar().get(Url("https://pass.ujs.edu.cn/other")).single().value)
+    }
+
+    @Test fun cleanupRequiresALiveSecureServerCookieOnTheExactHostAndPathScope() = runBlocking {
+        val login = Url("https://PASS.UJS.EDU.CN/cas/login")
+        val server = Cookie("grant", "server", path = "/cas", secure = true, maxAge = 10)
+        for (candidate in listOf(server.copy(secure = false), server.copy(domain = ".ujs.edu.cn"),
+            server.copy(path = "/elsewhere"), server.copy(value = ""), server.copy(maxAge = 1))) {
+            var now = 1_000L
+            val jar = SecureCookiesStorage(InMemorySecureStorage(), StorageNamespace.SCHOOL_AUTH,
+                clockMillis = { now }, sharedCookieDomains = setOf("ujs.edu.cn"))
+            jar.importCookie(login, server.copy(value = "imported", path = "/cas/"))
+            jar.addCookie(login, candidate)
+            now += 1_000
+            jar.discardSupersededImports(login, "grant")
+            assertTrue(jar.get(login).any { it.value == "imported" })
+            jar.addCookie(login, server)
+            jar.discardSupersededImports(login, "grant")
+            assertFalse(jar.get(login).any { it.value == "imported" })
+        }
+    }
+
     @Test fun optedInSessionRenewalSurvivesReopenUntilTtlDeletionOrClear() = runBlocking {
         val store = InMemorySecureStorage()
         var now = 10_000L

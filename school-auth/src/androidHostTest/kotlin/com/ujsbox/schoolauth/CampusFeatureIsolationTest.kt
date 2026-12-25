@@ -41,6 +41,31 @@ class CampusFeatureIsolationTest {
         volunteer.lease { assertEquals(listOf("campus"), volunteer.get(ehall).map { it.name }) }
     }
 
+    @Test fun mailParentDomainIsPinnedToIssuerAndObeysDeletionAndOwnerChanges() = runBlocking {
+        val login = Url("https://mail.ujs.edu.cn/cgi-bin/login")
+        val broker = Url("http://mailqzj.ujs.edu.cn/")
+        val broad = Cookie("app", "fixture", domain = ".ujs.edu.cn", path = "/")
+        mail.lease {
+            mail.addCookie(broker, broad)
+            mail.addCookie(cas, broad)
+            mail.addCookie(login, broad.copy(domain = ".edu.cn"))
+            assertTrue(mail.get(login).isEmpty())
+            mail.addCookie(login, broad)
+            assertTrue(mail.get(login).single().secure)
+            for (other in listOf(cas, broker, Url("https://webvpn.ujs.edu.cn/"), Url("http://mail.ujs.edu.cn/"),
+                Url("https://sub.mail.ujs.edu.cn/"))) assertTrue(mail.get(other).isEmpty())
+            assertTrue(parent.get(login).isEmpty())
+            mail.addCookie(login, broad.copy(maxAge = 0))
+            assertTrue(mail.get(login).isEmpty())
+            mail.addCookie(login, broad.copy(domain = null, value = "host"))
+            mail.addCookie(login, broad.copy(maxAge = 0))
+            assertEquals("host", mail.get(login).single().value)
+            mail.addCookie(login, broad)
+        }
+        generation.value = "local-b"
+        mail.lease { assertTrue(mail.get(login).isEmpty()) }
+    }
+
     @Test fun multipartMailStaysOnThePinnedHttpsActionAndCannotReplay() = runBlocking {
         var posts = 0
         val engine = MockEngine { req ->
