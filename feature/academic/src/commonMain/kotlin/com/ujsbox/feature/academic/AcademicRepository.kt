@@ -158,8 +158,11 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
         cache.write(StorageNamespace.ACADEMIC, friendsKey(scope, term), raw)
     }
 
-    override suspend fun cached(term: AcademicTerm): AcademicSnapshot? = withContext(Dispatchers.Default) {
-        val scope = cacheScope.value ?: return@withContext null
+    override suspend fun cached(term: AcademicTerm): AcademicSnapshot? =
+        cacheScope.value?.let { cachedForScope(it, term) }
+
+    internal suspend fun cachedForScope(scope: String, term: AcademicTerm): AcademicSnapshot? = withContext(Dispatchers.Default) {
+        if (scope != cacheScope.value) return@withContext null
         cache.read(StorageNamespace.ACADEMIC, key(scope, term))?.let {
             try { Json.decodeFromString<AcademicSnapshot>(it).takeIf { entry -> entry.term == term && cacheScope.value == scope } }
             catch (_: SerializationException) { throw CampusFailure(DomainError.ParseFailure("无法读取教务缓存")) }

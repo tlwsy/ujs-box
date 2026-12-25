@@ -109,10 +109,12 @@ struct DashboardIssue: View {
             case .authExpired:
                 Text("校内登录已过期")
                 Button(action: onLogin) { action("重新登录") }
-            case .vpnConflict:
+            case .vpnConflict(let conflict):
                 Text("校内服务暂不可达，请检查 VPN 或代理。")
                 Button { retry(false) } label: { action("重试") }
-                Button { retry(true) } label: { action("忽略并继续尝试") }
+                if conflict.canIgnore {
+                    Button { retry(true) } label: { action("忽略并继续尝试") }
+                }
             default:
                 Text(domainErrorMessage(error))
                 Button { retry(false) } label: { action("重试") }
@@ -225,5 +227,150 @@ struct DashboardCourseCard: View {
         }
         .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
         .contentShape(Rectangle())
+    }
+}
+
+struct DashboardStudyCard: View {
+    @Environment(UjsSession.self) private var session
+    @Environment(DashboardSnapshot.self) private var dashboard
+    @Environment(\.scenePhase) private var scenePhase
+    let onLogin: () -> Void
+
+    private var periodSuffix: String {
+        guard dashboard.hasCampusAccess,
+              let summary = dashboard.studyHeadline?.periodSummary,
+              !summary.isEmpty else { return "" }
+        return " · \(summary)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            NavigationLink(value: UjsSession.ServiceRoute.study) {
+                HStack {
+                    Label("去哪自习\(periodSuffix)", systemImage: "studentdesk")
+                        .font(.headline)
+                        .foregroundStyle(.tint)
+                    Spacer()
+                    Image(systemName: "chevron.forward")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minHeight: UjsTouchTarget.minimum)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if dashboard.hasCampusAccess {
+                if let state = dashboard.study {
+                    switch onEnum(of: state) {
+                    case .loading:
+                        UjsLoadingSkeletonView(count: 1)
+                    case .empty(let value):
+                        Text(value.title).font(.subheadline.weight(.medium))
+                        if let rec = value.recommendation, !rec.suggestedPeriods.isEmpty {
+                            Text(rec.title)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.tint)
+                        }
+                        Text(value.message).font(.footnote).foregroundStyle(.secondary)
+                        let emptyCaption = emptyMetaCaption(value)
+                        if !emptyCaption.isEmpty {
+                            Text(emptyCaption)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    case .error(let value):
+                        DashboardIssue(error: value.error, onLogin: onLogin) { _ in
+                            session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventRetry.shared)
+                        }
+                    case .vpnConflict(let value):
+                        DashboardIssue(error: value.error, onLogin: onLogin) { ignore in
+                            session.emptyClassroomViewModel.onEvent(
+                                event: ignore
+                                    ? EmptyClassroomUiEventIgnoreVpnConflictAndRetry.shared
+                                    : EmptyClassroomUiEventRetryAfterVpnConflict.shared
+                            )
+                        }
+                    case .content(let value):
+                        NavigationLink(value: UjsSession.ServiceRoute.study) {
+                            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                                let count = dashboard.studyHeadline?.availableCount?.intValue ?? Int(value.totalMatchedCount)
+                                Text("\(count) 间空闲教室")
+                                    .font(.title2.bold())
+                                if let recHint = dashboard.studyHeadline?.recommendationHint, !recHint.isEmpty {
+                                    Text(recHint)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.tint)
+                                } else if let hint = dashboard.studyHeadline?.topBuildingHint, !hint.isEmpty {
+                                    Text(hint)
+                                        .font(.subheadline)
+                                }
+                                Text(metaCaption(value))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    UjsLoadingSkeletonView(count: 1)
+                }
+            } else {
+                Text("登录校内账号后可查询各教学楼空闲教室。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .monospacedDigit()
+        .privacySensitive()
+        .dashboardCard()
+        .task(id: dashboard.activeScope) {
+            guard dashboard.hasCampusAccess else { return }
+            session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventLoadInitial.shared)
+            syncStudyDateIfStale()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { syncStudyDateIfStale() }
+        }
+    }
+
+    private func syncStudyDateIfStale() {
+        guard dashboard.connected, let state = dashboard.study else { return }
+        let filter: EmptyClassroomFilterState? = {
+            switch onEnum(of: state) {
+            case .content(let value): return value.filter
+            case .empty(let value): return value.filter
+            default: return nil
+            }
+        }()
+        guard let filter else { return }
+        let todayIso = StudyDateFormatting.todayIso()
+        if filter.selectedDateIso < todayIso {
+            session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventSelectQuickDay(dayOffset: 0))
+        } else if filter.selectedDateIso == todayIso && filter.activePresetId == "now" {
+            session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventSelectPreset(presetId: "now"))
+        }
+    }
+
+    private func emptyMetaCaption(_ value: EmptyClassroomUiStateEmpty) -> String {
+        let parts: [String] = [
+            StudyDateFormatting.relativeDateLabel(value.filter.selectedDateIso),
+            StudyDateFormatting.updatedClock(value.updatedAtEpochMillis).map { "更新于 \($0)" },
+            value.fromCache ? "离线缓存" : nil
+        ].compactMap { $0 }
+        return parts.joined(separator: " · ")
+    }
+
+    private func metaCaption(_ value: EmptyClassroomUiStateContent) -> String {
+        let dateLabel = StudyDateFormatting.relativeDateLabel(value.filter.selectedDateIso)
+        let parts: [String] = [
+            dateLabel,
+            StudyDateFormatting.updatedClock(value.updatedAtEpochMillis).map { "更新于 \($0)" },
+            value.fromCache ? "离线缓存" : nil,
+            value.isRefreshing ? "正在更新" : nil
+        ].compactMap { $0 }
+        return parts.joined(separator: " · ")
     }
 }

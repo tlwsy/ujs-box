@@ -248,6 +248,7 @@ private extension CampusService {
         case "water": "drop"
         case "laundry": "washer"
         case "bus": "bus"
+        case "study": "studentdesk"
         case "jwxt": "graduationcap"
         case "ehall": "building.columns"
         case "jwc": "calendar"

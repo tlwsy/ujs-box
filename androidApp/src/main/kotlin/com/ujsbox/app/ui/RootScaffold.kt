@@ -132,7 +132,8 @@ internal fun RootScaffold(
                         }
                     }
                     if ((page == null && selectedTab.showAccount) || page == ServicePage.PORTAL ||
-                        page == ServicePage.WEB || (access.offline && (page == ServicePage.MAIL || page == ServicePage.VOLUNTEER))) {
+                        page == ServicePage.WEB || (access.offline && (page == ServicePage.MAIL ||
+                            page == ServicePage.VOLUNTEER || page == ServicePage.STUDY))) {
                         FilledTonalButton(
                             onClick = onLogin,
                             shape = UjsRadius.capsuleShape,

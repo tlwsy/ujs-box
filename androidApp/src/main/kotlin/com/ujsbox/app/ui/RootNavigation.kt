@@ -16,6 +16,7 @@ internal enum class ServicePage(val titleRes: Int, val key: String? = null) {
     WATER(R.string.service_water, "water"),
     LAUNDRY(R.string.service_laundry, "laundry"),
     BUS(R.string.tab_bus, "bus"),
+    STUDY(R.string.service_study, "study"),
     PORTAL(R.string.tab_portal),
     WEB(R.string.tab_portal);
 

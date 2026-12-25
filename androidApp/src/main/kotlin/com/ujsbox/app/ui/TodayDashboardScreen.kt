@@ -23,6 +23,9 @@ import com.ujsbox.core.common.DomainError
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicUiState
 import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.academic.EmptyClassroomUiEvent
+import com.ujsbox.feature.academic.EmptyClassroomUiState
+import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.academic.TodaySchedulePhase
 import com.ujsbox.feature.bus.BusUiEvent
 import com.ujsbox.feature.bus.BusUiState
@@ -54,6 +57,7 @@ internal fun TodayDashboardScreen(
     signedIn: Boolean,
     offline: Boolean,
     academic: AcademicViewModel,
+    study: EmptyClassroomViewModel,
     volunteer: VolunteerViewModel,
     mail: MailViewModel,
     water: QuzhiViewModel,
@@ -68,6 +72,7 @@ internal fun TodayDashboardScreen(
 ) {
     val prefs by hub.state.collectAsStateWithLifecycle()
     val classes by academic.state.collectAsStateWithLifecycle()
+    val studyState by study.state.collectAsStateWithLifecycle()
     val hours by volunteer.state.collectAsStateWithLifecycle()
     val inbox by mail.state.collectAsStateWithLifecycle()
     val session by water.state.collectAsStateWithLifecycle()
@@ -75,9 +80,10 @@ internal fun TodayDashboardScreen(
     val laundryAuth by laundry.authState.collectAsStateWithLifecycle()
     val routes by bus.state.collectAsStateWithLifecycle()
     val canViewRecords = signedIn || offline
-    val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry)
+    val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry, study)
     val cards = prefs.cards.filter { it.visible }.map { it.key }
     val showBus = "bus" in cards
+    val showStudy = "study" in cards
     val linkedLaundry = laundryAuth == PangguaiAuthState.SignedIn && devices !is PangguaiUiState.Maintenance
     if (linkedLaundry) {
         LifecycleResumeEffect(laundry) {
@@ -87,7 +93,23 @@ internal fun TodayDashboardScreen(
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var now by remember { mutableStateOf(ZonedDateTime.now(campusZone)) }
-    LaunchedEffect(lifecycle, academic, canViewRecords) {
+    val todayDate = now.toLocalDate()
+    LaunchedEffect(canViewRecords, showStudy, study) {
+        if (canViewRecords && showStudy) study.onEvent(EmptyClassroomUiEvent.LoadInitial)
+    }
+    LaunchedEffect(signedIn, showStudy, todayDate, study) {
+        if (!signedIn || !showStudy) return@LaunchedEffect
+        val activeFilter = when (val current = study.state.value) {
+            is EmptyClassroomUiState.Content -> current.filter
+            is EmptyClassroomUiState.Empty -> current.filter
+            else -> null
+        } ?: return@LaunchedEffect
+        val parsed = runCatching { java.time.LocalDate.parse(activeFilter.selectedDateIso) }.getOrNull()
+        if (parsed != null && parsed.isBefore(todayDate)) {
+            study.onEvent(EmptyClassroomUiEvent.SelectQuickDay(0))
+        }
+    }
+    LaunchedEffect(lifecycle, academic, canViewRecords, signedIn, showStudy, study) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 val current = ZonedDateTime.now(campusZone)
@@ -96,6 +118,15 @@ internal fun TodayDashboardScreen(
                 if (canViewRecords && (now.toLocalDate() != current.toLocalDate() ||
                         (boundary != null && current.toEpochSecond() >= boundary))) {
                     academic.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+                    if (signedIn && showStudy && now.toLocalDate() != current.toLocalDate()) {
+                        study.onEvent(EmptyClassroomUiEvent.SelectQuickDay(0))
+                    } else if (signedIn && showStudy && boundary != null && current.toEpochSecond() >= boundary) {
+                        val content = study.state.value as? EmptyClassroomUiState.Content
+                        if (content?.filter?.selectedDateIso == current.toLocalDate().toString() &&
+                            content.filter.activePresetId == "now") {
+                            study.onEvent(EmptyClassroomUiEvent.SelectPreset("now"))
+                        }
+                    }
                 }
                 now = current
                 val untilMinute = 60_000L - System.currentTimeMillis() % 60_000L
@@ -107,6 +138,8 @@ internal fun TodayDashboardScreen(
 
     val syncing = signedIn && (classes == AcademicUiState.Loading ||
         (classes as? AcademicUiState.Content)?.isRefreshing == true ||
+        (showStudy && (studyState == EmptyClassroomUiState.Loading ||
+            (studyState as? EmptyClassroomUiState.Content)?.isRefreshing == true)) ||
         hours.loading || hours.refreshing || inbox.loading || inbox.refreshing)
     val refreshing = syncing || (showBus && routes == BusUiState.Loading) ||
         (linkedLaundry && (devices as? PangguaiUiState.Content)?.isRefreshing == true)
@@ -124,6 +157,7 @@ internal fun TodayDashboardScreen(
         if (offline) onReconnect()
         if (signedIn) {
             academic.onEvent(AcademicUiEvent.Refresh)
+            if (showStudy) study.onEvent(EmptyClassroomUiEvent.Refresh)
             volunteer.refresh(false)
             mail.refreshHeadline()
         }
@@ -200,6 +234,9 @@ internal fun TodayDashboardScreen(
                 when {
                     key == "bus" -> item(key = key) { BusOverview(routes, bus) { onNative("bus") } }
                     !canViewRecords -> Unit
+                    key == "study" -> item(key = key) {
+                        StudyOverview(study, todayDate, onLogin) { onNative("study") }
+                    }
                     key == "academic" -> item(key = key) {
                         CourseOverview(classes, now.toEpochSecond(), academic, onLogin, onAcademic)
                     }
@@ -426,9 +463,76 @@ private fun DashboardIssue(error: DomainError, onLogin: () -> Unit, retry: (Bool
     Caption(message)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
         TextButton(onClick = { retry(false) }, modifier = Modifier.heightIn(min = UjsTouchTarget.minimum)) { Text("重试") }
-        if (error is DomainError.VpnConflict) {
+        if (error is DomainError.VpnConflict && error.canIgnore) {
             TextButton(onClick = { retry(true) }, modifier = Modifier.heightIn(min = UjsTouchTarget.minimum)) {
                 Text("忽略并继续尝试")
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudyOverview(
+    viewModel: EmptyClassroomViewModel,
+    todayDate: java.time.LocalDate,
+    onLogin: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val headline by viewModel.headline.collectAsStateWithLifecycle()
+    val periodSuffix = headline.periodSummary.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+    DashboardCardView("去哪自习$periodSuffix", R.drawable.ic_local_library, onOpen) {
+        when (val current = state) {
+            EmptyClassroomUiState.Loading -> UjsLoadingSkeleton(itemCount = 1)
+            is EmptyClassroomUiState.Empty -> {
+                Text(current.title, style = MaterialTheme.typography.titleMedium)
+                current.recommendation?.takeIf { it.suggestedPeriods.isNotEmpty() }?.let { rec ->
+                    Text(
+                        text = rec.title,
+                        style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Caption(current.message)
+                val emptyMeta = buildList {
+                    add(formatStudyRelativeDateLabel(current.filter.selectedDateIso, todayDate))
+                    formatStudyUpdatedClock(current.updatedAtEpochMillis)?.let { add("更新于 $it") }
+                    if (current.fromCache) add("离线缓存")
+                }
+                if (emptyMeta.isNotEmpty()) Caption(emptyMeta.joinToString(" · "))
+            }
+            is EmptyClassroomUiState.Error -> DashboardIssue(current.error, onLogin) {
+                viewModel.onEvent(EmptyClassroomUiEvent.Retry)
+            }
+            is EmptyClassroomUiState.VpnConflict -> DashboardIssue(current.error, onLogin) { ignore ->
+                viewModel.onEvent(
+                    if (ignore) EmptyClassroomUiEvent.IgnoreVpnConflictAndRetry
+                    else EmptyClassroomUiEvent.RetryAfterVpnConflict,
+                )
+            }
+            is EmptyClassroomUiState.Content -> {
+                val count = headline.availableCount ?: current.totalMatchedCount
+                Text("$count 间空闲教室", style = MaterialTheme.typography.headlineSmall.tabularNumbers())
+                val primaryHint = headline.recommendationHint?.takeIf { it.isNotBlank() }
+                if (primaryHint != null) {
+                    Text(
+                        text = primaryHint,
+                        style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    headline.topBuildingHint?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, style = MaterialTheme.typography.bodyMedium.tabularNumbers())
+                    }
+                }
+                val dateLabel = formatStudyRelativeDateLabel(current.filter.selectedDateIso, todayDate)
+                val meta = buildList {
+                    add(dateLabel)
+                    formatStudyUpdatedClock(current.updatedAtEpochMillis)?.let { add("更新于 $it") }
+                    if (current.fromCache) add("离线缓存")
+                    if (current.isRefreshing) add("正在更新")
+                }
+                Caption(meta.joinToString(" · "))
             }
         }
     }

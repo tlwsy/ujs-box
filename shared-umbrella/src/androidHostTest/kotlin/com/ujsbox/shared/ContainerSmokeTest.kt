@@ -6,10 +6,17 @@ import com.ujsbox.core.common.*
 import com.ujsbox.core.network.*
 import com.ujsbox.core.storage.*
 import com.ujsbox.core.storage.db.UjsBoxCache
+import com.ujsbox.feature.academic.EmptyClassroomUiEvent
+import com.ujsbox.feature.academic.EmptyClassroomUiState
+import com.ujsbox.feature.library.LibraryUiEvent
+import com.ujsbox.feature.library.LibraryUiState
+import io.ktor.client.plugins.cookies.ConstantCookiesStorage
 import com.ujsbox.feature.quzhi.*
 import com.ujsbox.schoolauth.*
 import io.ktor.http.*
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlin.test.*
 
 class ContainerSmokeTest {
@@ -42,11 +49,35 @@ class ContainerSmokeTest {
         val container = AppContainer(PlatformDependencies(NamespacedCacheStore(driver), InMemorySecureStorage(), signals,
             StubBleClient(BleState.Unsupported), OfflineWaterGateway))
         try {
+            val classrooms = container.makeEmptyClassroomViewModel()
+            assertIs<EmptyClassroomUiState.Loading>(classrooms.state.value)
+            classrooms.onEvent(EmptyClassroomUiEvent.LoadInitial)
+            val signedOut = withTimeout(5000) { classrooms.state.first { it is EmptyClassroomUiState.Error } }
+            assertIs<DomainError.AuthExpired>((signedOut as EmptyClassroomUiState.Error).error)
+            assertFalse(classrooms.headline.value.available)
             assertEquals(ModuleId.entries.toSet(), container.moduleEntries.map { it.id }.toSet())
             assertEquals(NetworkNamespace.entries.size, container.httpClientIdentityMap().values.toSet().size)
             val url = Url("https://example.invalid/")
             val auth = container.clients.getValue(NetworkNamespace.SCHOOL_AUTH)
             auth.cookies.addCookie(url, Cookie("isolation", "test"))
+            assertTrue(auth.cookies.get(url).isNotEmpty())
+            val library = container.clients.getValue(NetworkNamespace.LIBRARY)
+            assertIs<ConstantCookiesStorage>(library.cookies)
+            library.cookies.addCookie(url, Cookie("ignored", "fixture"))
+            assertTrue(library.cookies.get(url).isEmpty())
+            val entry = container.moduleEntries.single { it.id == ModuleId.LIBRARY }
+            assertEquals(ModuleCategory.THIRD_PARTY, entry.id.category)
+            val model = container.makeLibraryViewModel()
+            model.onEvent(LibraryUiEvent.LoadInitial)
+            withTimeout(5000) { model.state.first { it is LibraryUiState.AuthRequired } }
+            assertTrue(model.headline.value.needsAuth)
+            val notice = MaintenanceNotice("维护", "测试", null)
+            container.remoteConfigStore.setModuleAvailabilityOverride(ModuleId.LIBRARY, ModuleAvailability.Maintenance(notice))
+            withTimeout(5000) { model.state.first { it == LibraryUiState.Maintenance(notice) } }
+            assertTrue(model.headline.value.isMaintenance)
+            assertTrue(container.moduleEntries.filter { it != entry }.all { it.availability.value == ModuleAvailability.Active })
+            container.remoteConfigStore.setModuleAvailabilityOverride(ModuleId.LIBRARY, null)
+            withTimeout(5000) { model.state.first { it is LibraryUiState.AuthRequired } }
             assertTrue(auth.cookies.get(url).isNotEmpty())
             for (other in container.clients.values.filter { it !== auth }) {
                 assertNotSame(auth.client, other.client)

@@ -10,7 +10,8 @@ enum class ModuleId(val key: String, val displayName: String, val category: Modu
     PORTAL("portal", "校园门户", ModuleCategory.SCHOOL),
     PANGGUAI("pangguai", "胖乖洗衣", ModuleCategory.THIRD_PARTY),
     QUZHI("quzhi", "趣智饮水", ModuleCategory.THIRD_PARTY),
-    BUS("bus", "实时公交", ModuleCategory.THIRD_PARTY)
+    BUS("bus", "实时公交", ModuleCategory.THIRD_PARTY),
+    LIBRARY("library", "图书馆座位", ModuleCategory.THIRD_PARTY)
 }
 data class MaintenanceNotice(val title: String, val message: String, val originalServiceUrl: String?)
 sealed interface ModuleAvailability {

@@ -3,6 +3,7 @@ package com.ujsbox.app.ui
 import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.core.common.RemoteConfigStore
 import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
@@ -20,6 +21,7 @@ internal class RootModels(
     val campusSessionClient: CampusSessionClient,
     val campusAuthViewModel: CampusAuthViewModel,
     val academicViewModel: AcademicViewModel,
+    val emptyClassroomViewModel: EmptyClassroomViewModel,
     val hubViewModel: CampusHubViewModel,
     val mailViewModel: MailViewModel,
     val volunteerViewModel: VolunteerViewModel,

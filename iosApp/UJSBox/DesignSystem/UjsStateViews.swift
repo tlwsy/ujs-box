@@ -96,19 +96,23 @@ struct UjsEmptyStateView: View {
 struct UjsErrorStateView: View {
     let error: DomainError
     var retryLabel: String = "重试"
+    var messageOverride: String? = nil
+    var showRetry: Bool = true
     let onRetry: () -> Void
 
     var body: some View {
         ContentUnavailableView {
             Label(failure.title, systemImage: failure.symbol)
         } description: {
-            Text(domainErrorMessage(error))
+            Text((messageOverride?.isEmpty == false ? messageOverride : nil) ?? domainErrorMessage(error))
         } actions: {
-            Button(action: onRetry) {
-                Text(retryLabel)
-                    .frame(minHeight: UjsTouchTarget.minimum)
+            if showRetry {
+                Button(action: onRetry) {
+                    Text(retryLabel)
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                }
+                .ujsGlassButton(prominent: true)
             }
-            .ujsGlassButton(prominent: true)
         }
         .padding(UjsSpacing.lg)
     }

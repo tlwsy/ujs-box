@@ -18,7 +18,7 @@ final class RootNavigationTests: XCTestCase {
         let session = UjsSession.uiTestSession()
         defer { session.shutdown() }
         session.paths[.today] = [.bus]
-        for host in ["mail", "volunteer", "water", "life", "laundry", "bus"] {
+        for host in ["mail", "volunteer", "water", "life", "laundry", "bus", "study"] {
             let url = try XCTUnwrap(URL(string: "ujsbox://\(host)"))
             session.requestedScanner = .water
             session.handleDeepLink(url)

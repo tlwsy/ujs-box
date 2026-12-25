@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.combine
 import com.ujsbox.feature.pangguai.*
 import com.ujsbox.feature.quzhi.*
 import com.ujsbox.feature.bus.*
+import com.ujsbox.feature.library.*
 import com.ujsbox.schoolauth.*
 import kotlinx.coroutines.*
 
@@ -87,6 +88,9 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     fun makeCampusHubViewModel() = CampusHubViewModel(cache)
     val campusSessionClient: CampusSessionClient = DefaultCampusSessionClient(campusHttp, schoolCookies, campusAuthRepository, rewriter)
     private val academicRepository = DefaultAcademicRepository(campusSessionClient, platformDependencies.cache, diagnostics = diagnosticLogStore)
+    private val classroomRepository = DefaultEmptyClassroomRepository(
+        campusSessionClient, academicRepository, platformDependencies.cache, diagnostics = diagnosticLogStore,
+    )
     private val portalRepository = DefaultPortalRepository(campusSessionClient, platformDependencies.cache, diagnostics = diagnosticLogStore)
     fun makeCampusAuthViewModel(): CampusAuthViewModel = CampusAuthViewModel(campusAuthRepository)
     val remoteConfigDataSource: RemoteConfigDataSource = PublicConfigDataSource(clients.getValue(NetworkNamespace.REMOTE_CONFIG))
@@ -96,11 +100,14 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val laundry = PangguaiModuleEntry(remoteConfigStore)
     private val water = QuzhiModuleEntry(remoteConfigStore)
     private val bus = BusModuleEntry(remoteConfigStore)
+    private val library = LibraryModuleEntry(remoteConfigStore)
     private fun campusEntry(module: ModuleId): CampusModuleEntry = object : CampusModuleEntry {
         override val id = module
         override val availability = remoteConfigStore.availabilityFor(module)
     }
-    val moduleEntries: List<CampusModuleEntry> = listOf(academic, portal, laundry, water, bus, campusEntry(ModuleId.VOLUNTEER), campusEntry(ModuleId.MAIL))
+    val moduleEntries: List<CampusModuleEntry> = listOf(
+        academic, portal, laundry, water, bus, library, campusEntry(ModuleId.VOLUNTEER), campusEntry(ModuleId.MAIL),
+    )
     private val quzhiCloud = QzxyCloudClient(clients.getValue(NetworkNamespace.QUZHI))
     private val quzhiAccounts = QuzhiAccountRepository(quzhiCloud, platformDependencies.secureStorage, platformDependencies.cache)
     private val gateway = platformDependencies.waterGateway ?: QuzhiWaterGateway(quzhiCloud, quzhiAccounts, platformDependencies.cache,
@@ -110,13 +117,19 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         platformDependencies.laundryPhoneBrand),
         platformDependencies.secureStorage, platformDependencies.cache)
     private val busRepository = DefaultBusRepository(clients.getValue(NetworkNamespace.BUS), platformDependencies.cache, platformDependencies.busEndpoint, diagnosticLogStore)
+    // LIBRARY uses the factory's stateless cookie jar and no-redirect, no-replay engine directly.
+    private val libraryRepository = LibraryRepository(
+        clients.getValue(NetworkNamespace.LIBRARY), secureStorage, platformDependencies.cache, diagnosticLogStore,
+    )
     private val waterController = WaterSessionController(platformDependencies.cache, water,
         platformDependencies.bleClient, gateway, scope, quzhiAccounts, diagnosticLogStore)
     fun makeAcademicViewModel(): AcademicViewModel = AcademicViewModel(academicRepository)
+    fun makeEmptyClassroomViewModel(): EmptyClassroomViewModel = EmptyClassroomViewModel(classroomRepository)
     fun makePortalViewModel(): PortalViewModel = PortalViewModel(portalRepository)
     fun makePangguaiViewModel(): PangguaiViewModel = PangguaiViewModel(laundry, laundryRepository)
     fun makeQuzhiViewModel(): QuzhiViewModel = QuzhiViewModel(waterController, water)
     fun makeBusViewModel(): BusViewModel = BusViewModel(bus, busRepository)
+    fun makeLibraryViewModel(): LibraryViewModel = LibraryViewModel(library, libraryRepository)
     suspend fun fetchBusLiveActivitySnapshot(lineId: String, boardingStop: String? = null): BusLiveActivitySnapshot =
         busRepository.fetchLiveActivitySnapshot(lineId, boardingStop)
     fun httpClientIdentityMap(): Map<NetworkNamespace, Int> = clients.mapValues { it.value.client.hashCode() }

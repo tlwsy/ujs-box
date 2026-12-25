@@ -95,6 +95,7 @@
                 <data android:scheme="ujsbox" android:host="water" />
                 <data android:scheme="ujsbox" android:host="laundry" />
                 <data android:scheme="ujsbox" android:host="bus" />
+                <data android:scheme="ujsbox" android:host="study" />
                 <data android:scheme="ujsbox" android:host="me" />
             </intent-filter>
         </activity>

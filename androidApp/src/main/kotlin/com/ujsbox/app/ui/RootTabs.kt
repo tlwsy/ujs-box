@@ -57,6 +57,7 @@ internal val rootTabs = listOf(
             signedIn = access.signedIn,
             offline = access.offline,
             academic = models.academicViewModel,
+            study = models.emptyClassroomViewModel,
             volunteer = models.volunteerViewModel,
             mail = models.mailViewModel,
             water = models.quzhiViewModel,
@@ -91,7 +92,7 @@ internal val rootTabs = listOf(
             hub = models.hubViewModel,
             badges = serviceBadges(
                 access.canViewRecords, models.volunteerViewModel, models.mailViewModel,
-                models.quzhiViewModel, models.pangguaiViewModel,
+                models.quzhiViewModel, models.pangguaiViewModel, models.emptyClassroomViewModel,
             ),
             onOpen = navigation::openService,
             onPortal = { navigation.page = ServicePage.PORTAL },

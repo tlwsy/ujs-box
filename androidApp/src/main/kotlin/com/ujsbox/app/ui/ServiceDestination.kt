@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.ujsbox.app.R
 import com.ujsbox.app.design.UjsEmptyStateView
+import com.ujsbox.feature.academic.AcademicTab
 
 @Composable
 internal fun ServiceDestination(
@@ -29,6 +30,12 @@ internal fun ServiceDestination(
             }
         }
         ServicePage.BUS -> BusScreen(models.busViewModel, onBack = { navigation.navigateUp(access.canViewRecords) })
+        ServicePage.STUDY -> StudyScreen(
+            viewModel = models.emptyClassroomViewModel,
+            canViewRecords = access.canViewRecords,
+            onLogin = onLogin,
+            onOpenTimetable = { navigation.openAcademic(AcademicTab.TIMETABLE) },
+        )
         ServicePage.PORTAL, ServicePage.WEB -> PortalScreen(
             viewModel = models.portalViewModel,
             campusSessionClient = models.campusSessionClient,

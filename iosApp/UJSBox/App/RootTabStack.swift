@@ -48,6 +48,11 @@ struct RootTabStack: View {
                 .navigationTitle("实时公交")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { diagnosticsToolbarItem }
+        case .study:
+            StudyHubView(onLogin: { showAuthSheet = true })
+                .navigationTitle("去哪自习")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { diagnosticsToolbarItem }
         }
     }
 

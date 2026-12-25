@@ -55,6 +55,8 @@ import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
+import com.ujsbox.feature.academic.EmptyClassroomUiState
+import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiAuthState
 import com.ujsbox.feature.pangguai.PangguaiUiState
@@ -72,16 +74,40 @@ internal fun serviceBadges(
     mail: MailViewModel,
     water: QuzhiViewModel,
     laundry: PangguaiViewModel,
+    study: EmptyClassroomViewModel? = null,
 ): Map<String, String> {
     val hours by volunteer.headline.collectAsStateWithLifecycle()
     val inbox by mail.headline.collectAsStateWithLifecycle()
     val session by water.state.collectAsStateWithLifecycle()
     val devices by laundry.state.collectAsStateWithLifecycle()
     val laundryAuth by laundry.authState.collectAsStateWithLifecycle()
+    val studyHeadline = study?.headline?.collectAsStateWithLifecycle()?.value
+    val studyState = study?.state?.collectAsStateWithLifecycle()?.value
     return buildMap {
         if (canViewRecords) {
             hours.summary?.let { put("volunteer", "${it.totalHours} h" + if (it.fromCache) " · 缓存" else "") }
             if (inbox.available) put("mail", "${inbox.totalUnread} 未读" + if (inbox.fromCache) " · 缓存" else "")
+            val availableRooms = studyHeadline?.takeIf { it.available }?.availableCount
+            if (availableRooms != null) {
+                val filter = when (studyState) {
+                    is EmptyClassroomUiState.Content -> studyState.filter
+                    is EmptyClassroomUiState.Empty -> studyState.filter
+                    else -> null
+                }
+                val todayIso = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString()
+                val isCurrentSlot = filter != null &&
+                    filter.selectedDateIso == todayIso &&
+                    filter.activePresetId == "now"
+                val prefix = when {
+                    isCurrentSlot -> ""
+                    filter != null && filter.selectedDateIso != todayIso ->
+                        "${formatStudyRelativeDateLabel(filter.selectedDateIso)} "
+                    studyHeadline.periodSummary.isNotBlank() -> "${studyHeadline.periodSummary} "
+                    else -> ""
+                }
+                val cacheTag = if (studyHeadline.fromCache) " · 缓存" else ""
+                put("study", "$prefix$availableRooms 间空闲$cacheTag")
+            }
         }
         when (session) {
             is WaterSessionUiState.Starting -> put("water", "启动中")
@@ -369,5 +395,6 @@ internal fun serviceIconRes(key: String): Int = when (key) {
     "water" -> R.drawable.ic_water_drop
     "laundry" -> R.drawable.ic_local_laundry_service
     "bus" -> R.drawable.ic_directions_bus
+    "study" -> R.drawable.ic_local_library
     else -> portalServiceIconRes(key)
 }

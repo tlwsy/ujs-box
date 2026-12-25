@@ -4,6 +4,9 @@ plugins {
 }
 
 kotlin.sourceSets {
+    maybeCreate("androidHostTest").dependencies {
+        implementation(libs.sql.sqlite.driver)
+    }
     getByName("commonMain").dependencies {
         api(project(":core:common"))
         implementation(project(":core:network"))

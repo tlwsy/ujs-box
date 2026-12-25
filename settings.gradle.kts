@@ -39,6 +39,7 @@ include(
     ":feature:pangguai",
     ":feature:quzhi",
     ":feature:bus",
+    ":feature:library",
     ":shared-umbrella",
     ":androidApp",
 )

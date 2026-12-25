@@ -16,7 +16,7 @@ final class UjsSession {
     }
 
     enum ServiceRoute: String, Hashable {
-        case mail, volunteer, water, laundry, bus
+        case mail, volunteer, water, laundry, bus, study
     }
 
     var selectedTab: AppTab = .today
@@ -28,6 +28,7 @@ final class UjsSession {
     let container: AppContainer
     let campusAuthViewModel: CampusAuthViewModel
     let academicViewModel: AcademicViewModel
+    let emptyClassroomViewModel: EmptyClassroomViewModel
     let portalViewModel: PortalViewModel
     let campusHubViewModel: CampusHubViewModel
     let volunteerViewModel: VolunteerViewModel
@@ -55,6 +56,7 @@ final class UjsSession {
         self.container = appContainer
         self.campusAuthViewModel = appContainer.makeCampusAuthViewModel()
         self.academicViewModel = useFixtures ? AcademicViewModel() : appContainer.makeAcademicViewModel()
+        self.emptyClassroomViewModel = useFixtures ? EmptyClassroomViewModel() : appContainer.makeEmptyClassroomViewModel()
         self.portalViewModel = appContainer.makePortalViewModel()
         self.campusHubViewModel = appContainer.makeCampusHubViewModel()
         self.volunteerViewModel = appContainer.makeVolunteerViewModel()
@@ -119,6 +121,7 @@ extension UjsSession {
             waterGateway: nil
         ), useFixtures: true)
         session.academicViewModel.onEvent(event: AcademicUiEventDebugSetState(preset: .content))
+        session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventDebugSetState(preset: .content))
         session.pangguaiViewModel.onEvent(event: PangguaiUiEventDebugSetState(preset: .content))
         return session
     }
