@@ -65,7 +65,11 @@ internal class BusStopLocator(private val scope: CoroutineScope, private val rep
             if (initialized) return // A manual action won while storage was being read.
             initialized = true
             if (!saved) return
-        } else if (!current.value.automatic) return
+        } else {
+            // Opt-in can precede the availability collector. Going unavailable clears both fields.
+            val nearby = current.value
+            if (!nearby.automatic || nearby.request != null || nearby.distanceMeters != null) return
+        }
         begin(askPermission = false)
     }
 

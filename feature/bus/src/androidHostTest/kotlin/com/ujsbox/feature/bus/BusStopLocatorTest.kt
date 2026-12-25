@@ -58,6 +58,38 @@ class BusStopLocatorTest {
         assertEquals(BusLocationIssue.NO_STOPS, locator.state.value.issue)
     }
 
+    @Test fun delayedAvailabilityPreservesOptInRequestAndAcceptsItsFix() = runBlocking {
+        val locator = BusStopLocator(this, null)
+        locator.enable()
+        val first = assertNotNull(locator.state.value.request)
+        assertTrue(first.askPermission)
+        locator.setAvailable(true)
+        assertEquals(first, locator.state.value.request)
+        locator.accept(fix(first.requestId), campusCatalog, names)
+        assertEquals("京江楼", locator.boardingStop.value)
+        assertEquals(12, locator.state.value.distanceMeters)
+    }
+
+    @Test fun delayedAvailabilityPreservesResolvedStopUntilTrackingRestarts() = runBlocking {
+        val locator = BusStopLocator(this, null)
+        locator.enable()
+        val first = assertNotNull(locator.state.value.request)
+        locator.accept(fix(first.requestId), campusCatalog, names)
+        locator.setAvailable(true)
+        assertNull(locator.state.value.request)
+        assertEquals("京江楼", locator.boardingStop.value)
+        assertEquals(12, locator.state.value.distanceMeters)
+
+        locator.setAvailable(false)
+        assertNull(locator.boardingStop.value)
+        assertEquals(BusNearbyState(automatic = true), locator.state.value)
+        locator.setAvailable(true)
+        val next = assertNotNull(locator.state.value.request)
+        assertNotEquals(first.requestId, next.requestId)
+        assertFalse(next.askPermission)
+        locator.setAvailable(false)
+    }
+
     @Test fun manualSelectionVisibilityAndPermissionFailureInvalidateOldCallbacks() = runBlocking {
         val locator = BusStopLocator(this, null)
         locator.enable()
