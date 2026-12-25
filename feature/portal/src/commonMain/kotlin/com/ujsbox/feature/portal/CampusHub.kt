@@ -11,11 +11,16 @@ data class CampusService(val id: CampusServiceId, val title: String, val subtitl
     val key get() = id.name.lowercase()
 }
 data class CampusServiceGroup(val title: String, val services: List<CampusService>)
-data class DashboardCard(val key: String, val title: String, val visible: Boolean = true)
 data class CampusHubState(
-    val query: String, val groups: List<CampusServiceGroup>, val pinned: List<CampusService>,
-    val shortcuts: List<CampusService>, val cards: List<DashboardCard>, val preferenceError: Boolean = false,
-)
+    val query: String,
+    val groups: List<CampusServiceGroup>,
+    val shortcuts: List<CampusService>,
+    val cards: List<DashboardCard>,
+    val preferenceError: Boolean = false,
+) {
+    val pinned: List<CampusService> get() = shortcuts
+    val allServices: List<CampusService> get() = CampusServiceRegistry.allServices
+}
 
 object CampusServiceRegistry {
     private val groups = listOf(
@@ -34,59 +39,170 @@ object CampusServiceRegistry {
             CampusService(CampusServiceId.STUDY, "去哪自习", "空教室查询与自习空间"),
         )),
     )
-    private val services = groups.flatMap { it.services }.associateBy { it.key }
-    private val cards = listOf(DashboardCard("academic", "今日课程")) + listOf("volunteer", "mail", "bus", "study", "parcel", "card").map {
-        DashboardCard(it, services.getValue(it).title)
-    }
+    internal val allServices = groups.flatMap { it.services }
+    private val services = allServices.associateBy { it.key }
+    private val defaults = listOf("water", "bus", "mail", "volunteer").map(services::getValue)
+
+    /** v1 only stored explicit pins. Preserve the shortcuts users actually saw. */
     internal fun restore(saved: String): CampusHubState {
-        val pinned = saved.substringBefore('|').split(',').distinct().mapNotNull(services::get)
-        val ordered = saved.substringAfter('|', "").split(',').mapNotNull { token ->
-            cards.find { it.key == token.removePrefix("-") }?.copy(visible = !token.startsWith('-'))
-        }
-        return state("", pinned, (ordered + cards).distinctBy { it.key })
+        val shortcuts = (decodeServices(saved) + defaults).distinct()
+        return state("", shortcuts, DashboardCardRegistry.restore(saved.substringAfter('|', ""), withDensity = false))
     }
-    internal fun state(query: String, pins: List<CampusService>, cards: List<DashboardCard>): CampusHubState {
+
+    internal fun restoreV2(saved: String): CampusHubState {
+        require('|' in saved) { "Invalid dashboard preferences" }
+        return state("", decodeServices(saved), DashboardCardRegistry.restore(saved.substringAfter('|'), withDensity = true))
+    }
+
+    private fun decodeServices(saved: String) =
+        saved.substringBefore('|').split(',').mapNotNull { find(it.trim()) }.distinct()
+
+    internal fun state(query: String, shortcuts: List<CampusService>, cards: List<DashboardCard>): CampusHubState {
         val matches = groups.mapNotNull { group ->
             val items = group.services.filter { "${group.title} ${it.title} ${it.subtitle} ${it.key}".contains(query.trim(), true) }
             if (items.isEmpty()) null else group.copy(services = items)
         }
-        val defaults = listOf("water", "bus", "mail", "volunteer").map(services::getValue)
-        return CampusHubState(query, matches, pins, (pins + defaults).distinct(), cards)
+        return CampusHubState(query, matches, shortcuts, cards)
     }
     internal fun find(key: String) = services[key]
 }
 
-class CampusHubViewModel(private val cache: NamespacedCacheStore) : ViewModel() {
+private const val LEGACY_KEY = "dashboard.v1"
+private const val PREFERENCES_KEY = "dashboard.v2"
+
+// An empty first field is an explicit empty list. Only stable registry keys and enum names are stored.
+private fun CampusHubState.encodeV2(): String =
+    shortcuts.joinToString(",") { it.key } + "|" + cards.joinToString(",") {
+        val key = if (it.visible) it.key else "-${it.key}"
+        "$key:${it.density.name}"
+    }
+
+class CampusHubViewModel internal constructor(
+    private val read: (String) -> String?,
+    private val write: (String, String) -> Unit,
+) : ViewModel() {
+    constructor(cache: NamespacedCacheStore) : this(
+        { key -> cache.read(StorageNamespace.PORTAL, key) },
+        { key, value -> cache.write(StorageNamespace.PORTAL, key, value) },
+    )
+
     private val registry = CampusServiceRegistry
-    private val key = "dashboard.v1"
-    private val screen = MutableStateFlow(try {
-        registry.restore(cache.read(StorageNamespace.PORTAL, key).orEmpty())
-    } catch (_: Exception) { registry.restore("").copy(preferenceError = true) })
+    private var readFailed = false
+    private val screen = MutableStateFlow(load())
     val state = screen.asStateFlow()
+
     fun search(query: String) {
         val old = screen.value
-        screen.value = registry.state(query, old.pinned, old.cards).copy(preferenceError = old.preferenceError)
+        screen.value = registry.state(query, old.shortcuts, old.cards).copy(preferenceError = old.preferenceError)
     }
-    fun togglePin(key: String) {
-        val service = registry.find(key) ?: return
-        val pins = screen.value.pinned
-        save(if (service in pins) pins - service else pins + service, screen.value.cards)
+
+    fun togglePin(key: String) = edit { old ->
+        val service = registry.find(key) ?: return@edit old
+        val shortcuts = old.shortcuts
+        old.copy(shortcuts = if (service in shortcuts) shortcuts - service else shortcuts + service)
     }
-    fun toggleCard(key: String) = save(screen.value.pinned, screen.value.cards.map {
-        if (it.key == key) it.copy(visible = !it.visible) else it
-    })
-    fun move(key: String, offset: Int) {
-        val list = screen.value.cards.toMutableList()
-        val index = list.indexOfFirst { it.key == key }
-        if (index < 0 || index + offset !in list.indices) return
-        list.add(index + offset, list.removeAt(index))
-        save(screen.value.pinned, list)
+
+    fun addShortcut(key: String) = edit { old ->
+        val service = registry.find(key) ?: return@edit old
+        if (service in old.shortcuts) old else old.copy(shortcuts = old.shortcuts + service)
     }
-    private fun save(pins: List<CampusService>, cards: List<DashboardCard>) {
-        val data = pins.joinToString(",") { it.key } + "|" + cards.joinToString(",") { if (it.visible) it.key else "-${it.key}" }
-        screen.value = try {
-            cache.write(StorageNamespace.PORTAL, key, data)
-            registry.state(screen.value.query, pins, cards)
-        } catch (_: Exception) { screen.value.copy(preferenceError = true) }
+
+    fun removeShortcut(key: String) = edit { old ->
+        old.copy(shortcuts = old.shortcuts.filterNot { it.key == key })
     }
+
+    fun moveShortcut(fromIndex: Int, toIndex: Int) = edit { old ->
+        old.copy(shortcuts = old.shortcuts.moved(fromIndex, toIndex))
+    }
+
+    fun reorderShortcuts(orderedKeys: List<String>) = edit { old ->
+        old.copy(shortcuts = old.shortcuts.reordered(orderedKeys) { it.key })
+    }
+
+    fun toggleCard(key: String) = changeCard(key) { it.copy(visible = !it.visible) }
+
+    fun setCardVisible(key: String, visible: Boolean) = changeCard(key) { it.copy(visible = visible) }
+
+    fun setCardDensity(key: String, density: DashboardCardDensity) = changeCard(key) {
+        if (it.supportsDensity) it.copy(density = density) else it
+    }
+
+    fun toggleCardDensity(key: String) = changeCard(key) {
+        if (!it.supportsDensity) it else it.copy(density = when (it.density) {
+            DashboardCardDensity.COMPACT -> DashboardCardDensity.DETAILED
+            DashboardCardDensity.DETAILED -> DashboardCardDensity.COMPACT
+        })
+    }
+
+    fun move(key: String, offset: Int) = edit { old ->
+        val from = old.cards.indexOfFirst { it.key == key }
+        old.copy(cards = old.cards.moved(from, from + offset))
+    }
+
+    fun moveCard(fromIndex: Int, toIndex: Int) = edit { old ->
+        old.copy(cards = old.cards.moved(fromIndex, toIndex))
+    }
+
+    fun reorderCards(orderedKeys: List<String>) = edit { old ->
+        old.copy(cards = old.cards.reordered(orderedKeys) { it.key })
+    }
+
+    fun resetDashboardPreferences() {
+        // An explicit reset can replace a corrupt record even when ordinary edits cannot load it.
+        val old = screen.value
+        val defaults = registry.restore("")
+        val next = defaults.copy(query = old.query, groups = old.groups)
+        if (next == old) return
+        val result = save(old, next)
+        if (!result.preferenceError) readFailed = false
+        screen.value = result
+    }
+
+    private fun changeCard(key: String, change: (DashboardCard) -> DashboardCard) = edit { old ->
+        old.copy(cards = old.cards.map { if (it.key == key) change(it) else it })
+    }
+
+    private fun load(): CampusHubState = try {
+        val saved = read(PREFERENCES_KEY)
+        if (saved != null) registry.restoreV2(saved) else {
+            val legacy = read(LEGACY_KEY)
+            val restored = registry.restore(legacy.orEmpty())
+            if (legacy == null) restored else save(restored, restored)
+        }
+    } catch (_: Exception) {
+        readFailed = true
+        registry.restore("").copy(preferenceError = true)
+    }
+
+    private fun edit(change: (CampusHubState) -> CampusHubState) {
+        // Never overwrite unread preferences with a mutation of the fallback defaults.
+        if (readFailed) {
+            readFailed = false
+            val restored = load()
+            if (readFailed) return
+            screen.value = restored.copy(query = screen.value.query, groups = screen.value.groups)
+        }
+        val old = screen.value
+        val next = change(old)
+        if (next != old) screen.value = save(old, next)
+    }
+
+    private fun save(old: CampusHubState, next: CampusHubState): CampusHubState = try {
+        write(PREFERENCES_KEY, next.encodeV2())
+        next.copy(preferenceError = false)
+    } catch (_: Exception) {
+        old.copy(preferenceError = true)
+    }
+}
+
+/** The destination is the final zero-based index, including hidden cards. */
+private fun <T> List<T>.moved(fromIndex: Int, toIndex: Int): List<T> {
+    if (fromIndex !in indices || toIndex !in indices || fromIndex == toIndex) return this
+    return toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
+}
+
+/** Reordering cannot add or remove items. Unmentioned keys keep their relative order at the end. */
+private fun <T> List<T>.reordered(orderedKeys: List<String>, key: (T) -> String): List<T> {
+    val remaining = associateByTo(linkedMapOf(), key)
+    return orderedKeys.mapNotNull(remaining::remove) + remaining.values
 }

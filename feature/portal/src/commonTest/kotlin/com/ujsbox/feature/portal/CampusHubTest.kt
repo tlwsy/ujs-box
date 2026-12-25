@@ -5,7 +5,8 @@ import kotlin.test.*
 class CampusHubTest {
     @Test fun preferencesMigrateWithRegistry() {
         val state = CampusServiceRegistry.restore("mail,removed,mail,ehall|-bus,mail,bus,removed")
-        assertEquals(listOf("mail", "ehall"), state.pinned.map { it.key })
+        assertEquals(listOf("mail", "ehall", "water", "bus", "volunteer"), state.pinned.map { it.key })
+        assertEquals(state.shortcuts, state.pinned)
         assertEquals(listOf("bus", "mail", "academic", "volunteer", "study", "parcel", "card"), state.cards.map { it.key })
         val space = state.groups.single { it.title == "出行与空间" }
         assertEquals(listOf(CampusServiceId.BUS, CampusServiceId.STUDY), space.services.map { it.id })
@@ -17,7 +18,7 @@ class CampusHubTest {
         assertEquals("宿舍与生活", parcelGroup.title)
         assertEquals(CampusServiceId.PARCEL, parcelGroup.services.single().id)
         val saved = CampusServiceRegistry.restore("parcel|-parcel,bus")
-        assertEquals("parcel", saved.pinned.single().key)
+        assertEquals(listOf("parcel", "water", "bus", "mail", "volunteer"), saved.pinned.map { it.key })
         assertEquals(DashboardCard("parcel", "驿站取件", false), saved.cards.first())
         val cardGroup = CampusServiceRegistry.state("电费", emptyList(), state.cards).groups.single()
         assertEquals("宿舍与生活", cardGroup.title)

@@ -88,7 +88,6 @@ internal val rootTabs = listOf(
             onAcademic = { navigation.openAcademic(AcademicTab.TIMETABLE) },
             onOpen = navigation::openService,
             onNative = navigation::openNative,
-            onCustomize = { navigation.selectedId = ME_TAB_ID },
         )
     },
     RootTab(

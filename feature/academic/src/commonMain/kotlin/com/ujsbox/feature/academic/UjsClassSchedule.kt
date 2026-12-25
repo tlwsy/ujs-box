@@ -39,6 +39,7 @@ data class TodayScheduleSummary(
     val transitionHint: CourseTransitionHint? = null, val remainingCount: Int = 0, val totalCountToday: Int = 0,
     val displayTitle: String = course?.title?.let(CourseTitleFormatter::compactTitle).orEmpty(),
     val isExam: Boolean = false, val note: String? = null, val renderedItem: RenderedCourseItem? = null,
+    val todayItems: List<RenderedCourseItem> = emptyList(),
 )
 
 /** 校办〔2026〕6号、17号. All dates and bells use the campus time zone, not the device zone. */
@@ -156,7 +157,9 @@ object UjsClassSchedule {
         if (scheduled.isEmpty()) return TodayScheduleSummary(TodaySchedulePhase.NO_CLASS_TODAY)
         fun unfinished(item: RenderedCourseItem) = epochSeconds(today, requireNotNull(item.clockSlot).endMinuteOfDay) >= nowEpochSeconds
         val index = scheduled.indexOfFirst(::unfinished)
-        if (index < 0) return TodayScheduleSummary(TodaySchedulePhase.FINISHED, totalCountToday = scheduled.size)
+        if (index < 0) return TodayScheduleSummary(
+            TodaySchedulePhase.FINISHED, totalCountToday = scheduled.size, todayItems = scheduled,
+        )
         val item = scheduled[index]
         val slot = requireNotNull(item.clockSlot)
         val live = window(item.course, slot, today, nowEpochSeconds)
@@ -166,6 +169,7 @@ object UjsClassSchedule {
             transitionHint = scheduled.getOrNull(index - 1)?.let { transitionBetween(it, item) },
             remainingCount = scheduled.count(::unfinished), totalCountToday = scheduled.size,
             displayTitle = item.displayTitle, isExam = item.kind == CourseSlotKind.EXAM, note = item.note, renderedItem = item,
+            todayItems = scheduled,
         )
     }
 

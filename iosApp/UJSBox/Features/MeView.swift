@@ -33,7 +33,7 @@ struct MeView: View {
             }
             Section("个性化") {
                 Button { editingCards = true } label: {
-                    Label("今日首页卡片管理", systemImage: "rectangle.grid.1x2")
+                    Label("今日首页自定义", systemImage: "rectangle.grid.1x2")
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
                 .disabled(hub == nil)
@@ -60,7 +60,7 @@ struct MeView: View {
         .listStyle(.insetGrouped)
         .refreshable { await dashboard.refreshCampusBadges(using: session) }
         .sheet(isPresented: $editingCards) {
-            if let hub { DashboardCardEditor(hub: hub) }
+            if let hub { DashboardEditorSheetView(hub: hub) }
         }
         .alert("志愿目标时长", isPresented: $editingGoal) {
             TextField("小时", text: $hours).keyboardType(.decimalPad)
@@ -200,56 +200,5 @@ struct MeView: View {
         case .codeSent: return "待验证"
         case .error: return "账号异常 · 去检查"
         }
-    }
-}
-
-private struct DashboardCardEditor: View {
-    @Environment(UjsSession.self) private var session
-    @Environment(\.dismiss) private var dismiss
-    let hub: CampusHubState
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Label("进行中设备与待核对订单始终置顶", systemImage: "pin.fill")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    if hub.preferenceError {
-                        Label("未能读写卡片设置，请稍后重试。", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(UjsSemanticColors.dangerTint)
-                    }
-                }
-                Section("显示与排序") {
-                    ForEach(hub.cards, id: \.key) { card in
-                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                            Toggle(card.title, isOn: Binding(get: { card.visible }, set: { next in
-                                if next != card.visible { session.campusHubViewModel.toggleCard(key: card.key) }
-                            }))
-                            .frame(minHeight: UjsTouchTarget.minimum)
-                            HStack(spacing: UjsSpacing.lg) {
-                                move(card, up: true).disabled(card.key == hub.cards.first?.key)
-                                move(card, up: false).disabled(card.key == hub.cards.last?.key)
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("今日卡片")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
-            }
-        }
-    }
-
-    private func move(_ card: DashboardCard, up: Bool) -> some View {
-        Button {
-            session.campusHubViewModel.move(key: card.key, offset: up ? -1 : 1)
-        } label: {
-            Label(up ? "上移" : "下移", systemImage: up ? "arrow.up" : "arrow.down")
-                .frame(minHeight: UjsTouchTarget.minimum)
-        }
-        .accessibilityLabel("\(up ? "上移" : "下移")\(card.title)")
     }
 }

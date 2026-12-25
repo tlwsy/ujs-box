@@ -7,15 +7,86 @@ struct TodayDashboardView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let hub: CampusHubState?
     let onLogin: () -> Void
+    @State private var isEditing: Bool
+
+    init(hub: CampusHubState?, onLogin: @escaping () -> Void, initialEditing: Bool = false) {
+        self.hub = hub
+        self.onLogin = onLogin
+        _isEditing = State(initialValue: initialEditing)
+    }
 
     var body: some View {
+        Group {
+            if isEditing, let hub {
+                editModeContent(hub)
+            } else {
+                normalContent
+            }
+        }
+        .toolbar {
+            if isEditing {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { isEditing = false }
+                }
+            } else {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if hub != nil {
+                        Button {
+                            isEditing = true
+                        } label: {
+                            Label("自定义今日页", systemImage: "slider.horizontal.3")
+                        }
+                    }
+                    Menu {
+                        Button("扫码绑定饮水机", systemImage: "drop") { scan(.water) }
+                        Button("扫码添加洗衣机", systemImage: "washer") { scan(.laundry) }
+                    } label: {
+                        Label("扫一扫", systemImage: "qrcode.viewfinder")
+                    }
+                }
+            }
+        }
+    }
+
+    private func editModeContent(_ hub: CampusHubState) -> some View {
+        let hasActiveDevices = dashboard.waterActivity != nil || !dashboard.laundryActivities.isEmpty
+        return VStack(spacing: 0) {
+            // Active water/laundry and unsettled orders remain pinned above the editor.
+            if hasActiveDevices {
+                VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                    DashboardDeviceCards()
+                }
+                .padding(.horizontal, UjsSpacing.lg)
+                .padding(.vertical, UjsSpacing.md)
+                .background(UjsSemanticColors.surfaceGrouped)
+            }
+            DashboardEditorView(
+                hub: hub,
+                hasPinnedDeviceActivity: hasActiveDevices,
+                onAddShortcut: { session.campusHubViewModel.addShortcut(key: $0) },
+                onRemoveShortcut: { session.campusHubViewModel.removeShortcut(key: $0) },
+                onReorderShortcuts: { session.campusHubViewModel.reorderShortcuts(orderedKeys: $0) },
+                onToggleCard: { session.campusHubViewModel.toggleCard(key: $0) },
+                onReorderCards: { session.campusHubViewModel.reorderCards(orderedKeys: $0) },
+                onSetCardDensity: { key, density in
+                    session.campusHubViewModel.setCardDensity(key: key, density: density)
+                },
+                onReset: { session.campusHubViewModel.resetDashboardPreferences() }
+            )
+        }
+        .background(UjsSemanticColors.surfaceGrouped)
+    }
+
+    private var normalContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: UjsSpacing.md) {
                 header
                 DashboardDeviceCards()
                 if let hub {
-                    ServiceShortcuts(services: hub.shortcuts, pinned: hub.pinned)
-                        .padding(.vertical, UjsSpacing.xs)
+                    if !hub.shortcuts.isEmpty {
+                        ServiceShortcuts(services: hub.shortcuts, pinned: hub.pinned)
+                            .padding(.vertical, UjsSpacing.xs)
+                    }
                     if hub.preferenceError {
                         Label("快捷栏偏好暂时无法保存，请稍后重试。", systemImage: "exclamationmark.triangle")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -27,25 +98,26 @@ struct TodayDashboardView: View {
                     } else if !dashboard.connected || dashboard.authConflict != nil {
                         signInCard
                     }
-                    let cards = hub.cards.filter { $0.visible && (dashboard.hasCampusAccess || $0.key == "bus" || $0.key == "parcel") }
+                    let cards = hub.cards.filter { $0.visible && (dashboard.hasCampusAccess || !$0.requiresCampusAccess) }
                     ForEach(rows(cards), id: \.id) { row in
                         if let second = row.second {
                             HStack(alignment: .top, spacing: UjsSpacing.md) {
-                                card(row.first)
-                                card(second)
+                                editableCard(row.first)
+                                editableCard(second)
                             }
                         } else {
-                            card(row.first)
+                            editableCard(row.first)
                         }
                     }
-                    if cards.isEmpty && dashboard.hasCampusAccess {
-                        Button {
-                            session.open(.me)
-                        } label: {
-                            Label("在“我的”中选择今日卡片", systemImage: "slider.horizontal.3")
-                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                    if cards.isEmpty {
+                        UjsEmptyStateView(
+                            systemImage: "slider.horizontal.3",
+                            title: "今日卡片已隐藏",
+                            description: "可在此重新开启卡片或调整顺序。",
+                            actionTitle: "自定义今日页"
+                        ) {
+                            isEditing = true
                         }
-                        .buttonStyle(.bordered)
                     }
                 } else {
                     UjsLoadingSkeletonView()
@@ -55,16 +127,6 @@ struct TodayDashboardView: View {
         }
         .background(UjsSemanticColors.surfaceGrouped)
         .refreshable { await refreshDashboard() }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button("扫码绑定饮水机", systemImage: "drop") { scan(.water) }
-                    Button("扫码添加洗衣机", systemImage: "washer") { scan(.laundry) }
-                } label: {
-                    Label("扫一扫", systemImage: "qrcode.viewfinder")
-                }
-            }
-        }
     }
 
     private func scan(_ route: UjsSession.ServiceRoute) {
@@ -137,13 +199,31 @@ struct TodayDashboardView: View {
         return result
     }
 
+    @ViewBuilder private func editableCard(_ item: DashboardCard) -> some View {
+        card(item)
+            .contextMenu {
+                Button("自定义今日页", systemImage: "slider.horizontal.3") {
+                    isEditing = true
+                }
+                if item.supportsDensity {
+                    let targetLabel = item.density == .compact ? item.detailedLabel : item.compactLabel
+                    Button("切换为\(targetLabel)", systemImage: "rectangle.compress.vertical") {
+                        session.campusHubViewModel.toggleCardDensity(key: item.key)
+                    }
+                }
+                Button("隐藏此卡片", systemImage: "eye.slash", role: .destructive) {
+                    session.campusHubViewModel.toggleCard(key: item.key)
+                }
+            }
+    }
+
     @ViewBuilder private func card(_ card: DashboardCard) -> some View {
         switch card.key {
-        case "academic": DashboardCourseCard(onLogin: onLogin)
-        case "study": DashboardStudyCard(onLogin: onLogin)
-        case "card": DashboardCardOverview(onLogin: onLogin)
-        case "volunteer": DashboardMetricCard(route: .volunteer, title: card.title, onLogin: onLogin)
-        case "mail": DashboardMetricCard(route: .mail, title: card.title, onLogin: onLogin)
+        case "academic": DashboardCourseCard(density: card.density, onLogin: onLogin)
+        case "study": DashboardStudyCard(density: card.density, onLogin: onLogin)
+        case "card": DashboardCardOverview(density: card.density, onLogin: onLogin)
+        case "volunteer": DashboardMetricCard(route: .volunteer, title: card.title, density: card.density, onLogin: onLogin)
+        case "mail": DashboardMetricCard(route: .mail, title: card.title, density: card.density, onLogin: onLogin)
         case "bus": DashboardBusCard()
         case "parcel": DashboardParcelCard()
         default: EmptyView()

@@ -69,8 +69,13 @@ internal fun LaundryActivityCard(
 }
 
 @Composable
-internal fun BusOverview(state: BusUiState, viewModel: BusViewModel, onOpen: () -> Unit) {
-    DashboardCardView("实时公交", R.drawable.ic_directions_bus, onOpen) {
+internal fun BusOverview(
+    state: BusUiState,
+    viewModel: BusViewModel,
+    onLongClick: (() -> Unit)? = null,
+    onOpen: () -> Unit,
+) {
+    DashboardCardView("实时公交", R.drawable.ic_directions_bus, onOpen, onLongClick = onLongClick) {
         when (state) {
             is BusUiState.Maintenance -> UjsMaintenanceStateView(state.notice)
             BusUiState.Loading -> UjsLoadingSkeleton(itemCount = 1)
@@ -104,6 +109,7 @@ internal fun BusOverview(state: BusUiState, viewModel: BusViewModel, onOpen: () 
 @Composable
 internal fun ParcelOverview(
     headline: ParcelHeadlineSnapshot,
+    onLongClick: (() -> Unit)? = null,
     onOpenPickup: () -> Unit,
     onOpenIdentity: () -> Unit,
 ) {
@@ -112,6 +118,7 @@ internal fun ParcelOverview(
         icon = R.drawable.ic_inventory_2,
         onOpen = onOpenPickup,
         warning = !headline.isMaintenance && headline.overdueCount > 0,
+        onLongClick = onLongClick,
     ) {
         when {
             headline.isMaintenance -> DashboardCaption("维护中")

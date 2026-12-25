@@ -3,7 +3,6 @@ package com.ujsbox.app.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -25,6 +24,7 @@ import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.app.ui.academic.grades.formatGpaValue
 import com.ujsbox.app.ui.academic.grades.formatGradeCredits
+import com.ujsbox.app.ui.dashboard.DashboardCustomizationSheet
 import com.ujsbox.feature.academic.AcademicUiState
 import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.mail.MailViewModel
@@ -140,7 +140,7 @@ internal fun MeScreen(
             }) { onNative("laundry") }
         }
         SettingsGroup("个性化") {
-            SettingsRow(R.drawable.ic_dashboard, "今日首页卡片", "调整显示内容和顺序") { manageCards = true }
+            SettingsRow(R.drawable.ic_dashboard, "今日首页自定义", "调整快捷入口、卡片顺序与密度") { manageCards = true }
             SettingsRow(R.drawable.ic_volunteer_activism, "志愿服务目标", when {
                 offline -> "重新连接后设置"
                 !signedIn -> "登录后设置"
@@ -167,7 +167,7 @@ internal fun MeScreen(
             }
         }
     }
-    if (manageCards) DashboardSettings(hub) { manageCards = false }
+    if (manageCards) DashboardCustomizationSheet(hub) { manageCards = false }
     if (editGoal && signedIn && summary != null) {
         GoalPicker(summary.goalHours, onDismiss = { editGoal = false }) {
             volunteer.updateGoal(it)
@@ -213,49 +213,6 @@ private fun SettingsRow(icon: Int, title: String, detail: String, onOpen: () -> 
             Text(detail, style = MaterialTheme.typography.bodySmall.tabularNumbers(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Icon(painterResource(R.drawable.ic_chevron_right), null)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DashboardSettings(hub: CampusHubViewModel, onDismiss: () -> Unit) {
-    val prefs by hub.state.collectAsStateWithLifecycle()
-    ModalBottomSheet(onDismissRequest = onDismiss, shape = UjsRadius.sheetShape,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(UjsSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
-        ) {
-            Text("今日首页卡片", style = MaterialTheme.typography.titleLarge)
-            Text("进行中的饮水和洗衣、待核对的订单始终置顶。", style = MaterialTheme.typography.bodyMedium)
-            prefs.cards.forEachIndexed { index, card ->
-                key(card.key) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Row(
-                            modifier = Modifier.weight(1f).heightIn(min = UjsTouchTarget.minimum)
-                                .toggleable(card.visible, role = Role.Switch, onValueChange = { hub.toggleCard(card.key) }),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-                        ) {
-                            Switch(checked = card.visible, onCheckedChange = null)
-                            Text(card.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                        }
-                        IconButton(onClick = { hub.move(card.key, -1) }, enabled = index > 0,
-                            modifier = Modifier.size(UjsTouchTarget.minimum)) {
-                            Icon(painterResource(R.drawable.ic_expand_less), "上移${card.title}")
-                        }
-                        IconButton(onClick = { hub.move(card.key, 1) }, enabled = index < prefs.cards.lastIndex,
-                            modifier = Modifier.size(UjsTouchTarget.minimum)) {
-                            Icon(painterResource(R.drawable.ic_expand_more), "下移${card.title}")
-                        }
-                    }
-                }
-            }
-            if (prefs.preferenceError) Text("偏好设置读写失败，请重试。", color = MaterialTheme.colorScheme.error)
-            FilledTonalButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth().heightIn(min = UjsTouchTarget.minimum)) {
-                Text("完成")
-            }
-        }
     }
 }
 

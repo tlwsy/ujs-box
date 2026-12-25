@@ -11,6 +11,8 @@ import com.ujsbox.feature.academic.EmptyClassroomUiState
 import com.ujsbox.feature.library.LibraryUiEvent
 import com.ujsbox.feature.library.LibraryUiState
 import com.ujsbox.feature.parcel.ParcelModuleEntry
+import com.ujsbox.feature.portal.CampusHubViewModel
+import com.ujsbox.feature.portal.DashboardCardDensity
 import io.ktor.client.plugins.cookies.ConstantCookiesStorage
 import com.ujsbox.feature.quzhi.*
 import com.ujsbox.schoolauth.*
@@ -40,21 +42,32 @@ class ContainerSmokeTest {
         UjsBoxCache.Schema.create(driver)
         val cache = NamespacedCacheStore(driver)
         try {
-            val hub = com.ujsbox.feature.portal.CampusHubViewModel(cache)
             cache.write(StorageNamespace.ACADEMIC, "dashboard.v1", "unrelated")
+            val otherNamespaces = StorageNamespace.entries.filterNot { it == StorageNamespace.PORTAL }
+            for (namespace in otherNamespaces) cache.write(namespace, "dashboard.v2", namespace.name)
+            val hub = CampusHubViewModel(cache)
             hub.togglePin("ehall")
             hub.togglePin("mail")
             hub.togglePin("unknown")
             hub.toggleCard("bus")
+            hub.setCardDensity("academic", DashboardCardDensity.DETAILED)
+            hub.toggleCardDensity("volunteer")
             hub.move("volunteer", -1)
             hub.search("志愿")
             assertEquals("volunteer", hub.state.value.groups.single().services.single().key)
-            val restored = com.ujsbox.feature.portal.CampusHubViewModel(cache).state.value
-            assertEquals(listOf("ehall", "mail"), restored.pinned.map { it.key })
+            assertNotNull(cache.read(StorageNamespace.PORTAL, "dashboard.v2"))
+            assertNull(cache.read(StorageNamespace.PORTAL, "dashboard.v1"))
+            val restored = CampusHubViewModel(cache).state.value
+            assertFalse(restored.preferenceError)
+            assertEquals(listOf("water", "bus", "volunteer", "ehall"), restored.pinned.map { it.key })
+            assertEquals(restored.pinned, restored.shortcuts)
             assertEquals("volunteer", restored.cards.first().key)
+            assertEquals(DashboardCardDensity.COMPACT, restored.cards.first().density)
+            assertEquals(DashboardCardDensity.DETAILED, restored.cards.single { it.key == "academic" }.density)
             assertFalse(restored.cards.single { it.key == "bus" }.visible)
             assertTrue(restored.query.isEmpty())
             assertEquals("unrelated", cache.read(StorageNamespace.ACADEMIC, "dashboard.v1"))
+            for (namespace in otherNamespaces) assertEquals(namespace.name, cache.read(namespace, "dashboard.v2"))
         } finally { cache.close() }
     }
     @Test fun clientsAndCookiesAreIsolated() = runBlocking {

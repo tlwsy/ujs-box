@@ -1,11 +1,13 @@
 package com.ujsbox.app.ui.dashboard
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -41,6 +43,7 @@ import com.ujsbox.feature.parcel.ParcelUiEvent
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.CampusService
+import com.ujsbox.feature.portal.DashboardCard
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.quzhi.WaterSessionUiState
 import com.ujsbox.feature.volunteer.VolunteerViewModel
@@ -73,8 +76,11 @@ internal fun TodayDashboardScreen(
     onAcademic: () -> Unit,
     onOpen: (CampusService) -> Unit,
     onNative: (String) -> Unit,
-    onCustomize: () -> Unit,
+    initialEditing: Boolean = false,
 ) {
+    var editing by rememberSaveable(initialEditing) { mutableStateOf(initialEditing) }
+    BackHandler(enabled = editing) { editing = false }
+
     val prefs by hub.state.collectAsStateWithLifecycle()
     val classes by academic.state.collectAsStateWithLifecycle()
     val studyState by study.state.collectAsStateWithLifecycle()
@@ -88,9 +94,10 @@ internal fun TodayDashboardScreen(
     val cardState by card.state.collectAsStateWithLifecycle()
     val canViewRecords = signedIn || offline
     val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry, study, parcel, card)
-    val cards = prefs.cards.filter { it.visible }.map { it.key }
-    val showBus = "bus" in cards
-    val showStudy = "study" in cards
+    val visibleCards = prefs.cards.filter { it.visible && (canViewRecords || !it.requiresCampusAccess) }
+    val allVisibleKeys = prefs.cards.filter { it.visible }.map { it.key }
+    val showBus = "bus" in allVisibleKeys
+    val showStudy = "study" in allVisibleKeys
     val linkedLaundry = laundryAuth == PangguaiAuthState.SignedIn && devices !is PangguaiUiState.Maintenance
     if (linkedLaundry) {
         LifecycleResumeEffect(laundry) {
@@ -179,6 +186,46 @@ internal fun TodayDashboardScreen(
     val list = rememberLazyListState()
     val warning = session is WaterSessionUiState.ReconcilingUnsettled || session is WaterSessionUiState.BlePermissionNeeded
     LaunchedEffect(warning) { if (warning) list.scrollToItem(0) }
+    val activeLaundry = (devices as? PangguaiUiState.Content)?.devices.takeIf { linkedLaundry }.orEmpty()
+        .filter { it.reminder != null || it.canFollow }.sortedByDescending { it.reminder != null }
+
+    if (editing) {
+        LazyColumn(
+            state = list,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = UjsSpacing.lg, end = UjsSpacing.lg, top = UjsSpacing.xs, bottom = UjsSpacing.xxl),
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+        ) {
+            // Active water/laundry and unsettled orders remain pinned at the top even while editing.
+            if (session.activeOrder()) {
+                item(key = "water") { WaterActivity(session, warning) { onNative("water") } }
+            }
+            if (activeLaundry.isNotEmpty()) {
+                item(key = "laundry") {
+                    LaundryActivityCard(
+                        active = activeLaundry,
+                        isOfflineCached = (devices as? PangguaiUiState.Content)?.isOfflineCached == true,
+                        onOpen = { onNative("laundry") },
+                    )
+                }
+            }
+            item(key = "editor") {
+                DashboardEditorContent(
+                    prefs = prefs,
+                    onAddShortcut = hub::addShortcut,
+                    onRemoveShortcut = hub::removeShortcut,
+                    onMoveShortcut = hub::moveShortcut,
+                    onToggleCard = hub::toggleCard,
+                    onMoveCard = hub::moveCard,
+                    onSetCardDensity = hub::setCardDensity,
+                    onReset = hub::resetDashboardPreferences,
+                    onDone = { editing = false },
+                )
+            }
+        }
+        return
+    }
+
     PullToRefreshBox(isRefreshing = manual, onRefresh = ::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = list,
@@ -197,21 +244,24 @@ internal fun TodayDashboardScreen(
                         "$greeting · ${now.format(campusDate)}", Modifier.weight(1f),
                         style = MaterialTheme.typography.titleMedium.tabularNumbers(),
                     )
+                    IconButton(onClick = { editing = true }, modifier = Modifier.size(UjsTouchTarget.minimum)) {
+                        Icon(painterResource(R.drawable.ic_edit), "自定义今日页")
+                    }
                     IconButton(onClick = ::refresh, enabled = !refreshing, modifier = Modifier.size(UjsTouchTarget.minimum)) {
                         Icon(painterResource(R.drawable.ic_refresh), "刷新今日")
                     }
                 }
             }
-            item(key = "shortcuts") { ServiceShortcuts(prefs.shortcuts, onOpen, badges) }
+            if (prefs.shortcuts.isNotEmpty()) {
+                item(key = "shortcuts") { ServiceShortcuts(prefs.shortcuts, onOpen, badges) }
+            }
             if (session.activeOrder()) {
                 item(key = "water") { WaterActivity(session, warning) { onNative("water") } }
             }
-            val active = (devices as? PangguaiUiState.Content)?.devices.takeIf { linkedLaundry }.orEmpty()
-                .filter { it.reminder != null || it.canFollow }.sortedByDescending { it.reminder != null }
-            if (active.isNotEmpty()) {
+            if (activeLaundry.isNotEmpty()) {
                 item(key = "laundry") {
                     LaundryActivityCard(
-                        active = active,
+                        active = activeLaundry,
                         isOfflineCached = (devices as? PangguaiUiState.Content)?.isOfflineCached == true,
                         onOpen = { onNative("laundry") },
                     )
@@ -233,12 +283,16 @@ internal fun TodayDashboardScreen(
             }
             // Pair only adjacent metrics; a user-defined card order always wins.
             val metricKeys = setOf("volunteer", "mail")
-            cards.forEachIndexed { index, key ->
-                when {
-                    key == "bus" -> item(key = key) { BusOverview(routes, bus) { onNative("bus") } }
-                    key == "parcel" -> item(key = key) {
+            val enterEditMode = { editing = true }
+            visibleCards.forEachIndexed { index, dashboardCard ->
+                when (dashboardCard.key) {
+                    "bus" -> item(key = dashboardCard.key) {
+                        BusOverview(routes, bus, onLongClick = enterEditMode) { onNative("bus") }
+                    }
+                    "parcel" -> item(key = dashboardCard.key) {
                         ParcelOverview(
                             headline = parcelHeadline,
+                            onLongClick = enterEditMode,
                             onOpenPickup = {
                                 parcel.onEvent(ParcelUiEvent.SelectTab(ParcelTab.PICKUP_CODES))
                                 onNative("parcel")
@@ -249,32 +303,39 @@ internal fun TodayDashboardScreen(
                             },
                         )
                     }
-                    !canViewRecords -> Unit
-                    key == "study" -> item(key = key) {
-                        StudyOverview(study, todayDate, onLogin) { onNative("study") }
+                    "study" -> item(key = dashboardCard.key) {
+                        StudyOverview(study, todayDate, dashboardCard.density, enterEditMode, onLogin) { onNative("study") }
                     }
-                    key == "academic" -> item(key = key) {
-                        CourseOverview(classes, now.toEpochSecond(), academic, onLogin, onAcademic)
+                    "academic" -> item(key = dashboardCard.key) {
+                        CourseOverview(classes, now.toEpochSecond(), academic, dashboardCard.density, enterEditMode, onLogin, onAcademic)
                     }
-                    key == "card" -> item(key = key) {
-                        CardOverview(card, onLogin) { onNative("card") }
+                    "card" -> item(key = dashboardCard.key) {
+                        CardOverview(card, dashboardCard.density, enterEditMode, onLogin) { onNative("card") }
                     }
-                    key in metricKeys -> {
-                        if (cards.getOrNull(index - 1) in metricKeys) return@forEachIndexed
-                        val keys = cards.drop(index).takeWhile { it in metricKeys }
-                        item(key = key) {
-                            MetricRow(keys) { name ->
-                                if (name == "mail") MailOverview(mail, onLogin) { onNative(name) }
-                                else VolunteerOverview(volunteer, onLogin) { onNative(name) }
+                    in metricKeys -> {
+                        if (visibleCards.getOrNull(index - 1)?.key in metricKeys) return@forEachIndexed
+                        val pair = visibleCards.drop(index).takeWhile { it.key in metricKeys }
+                        item(key = dashboardCard.key) {
+                            MetricRow(pair) { metricCard ->
+                                if (metricCard.key == "mail") {
+                                    MailOverview(mail, metricCard.density, enterEditMode, onLogin) { onNative("mail") }
+                                } else {
+                                    VolunteerOverview(volunteer, metricCard.density, enterEditMode, onLogin) { onNative("volunteer") }
+                                }
                             }
                         }
                     }
                 }
             }
-            if (cards.isEmpty()) {
+            if (visibleCards.isEmpty()) {
                 item(key = "customize") {
-                    UjsEmptyStateView(R.drawable.ic_dashboard, "今日卡片已隐藏", "可在“我的”里重新开启卡片。",
-                        actionLabel = "前往设置", onAction = onCustomize)
+                    UjsEmptyStateView(
+                        iconRes = R.drawable.ic_dashboard,
+                        title = "今日卡片已隐藏",
+                        description = "可在此重新开启卡片或调整顺序。",
+                        actionLabel = "自定义今日页",
+                        onAction = { editing = true },
+                    )
                 }
             }
         }
@@ -282,15 +343,15 @@ internal fun TodayDashboardScreen(
 }
 
 @Composable
-private fun MetricRow(keys: List<String>, content: @Composable (String) -> Unit) {
+private fun MetricRow(cards: List<DashboardCard>, content: @Composable (DashboardCard) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val minWidth = UjsTouchTarget.minimum * 3 * LocalDensity.current.fontScale.coerceAtLeast(1f)
-        if (keys.size == 2 && maxWidth >= minWidth * 2 + UjsSpacing.md) {
+        if (cards.size == 2 && maxWidth >= minWidth * 2 + UjsSpacing.md) {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md)) {
-                keys.forEach { Box(Modifier.weight(1f).fillMaxHeight(), propagateMinConstraints = true) { content(it) } }
+                cards.forEach { Box(Modifier.weight(1f).fillMaxHeight(), propagateMinConstraints = true) { content(it) } }
             }
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.md)) { keys.forEach { content(it) } }
+            Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.md)) { cards.forEach { content(it) } }
         }
     }
 }

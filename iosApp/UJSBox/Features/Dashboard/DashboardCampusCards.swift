@@ -6,6 +6,7 @@ struct DashboardMetricCard: View {
     @Environment(DashboardSnapshot.self) private var dashboard
     let route: UjsSession.ServiceRoute
     let title: String
+    var density: DashboardCardDensity = .detailed
     let onLogin: () -> Void
 
     private var isMail: Bool { route == .mail }
@@ -53,15 +54,17 @@ struct DashboardMetricCard: View {
 
     @ViewBuilder private func mailSummary(_ mail: MailHeadlineSnapshot) -> some View {
         metric(String(mail.totalUnread), unit: "封未读")
-        if mail.latestMessages.isEmpty {
-            Text("暂无近期邮件").font(.footnote).foregroundStyle(.secondary)
-        } else {
-            ForEach(mail.latestMessages.prefix(2), id: \.mailId) { message in
-                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                    Text(message.senderName.isEmpty ? "未署名" : message.senderName)
-                        .font(.footnote.weight(.medium)).lineLimit(1)
-                    Text(message.subject.isEmpty ? "无主题" : message.subject)
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        if density == .detailed {
+            if mail.latestMessages.isEmpty {
+                Text("暂无近期邮件").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                ForEach(mail.latestMessages.prefix(2), id: \.mailId) { message in
+                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                        Text(message.senderName.isEmpty ? "未署名" : message.senderName)
+                            .font(.footnote.weight(.medium)).lineLimit(1)
+                        Text(message.subject.isEmpty ? "无主题" : message.subject)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
             }
         }
@@ -75,13 +78,15 @@ struct DashboardMetricCard: View {
             .accessibilityValue(Double(summary.progress).formatted(.percent.precision(.fractionLength(0))))
         Text("目标 \(summary.goalHours) 小时 · \(summary.activityCount) 项")
             .font(.footnote).foregroundStyle(.secondary)
-        if let latest {
-            Text(latest.title).font(.footnote).lineLimit(2)
-        } else if summary.activityCount == 0 {
-            Text("暂无志愿记录").font(.footnote).foregroundStyle(.secondary)
-        }
-        if summary.unparsedCount > 0 {
-            Text("\(summary.unparsedCount) 项时长待核对").font(.caption).foregroundStyle(UjsSemanticColors.warningTint)
+        if density == .detailed {
+            if let latest {
+                Text(latest.title).font(.footnote).lineLimit(2)
+            } else if summary.activityCount == 0 {
+                Text("暂无志愿记录").font(.footnote).foregroundStyle(.secondary)
+            }
+            if summary.unparsedCount > 0 {
+                Text("\(summary.unparsedCount) 项时长待核对").font(.caption).foregroundStyle(UjsSemanticColors.warningTint)
+            }
         }
         if summary.fromCache { cacheNotice }
     }
@@ -134,6 +139,7 @@ struct DashboardIssue: View {
 struct DashboardCourseCard: View {
     @Environment(UjsSession.self) private var session
     @Environment(DashboardSnapshot.self) private var dashboard
+    var density: DashboardCardDensity = .compact
     let onLogin: () -> Void
 
     var body: some View {
@@ -216,6 +222,41 @@ struct DashboardCourseCard: View {
                 } else {
                     Label("今天没有课程", systemImage: "sun.max").font(.title3)
                 }
+                if density == .detailed && !summary.todayItems.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                        Text("今日共 \(summary.todayItems.count) 项安排")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(Array(summary.todayItems.enumerated()), id: \.offset) { _, item in
+                            let isFocused = summary.renderedItem == item
+                            HStack(alignment: .firstTextBaseline, spacing: UjsSpacing.sm) {
+                                Text(item.clockSlot.map { "\($0.startText)–\($0.endText)" } ?? "全天")
+                                    .font(.caption.weight(isFocused ? .semibold : .regular))
+                                    .foregroundStyle(isFocused ? Color.accentColor : Color.secondary)
+                                    .monospacedDigit()
+                                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                                    let title = item.displayTitle.isEmpty ? item.course.title : item.displayTitle
+                                    Text(item.kind == .exam ? "考试 · \(title)" : title)
+                                        .font(isFocused ? .subheadline.weight(.medium) : .footnote)
+                                        .foregroundStyle(isFocused ? .primary : .secondary)
+                                        .lineLimit(1)
+                                    let meta = [
+                                        item.course.room.isEmpty ? nil : item.course.room,
+                                        item.staggerBadge,
+                                    ].compactMap { $0 }.joined(separator: " · ")
+                                    if !meta.isEmpty {
+                                        Text(meta)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    }
+                }
             } else {
                 Text("暂无今日日程").foregroundStyle(.secondary)
             }
@@ -234,6 +275,7 @@ struct DashboardStudyCard: View {
     @Environment(UjsSession.self) private var session
     @Environment(DashboardSnapshot.self) private var dashboard
     @Environment(\.scenePhase) private var scenePhase
+    var density: DashboardCardDensity = .detailed
     let onLogin: () -> Void
 
     private var periodSuffix: String {
@@ -267,12 +309,14 @@ struct DashboardStudyCard: View {
                         UjsLoadingSkeletonView(count: 1)
                     case .empty(let value):
                         Text(value.title).font(.subheadline.weight(.medium))
-                        if let rec = value.recommendation, !rec.suggestedPeriods.isEmpty {
-                            Text(rec.title)
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(.tint)
+                        if density == .detailed {
+                            if let rec = value.recommendation, !rec.suggestedPeriods.isEmpty {
+                                Text(rec.title)
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(.tint)
+                            }
+                            Text(value.message).font(.footnote).foregroundStyle(.secondary)
                         }
-                        Text(value.message).font(.footnote).foregroundStyle(.secondary)
                         let emptyCaption = emptyMetaCaption(value)
                         if !emptyCaption.isEmpty {
                             Text(emptyCaption)
@@ -297,13 +341,15 @@ struct DashboardStudyCard: View {
                                 let count = dashboard.studyHeadline?.availableCount?.intValue ?? Int(value.totalMatchedCount)
                                 Text("\(count) 间空闲教室")
                                     .font(.title2.bold())
-                                if let recHint = dashboard.studyHeadline?.recommendationHint, !recHint.isEmpty {
-                                    Text(recHint)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.tint)
-                                } else if let hint = dashboard.studyHeadline?.topBuildingHint, !hint.isEmpty {
-                                    Text(hint)
-                                        .font(.subheadline)
+                                if density == .detailed {
+                                    if let recHint = dashboard.studyHeadline?.recommendationHint, !recHint.isEmpty {
+                                        Text(recHint)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.tint)
+                                    } else if let hint = dashboard.studyHeadline?.topBuildingHint, !hint.isEmpty {
+                                        Text(hint)
+                                            .font(.subheadline)
+                                    }
                                 }
                                 Text(metaCaption(value))
                                     .font(.caption)
@@ -357,7 +403,7 @@ struct DashboardStudyCard: View {
     private func emptyMetaCaption(_ value: EmptyClassroomUiStateEmpty) -> String {
         let parts: [String] = [
             StudyDateFormatting.relativeDateLabel(value.filter.selectedDateIso),
-            StudyDateFormatting.updatedClock(value.updatedAtEpochMillis).map { "更新于 \($0)" },
+            density == .detailed ? StudyDateFormatting.updatedClock(value.updatedAtEpochMillis).map { "更新于 \($0)" } : nil,
             value.fromCache ? "离线缓存" : nil
         ].compactMap { $0 }
         return parts.joined(separator: " · ")
@@ -367,7 +413,7 @@ struct DashboardStudyCard: View {
         let dateLabel = StudyDateFormatting.relativeDateLabel(value.filter.selectedDateIso)
         let parts: [String] = [
             dateLabel,
-            StudyDateFormatting.updatedClock(value.updatedAtEpochMillis).map { "更新于 \($0)" },
+            density == .detailed ? StudyDateFormatting.updatedClock(value.updatedAtEpochMillis).map { "更新于 \($0)" } : nil,
             value.fromCache ? "离线缓存" : nil,
             value.isRefreshing ? "正在更新" : nil
         ].compactMap { $0 }
@@ -378,6 +424,7 @@ struct DashboardStudyCard: View {
 struct DashboardCardOverview: View {
     @Environment(UjsSession.self) private var session
     @Environment(DashboardSnapshot.self) private var dashboard
+    var density: DashboardCardDensity = .detailed
     let onLogin: () -> Void
 
     var body: some View {
@@ -402,10 +449,12 @@ struct DashboardCardOverview: View {
                             .privacySensitive()
                         let details = [
                             headline.isLowBalance ? "余额偏低" : nil,
-                            headline.remainingKwh.map { kwh in
-                                let dorm = headline.boundDormTitle?.components(separatedBy: " · ").last ?? "宿舍电费"
-                                return "\(dorm) \(cardFormatKwh(kwh.doubleValue)) kWh" + (headline.isLowElectricity ? " · 偏低" : "")
-                            },
+                            (density == .detailed || headline.isLowElectricity)
+                                ? headline.remainingKwh.map { kwh in
+                                    let dorm = headline.boundDormTitle?.components(separatedBy: " · ").last ?? "宿舍电费"
+                                    return "\(dorm) \(cardFormatKwh(kwh.doubleValue)) kWh" + (headline.isLowElectricity ? " · 偏低" : "")
+                                }
+                                : nil,
                             headline.fromCache ? "离线缓存" : nil
                         ].compactMap { $0 }.joined(separator: " · ")
                         if !details.isEmpty {
