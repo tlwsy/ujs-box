@@ -19,6 +19,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.ujsbox.app.design.UjsBoxTheme
+import com.ujsbox.app.ui.quzhi.QuzhiWaterPane
 import com.ujsbox.core.ble.BleState
 import com.ujsbox.core.ble.StubBleClient
 import com.ujsbox.core.common.DiagnosticLogStore

@@ -15,6 +15,7 @@ import com.ujsbox.app.PangguaiAlarms
 import com.ujsbox.app.design.UjsBoxTheme
 import com.ujsbox.app.ui.academic.grades.GradesPane
 import com.ujsbox.app.ui.academic.timetable.AcademicScreen
+import com.ujsbox.app.ui.pangguai.PangguaiLaundryPane
 import com.ujsbox.core.common.RemoteConfigStore
 import com.ujsbox.feature.academic.AcademicPreset
 import com.ujsbox.feature.academic.AcademicUiEvent

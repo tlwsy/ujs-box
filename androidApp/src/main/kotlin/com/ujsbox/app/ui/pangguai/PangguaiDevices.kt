@@ -1,4 +1,4 @@
-package com.ujsbox.app.ui
+package com.ujsbox.app.ui.pangguai
 
 import android.content.ActivityNotFoundException
 import android.content.Context

@@ -19,6 +19,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.ujsbox.app.R
 import com.ujsbox.app.design.*
+import com.ujsbox.app.ui.quzhi.formatCharge
+import com.ujsbox.app.ui.quzhi.formatDuration
 import com.ujsbox.core.common.DomainError
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicUiState

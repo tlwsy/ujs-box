@@ -1,4 +1,4 @@
-package com.ujsbox.app.ui
+package com.ujsbox.app.ui.pangguai
 
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
