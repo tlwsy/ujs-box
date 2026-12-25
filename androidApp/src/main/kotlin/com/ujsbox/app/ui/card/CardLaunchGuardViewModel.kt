@@ -1,4 +1,4 @@
-package com.ujsbox.app.ui
+package com.ujsbox.app.ui.card
 
 import androidx.lifecycle.ViewModel
 import com.ujsbox.feature.card.CardRechargeLaunchPlan

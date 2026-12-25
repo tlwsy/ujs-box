@@ -15,7 +15,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.ujsbox.app.design.UjsBoxTheme
-import com.ujsbox.app.ui.CardLaunchGuardViewModel
+import com.ujsbox.app.ui.card.CardLaunchGuardViewModel
 import com.ujsbox.app.ui.RootModels
 import com.ujsbox.app.ui.UjsBoxRootScreen
 import com.ujsbox.app.widget.ParcelWidgetStore

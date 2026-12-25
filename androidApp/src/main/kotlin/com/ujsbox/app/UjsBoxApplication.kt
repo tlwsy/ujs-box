@@ -4,7 +4,7 @@ import android.app.Application
 import android.os.Build
 import com.ujsbox.core.network.NetworkPlatformContext
 import com.ujsbox.core.storage.DatabaseDriverFactory
-import com.ujsbox.app.ui.AndroidXProfileWebIsolationEngine
+import com.ujsbox.app.ui.card.AndroidXProfileWebIsolationEngine
 import com.ujsbox.feature.pangguai.QiekjRequestSigner
 import com.ujsbox.shared.AppContainer
 import com.ujsbox.shared.PlatformDependencies

@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.ujsbox.app.R
 import com.ujsbox.app.design.UjsEmptyStateView
+import com.ujsbox.app.ui.card.CardScreen
 import com.ujsbox.app.ui.pangguai.PangguaiLaundryPane
 import com.ujsbox.app.ui.quzhi.QuzhiWaterPane
 import com.ujsbox.app.ui.quzhi.WaterOrderNotice

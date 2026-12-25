@@ -1,5 +1,6 @@
 package com.ujsbox.app.ui
 
+import com.ujsbox.app.ui.card.CardLaunchGuardViewModel
 import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.core.common.RemoteConfigStore
 import com.ujsbox.feature.academic.AcademicViewModel

@@ -19,6 +19,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.ujsbox.app.R
 import com.ujsbox.app.design.*
+import com.ujsbox.app.ui.card.formatKwh
+import com.ujsbox.app.ui.card.formatYuanFromFen
 import com.ujsbox.app.ui.quzhi.formatCharge
 import com.ujsbox.app.ui.quzhi.formatDuration
 import com.ujsbox.core.common.DomainError
