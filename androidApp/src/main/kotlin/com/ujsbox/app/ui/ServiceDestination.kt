@@ -13,6 +13,7 @@ import com.ujsbox.app.ui.pangguai.PangguaiLaundryPane
 import com.ujsbox.app.ui.parcel.ParcelScreen
 import com.ujsbox.app.ui.quzhi.QuzhiWaterPane
 import com.ujsbox.app.ui.quzhi.WaterOrderNotice
+import com.ujsbox.app.ui.study.StudyScreen
 import com.ujsbox.feature.academic.AcademicTab
 
 @Composable

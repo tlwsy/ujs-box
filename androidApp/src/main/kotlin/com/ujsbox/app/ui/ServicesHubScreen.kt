@@ -57,6 +57,7 @@ import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.app.ui.card.formatKwh
 import com.ujsbox.app.ui.card.formatYuanFromFen
+import com.ujsbox.app.ui.study.formatStudyRelativeDateLabel
 import com.ujsbox.feature.academic.EmptyClassroomUiState
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.card.CardViewModel

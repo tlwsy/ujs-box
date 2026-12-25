@@ -23,6 +23,8 @@ import com.ujsbox.app.ui.card.formatKwh
 import com.ujsbox.app.ui.card.formatYuanFromFen
 import com.ujsbox.app.ui.quzhi.formatCharge
 import com.ujsbox.app.ui.quzhi.formatDuration
+import com.ujsbox.app.ui.study.formatStudyRelativeDateLabel
+import com.ujsbox.app.ui.study.formatStudyUpdatedClock
 import com.ujsbox.core.common.DomainError
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicUiState

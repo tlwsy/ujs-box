@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ujsbox.app.design.UjsBoxTheme
+import com.ujsbox.app.ui.study.StudyScreen
 import com.ujsbox.feature.academic.EmptyClassroomDebugPreset
 import com.ujsbox.feature.academic.EmptyClassroomUiEvent
 import com.ujsbox.feature.academic.EmptyClassroomUiState
