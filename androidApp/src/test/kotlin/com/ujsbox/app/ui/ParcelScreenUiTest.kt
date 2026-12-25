@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ujsbox.app.design.UjsBoxTheme
@@ -55,13 +56,14 @@ class ParcelScreenUiTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("查快递 / 添加运单").assertIsDisplayed()
+        composeRule.onNodeWithText("输入运单号").assertIsDisplayed()
         composeRule.onNodeWithText("暂无待取件").assertIsDisplayed()
+        composeRule.onNodeWithText("超时提醒").performScrollTo().assertIsDisplayed()
 
         composeRule.onNodeWithText("身份码").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("淘宝身份码").assertIsDisplayed()
-        composeRule.onNodeWithText("前往淘宝授权登录").assertIsDisplayed()
+        composeRule.onNodeWithText("登录淘宝").assertIsDisplayed()
 
         composeRule.onNodeWithText("取件码").performClick()
         composeRule.waitForIdle()
@@ -169,8 +171,8 @@ class ParcelScreenUiTest {
 
             composeRule.onNodeWithText("身份码").performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("淘宝动态身份码").assertIsDisplayed()
-            composeRule.onNodeWithText("横屏放大条码").assertIsDisplayed()
+            composeRule.onNodeWithText("淘宝身份码").assertIsDisplayed()
+            composeRule.onNodeWithText("横屏放大").assertIsDisplayed()
         } finally {
             cache.close()
         }

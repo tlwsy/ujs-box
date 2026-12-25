@@ -33,6 +33,7 @@ import com.ujsbox.feature.pangguai.PangguaiUiEvent
 import com.ujsbox.feature.pangguai.PangguaiUiState
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelHeadlineSnapshot
+import com.ujsbox.feature.parcel.ParcelTab
 import com.ujsbox.feature.parcel.ParcelUiEvent
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
@@ -205,7 +206,19 @@ internal fun TodayDashboardScreen(
             cards.forEachIndexed { index, key ->
                 when {
                     key == "bus" -> item(key = key) { BusOverview(routes, bus) { onNative("bus") } }
-                    key == "parcel" -> item(key = key) { ParcelOverview(parcelHeadline) { onNative("parcel") } }
+                    key == "parcel" -> item(key = key) {
+                        ParcelOverview(
+                            headline = parcelHeadline,
+                            onOpenPickup = {
+                                parcel.onEvent(ParcelUiEvent.SelectTab(ParcelTab.PICKUP_CODES))
+                                onNative("parcel")
+                            },
+                            onOpenIdentity = {
+                                parcel.onEvent(ParcelUiEvent.SelectTab(ParcelTab.IDENTITY_CODE))
+                                onNative("parcel")
+                            },
+                        )
+                    }
                     !canViewRecords -> Unit
                     key == "academic" -> item(key = key) {
                         CourseOverview(classes, now.toEpochSecond(), academic, onLogin, onAcademic)
@@ -475,20 +488,72 @@ private fun BusOverview(state: BusUiState, viewModel: BusViewModel, onOpen: () -
 }
 
 @Composable
-private fun ParcelOverview(headline: ParcelHeadlineSnapshot, onOpen: () -> Unit) {
+private fun ParcelOverview(
+    headline: ParcelHeadlineSnapshot,
+    onOpenPickup: () -> Unit,
+    onOpenIdentity: () -> Unit,
+) {
     DashboardCardView(
         label = "驿站取件",
         icon = R.drawable.ic_inventory_2,
-        onOpen = onOpen,
+        onOpen = onOpenPickup,
         warning = !headline.isMaintenance && headline.overdueCount > 0,
     ) {
         when {
-            headline.isMaintenance -> Caption("驿站取件维护中，点击查看公告或打开官方页面。")
-            headline.pendingCount == 0 -> Caption("暂无待取包裹，点此出示动态身份码或粘贴取件短信。")
-            else -> {
-                val overdueSuffix = if (headline.overdueCount > 0) " · ${headline.overdueCount} 件滞留预警" else ""
+            headline.isMaintenance -> Caption("维护中")
+            headline.pendingCount == 0 && headline.inTransitCount == 0 -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                ) {
+                    Text(
+                        text = "暂无待取件",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = onOpenIdentity,
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
+                    ) {
+                        Text("身份码")
+                    }
+                }
+            }
+            headline.pendingCount == 0 && headline.inTransitCount > 0 -> {
                 Text(
-                    text = "${headline.pendingCount} 件待取$overdueSuffix",
+                    text = "${headline.inTransitCount} 件快递在途",
+                    style = MaterialTheme.typography.titleMedium.tabularNumbers(),
+                )
+                headline.latestInTransit?.let { transit ->
+                    val status = transit.transitStatusLabel.ifBlank { "运输中" }
+                    val meta = listOfNotNull(
+                        transit.courier.takeIf { it.isNotBlank() },
+                        status,
+                        transit.waybillNo.takeIf { it.isNotBlank() }?.let { "尾号 ${it.takeLast(4)}" },
+                    ).joinToString(" · ")
+                    if (meta.isNotBlank()) Caption(meta)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
+                    FilledTonalButton(
+                        onClick = onOpenIdentity,
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
+                    ) {
+                        Text("身份码")
+                    }
+                }
+            }
+            else -> {
+                val summaryParts = buildList {
+                    add("${headline.pendingCount} 件待取")
+                    if (headline.inTransitCount > 0) add("${headline.inTransitCount} 件在途")
+                    if (headline.overdueCount > 0) add("${headline.overdueCount} 件滞留预警")
+                }
+                Text(
+                    text = summaryParts.joinToString(" · "),
                     style = MaterialTheme.typography.titleMedium.tabularNumbers(),
                 )
                 headline.latestParcel?.let { latest ->
@@ -502,6 +567,15 @@ private fun ParcelOverview(headline: ParcelHeadlineSnapshot, onOpen: () -> Unit)
                         .filter { it.isNotBlank() }
                         .joinToString(" · ")
                     if (meta.isNotBlank()) Caption(meta)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
+                    FilledTonalButton(
+                        onClick = onOpenIdentity,
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
+                    ) {
+                        Text("身份码")
+                    }
                 }
             }
         }

@@ -52,8 +52,12 @@ class ParcelViewModel internal constructor(
     private val scope = testScope ?: viewModelScope
     private val screen = MutableStateFlow<ParcelUiState>(ParcelUiState.Loading)
     private val summary = MutableStateFlow(ParcelHeadlineSnapshot(0, 0, null, false))
+    private val reminders = MutableStateFlow(ParcelReminderPlan(ready = false, alerts = emptyList()))
+    private val widget = MutableStateFlow<ParcelWidgetSnapshot?>(null)
     val state: StateFlow<ParcelUiState> = screen.asStateFlow()
     val headline: StateFlow<ParcelHeadlineSnapshot> = summary.asStateFlow()
+    val reminderPlan: StateFlow<ParcelReminderPlan> = reminders.asStateFlow()
+    val widgetSnapshot: StateFlow<ParcelWidgetSnapshot?> = widget.asStateFlow()
 
     private var nextDeadline: Job? = null
     private var nativeIdentityFetchJob: Job? = null
@@ -113,6 +117,8 @@ class ParcelViewModel internal constructor(
                 ),
             )
             summary.value = ParcelHeadlineSnapshot(0, 0, null, true)
+            reminders.value = ParcelReminderPlan(ready = true, alerts = emptyList())
+            widget.value = ParcelWidgetSnapshotBuilder.build(emptyList(), isMaintenance = true, nowEpochMillis = nowEpochMillis())
             return
         }
         try {
@@ -204,10 +210,28 @@ class ParcelViewModel internal constructor(
             pendingCount = active.size,
             inTransitCount = inTransit.size,
             overdueCount = overdue,
+            overdueReminderEnabled = snapshot.reminderSettings.enabled,
             hasOfficialSessionHint = snapshot.hint,
             waybillSearch = content.waybillSearch.copy(recentWaybills = snapshot.recentWaybills),
         )
-        summary.value = ParcelHeadlineSnapshot(active.size, overdue, active.firstOrNull(), false)
+        summary.value = ParcelHeadlineSnapshot(
+            pendingCount = active.size,
+            overdueCount = overdue,
+            latestParcel = active.firstOrNull(),
+            isMaintenance = false,
+            inTransitCount = inTransit.size,
+            latestInTransit = inTransit.firstOrNull(),
+        )
+        reminders.value = ParcelReminderPlanner.buildPlan(
+            records = snapshot.records,
+            settings = snapshot.reminderSettings,
+            nowEpochMillis = now,
+        )
+        widget.value = ParcelWidgetSnapshotBuilder.build(
+            records = snapshot.records,
+            isMaintenance = false,
+            nowEpochMillis = now,
+        )
         nextDeadline?.cancel()
         if (next != Long.MAX_VALUE) nextDeadline = scope.launch {
             delay(next.coerceAtLeast(1))
@@ -410,6 +434,13 @@ class ParcelViewModel internal constructor(
                     scope.launch { runCatching { nativeGateway.clearSession() } }
                 }
                 ParcelUiEvent.DismissNotice -> feedback()
+                is ParcelUiEvent.SetOverdueReminderEnabled -> {
+                    repository.setOverdueReminderEnabled(event.enabled)
+                    feedback(
+                        notice = if (event.enabled) "已开启 48/72 小时包裹滞留本地提醒"
+                        else "已关闭包裹滞留本地提醒",
+                    )
+                }
                 ParcelUiEvent.Refresh, is ParcelUiEvent.SetIdentityForegroundActive,
                 is ParcelUiEvent.CompleteLogoutOfficialSession -> Unit
             }

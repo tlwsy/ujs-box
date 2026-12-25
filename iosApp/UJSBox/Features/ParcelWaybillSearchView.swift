@@ -2,8 +2,7 @@ import SwiftUI
 import UIKit
 @preconcurrency import UJSBoxShared
 
-/// Inline waybill lookup card embedded directly inside the 取件码 tab.
-/// Submitting a waybill automatically adds arrived parcels to the pending list or tracks in-transit parcels.
+/// Minimal single-bar waybill search input embedded at the top of the 取件码 tab.
 struct ParcelInlineWaybillSearchCard: View {
     let searchState: WaybillSearchState
     let hasNativeSession: Bool
@@ -15,23 +14,24 @@ struct ParcelInlineWaybillSearchCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: UjsSpacing.sm) {
-            Text("查快递 / 添加运单")
-                .font(.headline)
-
-            Text(
-                hasNativeSession
-                    ? "输入或粘贴运单号，已到站自动显示取件码，未到站自动加入在途快递。"
-                    : "登录淘宝后输入运单号，自动查取件码或在途物流并加入列表。"
-            )
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-
-            HStack(spacing: UjsSpacing.sm) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
+            HStack(spacing: UjsSpacing.xs) {
+                Button {
+                    submitQuery(searchState.query)
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.plain)
+                .disabled(
+                    searchState.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                        isLoggingOut ||
+                        searchState.phase == .searching
+                )
+                .accessibilityLabel("查询运单")
 
                 TextField(
-                    "输入运单号（支持京东/顺丰/三通一达等）",
+                    "输入运单号",
                     text: Binding(
                         get: { searchState.query },
                         set: { onEvent(ParcelUiEventUpdateWaybillQuery(query: $0)) }
@@ -40,6 +40,7 @@ struct ParcelInlineWaybillSearchCard: View {
                 .textInputAutocapitalization(.characters)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
+                .disabled(isLoggingOut)
                 .focused($queryFocused)
                 .onSubmit { submitQuery(searchState.query) }
 
@@ -55,69 +56,35 @@ struct ParcelInlineWaybillSearchCard: View {
                     .accessibilityLabel("清空运单号")
                 }
             }
-            .padding(.horizontal, UjsSpacing.md)
+            .padding(.horizontal, UjsSpacing.xs)
             .frame(minHeight: UjsTouchTarget.minimum)
-            .background(
-                UjsSemanticColors.surfaceSecondary,
-                in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
-            )
-
-            HStack(spacing: UjsSpacing.sm) {
-                Button {
-                    pasteAndSearch()
-                } label: {
-                    Label("粘贴查单", systemImage: "doc.on.clipboard")
-                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                }
-                .ujsGlassButton(prominent: false)
-                .disabled(isLoggingOut || searchState.phase == .searching)
-
-                Button {
-                    submitQuery(searchState.query)
-                } label: {
-                    Label(
-                        searchState.phase == .searching ? "查询中…" : "查询并添加",
-                        systemImage: "magnifyingglass"
-                    )
-                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                }
-                .ujsGlassButton(prominent: true)
-                .disabled(
-                    searchState.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                        isLoggingOut ||
-                        searchState.phase == .searching
-                )
-            }
+            .background(Color(.systemBackground), in: Capsule())
 
             switch searchState.phase {
             case .searching:
-                Text(searchState.message ?? "正在查询运单物流与到站状态…")
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
                 UjsLoadingSkeletonView(count: 1)
 
             case .loginRequired:
                 inlineBanner(
-                    message: searchState.message ?? "需要登录淘宝账号后再查询运单",
+                    message: "需登录淘宝",
                     isError: false,
-                    actionTitle: "前往登录"
+                    actionTitle: "登录"
                 ) {
                     onOpenTaobaoAuth(false)
                 }
 
             case .riskControl:
                 inlineBanner(
-                    message: searchState.message ?? "触发淘宝安全验证，完成后自动恢复查单",
+                    message: "需安全验证",
                     isError: false,
-                    actionTitle: "去验证"
+                    actionTitle: "验证"
                 ) {
                     onOpenTaobaoAuth(true)
                 }
 
             case .notFound, .error:
                 inlineBanner(
-                    message: searchState.message ?? "暂未查到该运单记录，请核对单号后重试",
+                    message: searchState.phase == .notFound ? "未查到运单" : "查询失败",
                     isError: searchState.phase == .error,
                     actionTitle: "重试"
                 ) {
@@ -128,8 +95,6 @@ struct ParcelInlineWaybillSearchCard: View {
                 EmptyView()
             }
         }
-        .padding(UjsSpacing.lg)
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
     }
 
     private func inlineBanner(
@@ -149,28 +114,15 @@ struct ParcelInlineWaybillSearchCard: View {
         }
         .padding(.horizontal, UjsSpacing.md)
         .background(
-            UjsSemanticColors.surfaceSecondary,
+            Color(.systemBackground),
             in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
         )
     }
 
     private func submitQuery(_ raw: String) {
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !isLoggingOut else { return }
         queryFocused = false
         onEvent(ParcelUiEventSearchWaybill(waybillNo: raw))
-    }
-
-    private func pasteAndSearch() {
-        let raw = UIPasteboard.general.string ?? ""
-        let extracted = ParcelWaybillParser.shared.extractWaybillNo(raw: raw)
-        if extracted.isEmpty {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                onEvent(ParcelUiEventUpdateWaybillQuery(query: trimmed))
-            }
-        } else {
-            onEvent(ParcelUiEventUpdateWaybillQuery(query: extracted))
-            submitQuery(extracted)
-        }
     }
 }
 
@@ -184,7 +136,7 @@ struct ParcelInTransitCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UjsSpacing.sm) {
             HStack(spacing: UjsSpacing.sm) {
-                Text(record.courier.isEmpty ? "快递包裹" : record.courier)
+                Text(record.courier.isEmpty ? "快递" : record.courier)
                     .font(.headline)
                 Spacer(minLength: 0)
                 Text(record.transitStatusLabel.isEmpty ? "在途" : record.transitStatusLabel)
@@ -196,7 +148,7 @@ struct ParcelInTransitCardView: View {
             }
 
             if !record.waybillNo.isEmpty {
-                Text("运单号 \(record.waybillNo)")
+                Text(record.waybillNo)
                     .font(.footnote)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -211,10 +163,6 @@ struct ParcelInTransitCardView: View {
                     .font(.footnote)
                     .monospacedDigit()
                     .lineLimit(expanded ? nil : 2)
-            } else {
-                Text("在途运输中，到达菜鸟驿站后点同步将自动更新取件码")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
 
             if expanded && !record.traces.isEmpty {
@@ -228,7 +176,7 @@ struct ParcelInTransitCardView: View {
                         expanded.toggle()
                     } label: {
                         Label(
-                            expanded ? "收起物流" : "查看物流 (\(record.traces.count))",
+                            expanded ? "收起" : "物流 (\(record.traces.count))",
                             systemImage: expanded ? "chevron.up" : "chevron.down"
                         )
                         .font(.footnote.weight(.semibold))
@@ -243,7 +191,7 @@ struct ParcelInTransitCardView: View {
                     Image(systemName: "arrow.clockwise")
                         .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
                 }
-                .accessibilityLabel("刷新物流状态")
+                .accessibilityLabel("刷新物流")
 
                 Button {
                     UIPasteboard.general.string = record.waybillNo
@@ -257,7 +205,7 @@ struct ParcelInTransitCardView: View {
                     Image(systemName: "trash")
                         .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
                 }
-                .accessibilityLabel("删除在途记录")
+                .accessibilityLabel("删除")
             }
         }
         .padding(UjsSpacing.lg)

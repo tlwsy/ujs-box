@@ -158,7 +158,7 @@ internal fun ParcelSmsImportSheetContent(
                                     style = MaterialTheme.typography.titleMedium.tabularNumbers(),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                val meta = listOf(draft.stationName, draft.courier, draft.shelfOrLocker)
+                                val meta = listOf(draft.stationName, draft.courier, draft.shelfOrLocker, draft.waybillNo)
                                     .filter { it.isNotBlank() }
                                     .joinToString(" · ")
                                 if (meta.isNotBlank()) {

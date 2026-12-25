@@ -4,6 +4,7 @@ import UIKit
 
 struct ParcelView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(UjsSession.self) private var session
     let model: ParcelViewModel
 
     @State private var uiState: ParcelUiState = ParcelUiStateLoading.shared
@@ -321,18 +322,20 @@ struct ParcelView: View {
             }
             .padding(.horizontal, UjsSpacing.lg)
 
-            Text(identityStatusBanner(state))
-                .font(.footnote)
-                .monospacedDigit()
-                .foregroundStyle(identityBannerColor(state))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, UjsSpacing.md)
-                .padding(.vertical, UjsSpacing.sm)
-                .background(
-                    UjsSemanticColors.surfaceSecondary,
-                    in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
-                )
-                .padding(.horizontal, UjsSpacing.lg)
+            if let statusText = identityAlertBanner(state) {
+                Text(statusText)
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(identityBannerColor(state))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, UjsSpacing.md)
+                    .padding(.vertical, UjsSpacing.sm)
+                    .background(
+                        UjsSemanticColors.surfaceSecondary,
+                        in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                    )
+                    .padding(.horizontal, UjsSpacing.lg)
+            }
 
             ZStack {
                 if state.isLoggingOutOfficialSession {
@@ -387,39 +390,23 @@ struct ParcelView: View {
                     onOpenTaobaoAuth: { openTaobaoAuth(isChallenge: $0) }
                 )
 
-                HStack(spacing: UjsSpacing.sm) {
-                    Button {
-                        showSmsImportSheet = true
-                    } label: {
-                        Label("粘贴短信", systemImage: "doc.on.clipboard")
-                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                    }
-                    .ujsGlassButton(prominent: true)
-
-                    Button {
-                        editorItem = ParcelEditorItem(record: nil)
-                    } label: {
-                        Label("手动添加", systemImage: "plus")
-                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                    }
-                    .ujsGlassButton(prominent: false)
-                }
-
                 officialSyncBar(state)
 
                 if state.stationGroups.isEmpty && state.inTransitParcels.isEmpty {
-                    UjsEmptyStateView(
-                        systemImage: "shippingbox",
-                        title: "暂无待取件",
-                        description: "输入运单号自动查取件码或在途物流；登录淘宝后可同步官方待取包裹，也可粘贴短信导入。",
-                        actionTitle: state.hasNativeSession ? "同步官方包裹" : "粘贴短信导入"
-                    ) {
-                        if state.hasNativeSession {
-                            model.onEvent(event: ParcelUiEventSyncOfficialParcels.shared)
-                        } else {
-                            showSmsImportSheet = true
-                        }
+                    VStack(spacing: UjsSpacing.md) {
+                        Image(systemName: "shippingbox")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("暂无待取件")
+                            .font(.headline)
+                            .foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, UjsSpacing.xxxl)
+                    .background(
+                        Color(.systemBackground),
+                        in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                    )
                 } else {
                     ForEach(state.stationGroups, id: \.stationName) { group in
                         VStack(alignment: .leading, spacing: UjsSpacing.sm) {
@@ -497,6 +484,8 @@ struct ParcelView: View {
                         }
                     }
                 }
+
+                overdueReminderCard(state)
             }
             .padding(UjsSpacing.lg)
         }
@@ -504,20 +493,16 @@ struct ParcelView: View {
 
     @ViewBuilder
     private func officialSyncBar(_ state: ParcelUiStateContent) -> some View {
-        HStack(spacing: UjsSpacing.sm) {
-            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                Text("官方包裹自动提取")
-                    .font(.headline)
-                Text(officialParcelsSubtitle(state))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
+        HStack(spacing: UjsSpacing.xs) {
+            Text(officialParcelsStatusLabel(state))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(state.officialSyncPhase == .error ? UjsSemanticColors.dangerTint : .primary)
             Spacer(minLength: 0)
             if state.hasNativeSession {
                 Button {
                     model.onEvent(event: ParcelUiEventSyncOfficialParcels.shared)
                 } label: {
-                    Label(state.officialSyncPhase == .syncing ? "同步中…" : "同步", systemImage: "arrow.clockwise")
+                    Label(state.officialSyncPhase == .syncing ? "同步中" : "同步", systemImage: "arrow.clockwise")
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
                 .ujsGlassButton(prominent: false)
@@ -526,14 +511,67 @@ struct ParcelView: View {
                 Button {
                     openTaobaoAuth(isChallenge: false)
                 } label: {
-                    Text("登录同步")
+                    Text("登录")
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
                 .ujsGlassButton(prominent: false)
                 .disabled(state.isLoggingOutOfficialSession)
             }
+            Menu {
+                Button("粘贴短信", systemImage: "doc.on.clipboard") {
+                    showSmsImportSheet = true
+                }
+                Button("手动添加", systemImage: "plus") {
+                    editorItem = ParcelEditorItem(record: nil)
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+            }
+            .accessibilityLabel("更多添加方式")
         }
-        .padding(UjsSpacing.lg)
+        .padding(.leading, UjsSpacing.lg)
+        .padding(.trailing, UjsSpacing.xs)
+        .padding(.vertical, UjsSpacing.sm)
+        .background(.background, in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func overdueReminderCard(_ state: ParcelUiStateContent) -> some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            Toggle(
+                isOn: Binding(
+                    get: { state.overdueReminderEnabled },
+                    set: { enabled in
+                        if enabled {
+                            Task {
+                                _ = await ParcelNotifications.requestPermission()
+                                session.parcelNotifications.retry()
+                            }
+                        }
+                        model.onEvent(event: ParcelUiEventSetOverdueReminderEnabled(enabled: enabled))
+                    }
+                )
+            ) {
+                HStack(spacing: UjsSpacing.sm) {
+                    Text("超时提醒")
+                        .font(.subheadline.weight(.semibold))
+                    Text("48h / 72h")
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(minHeight: UjsTouchTarget.minimum)
+
+            if state.overdueReminderEnabled, let issue = session.parcelNotifications.issue {
+                ParcelNotificationNotice(issue: issue) {
+                    session.parcelNotifications.retry()
+                }
+            }
+        }
+        .padding(.horizontal, UjsSpacing.lg)
+        .padding(.vertical, UjsSpacing.md)
         .background(.background, in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
     }
 
@@ -721,21 +759,13 @@ struct ParcelView: View {
                 .screen
     }
 
-    private func identityStatusBanner(_ state: ParcelUiStateContent) -> String {
-        if state.isLoggingOutOfficialSession { return "正在清除淘宝授权会话…" }
+    private func identityAlertBanner(_ state: ParcelUiStateContent) -> String? {
+        if state.isLoggingOutOfficialSession { return "正在退出…" }
         switch state.nativeIdentityPhase {
-        case .ready where state.nativeIdentity.isRenderable:
-            return "淘宝动态身份码已就绪 · \(state.nativeIdentity.remainingSeconds)s 后自动换码 · 已提亮"
-        case .expired:
-            return state.nativeIdentityMessage ?? "身份码已过期，已自动隐藏旧码，请点击刷新"
-        case .loginRequired:
-            return state.nativeIdentityMessage ?? "登录淘宝后即可原生展示动态身份码，并自动同步待取包裹"
-        case .riskControlFallback:
-            return state.nativeIdentityMessage ?? "触发淘宝安全验证，完成后自动恢复原生展示"
-        case .errorFallback:
-            return state.nativeIdentityMessage ?? "网络连接异常，请检查网络后重试"
-        default:
-            return state.nativeIdentityMessage ?? "正在获取淘宝动态身份码…"
+        case .expired: return "已过期"
+        case .riskControlFallback: return "需安全验证"
+        case .errorFallback: return "加载失败"
+        case .ready, .loginRequired, .idle, .loading: return nil
         }
     }
 
@@ -749,20 +779,13 @@ struct ParcelView: View {
         }
     }
 
-    private func officialParcelsSubtitle(_ state: ParcelUiStateContent) -> String {
+    private func officialParcelsStatusLabel(_ state: ParcelUiStateContent) -> String {
         switch state.officialSyncPhase {
-        case .syncing:
-            return state.officialSyncMessage ?? "正在自动提取待取包裹（含京东入站）…"
-        case .ready:
-            return state.officialSyncMessage ?? "已自动提取菜鸟驿站待取包裹（含京东入站）"
-        case .loginRequired:
-            return state.officialSyncMessage ?? "登录淘宝后将自动提取并原生展示待取包裹"
-        case .fallbackH5, .error:
-            return state.officialSyncMessage ?? "同步失败，请检查网络后点击右侧重试"
-        case .idle:
-            return state.hasNativeSession
-                ? "支持自动提取菜鸟驿站待取包裹（含京东入站）"
-                : "登录淘宝后自动提取待取包裹，无需再进网页"
+        case .syncing: return "同步中…"
+        case .ready: return "已同步"
+        case .loginRequired: return "未登录淘宝"
+        case .fallbackH5, .error: return "同步失败"
+        case .idle: return state.hasNativeSession ? "官方包裹" : "未登录淘宝"
         }
     }
 

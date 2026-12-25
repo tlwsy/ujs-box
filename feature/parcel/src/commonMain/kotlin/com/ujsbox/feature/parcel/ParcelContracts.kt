@@ -57,6 +57,7 @@ data class ParsedParcelDraft(
     val stationName: String,
     val courier: String,
     val shelfOrLocker: String,
+    val waybillNo: String = "",
 ) {
     override fun toString() = "ParsedParcelDraft([redacted])"
 }
@@ -117,6 +118,8 @@ data class ParcelHeadlineSnapshot(
     val overdueCount: Int,
     val latestParcel: ParcelRecord?,
     val isMaintenance: Boolean,
+    val inTransitCount: Int = 0,
+    val latestInTransit: ParcelRecord? = null,
 )
 
 sealed interface ParcelUiState {
@@ -150,6 +153,7 @@ sealed interface ParcelUiState {
         val pendingCount: Int = 0,
         val inTransitCount: Int = 0,
         val overdueCount: Int = 0,
+        val overdueReminderEnabled: Boolean = false,
         val showPickedUp: Boolean = false,
         val identityWebPhase: ParcelWebSessionPhase = ParcelWebSessionPhase.IDLE,
         val identityWebMessage: String? = null,
@@ -249,5 +253,6 @@ sealed interface ParcelUiEvent {
         override fun toString() = "CompleteLogoutOfficialSession(success=$success)"
     }
     data object DismissNotice : ParcelUiEvent
+    data class SetOverdueReminderEnabled(val enabled: Boolean) : ParcelUiEvent
     data object Refresh : ParcelUiEvent
 }

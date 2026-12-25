@@ -17,12 +17,14 @@ import androidx.lifecycle.lifecycleScope
 import com.ujsbox.app.design.UjsBoxTheme
 import com.ujsbox.app.ui.RootModels
 import com.ujsbox.app.ui.UjsBoxRootScreen
+import com.ujsbox.app.widget.ParcelWidgetStore
 import com.ujsbox.app.widget.TimetableWidgetStore
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.parcel.ParcelTab
 import com.ujsbox.feature.parcel.ParcelUiEvent
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
@@ -36,7 +38,9 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var deepLinkHost by mutableStateOf<String?>(null)
+    private var deepLinkParcelTab by mutableStateOf<ParcelTab?>(null)
     private var deepLinkNonce by mutableIntStateOf(0)
+    private var parcelViewModelRef: ParcelViewModel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,6 +62,11 @@ class MainActivity : ComponentActivity() {
         val quzhiViewModel = provider[QuzhiViewModel::class.java]
         val busViewModel = provider[BusViewModel::class.java]
         val parcelViewModel = provider[ParcelViewModel::class.java]
+        parcelViewModelRef = parcelViewModel
+        deepLinkParcelTab?.let { tab ->
+            parcelViewModel.onEvent(ParcelUiEvent.SelectTab(tab))
+            deepLinkParcelTab = null
+        }
         val campusAuthViewModel = provider[CampusAuthViewModel::class.java]
 
         // A plan can change after leaving Life, even while the activity is stopped.
@@ -68,10 +77,18 @@ class MainActivity : ComponentActivity() {
             academicViewModel.reminderPlan.collect(app.academicAlarms::reconcile)
         }
         lifecycleScope.launch {
+            parcelViewModel.reminderPlan.collect(app.parcelAlarms::reconcile)
+        }
+        lifecycleScope.launch {
             combine(academicViewModel.widgetSnapshot, academicViewModel.reminderPlan) { snapshot, plan ->
                 snapshot to plan.ready
             }.collect { (snapshot, ready) ->
                 TimetableWidgetStore.sync(app, snapshot, ready)
+            }
+        }
+        lifecycleScope.launch {
+            parcelViewModel.widgetSnapshot.collect { snapshot ->
+                ParcelWidgetStore.sync(app, snapshot)
             }
         }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -84,6 +101,10 @@ class MainActivity : ComponentActivity() {
                 val academicPlan = academicViewModel.reminderPlan.value
                 if (academicPlan.ready && academicPlan.alerts.isNotEmpty()) {
                     app.academicAlarms.reconcile(academicPlan)
+                }
+                val parcelPlan = parcelViewModel.reminderPlan.value
+                if (parcelPlan.ready && parcelPlan.alerts.isNotEmpty()) {
+                    app.parcelAlarms.reconcile(parcelPlan)
                 }
             }
         })
@@ -124,6 +145,21 @@ class MainActivity : ComponentActivity() {
         val data = intent?.data ?: return
         if (!data.scheme.equals("ujsbox", ignoreCase = true)) return
         val host = data.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return
+        if (host == "parcel") {
+            val targetTab = when (data.getQueryParameter("tab")?.lowercase()) {
+                "identity" -> ParcelTab.IDENTITY_CODE
+                "pickup" -> ParcelTab.PICKUP_CODES
+                else -> null
+            }
+            if (targetTab != null) {
+                val vm = parcelViewModelRef
+                if (vm != null) {
+                    vm.onEvent(ParcelUiEvent.SelectTab(targetTab))
+                } else {
+                    deepLinkParcelTab = targetTab
+                }
+            }
+        }
         deepLinkHost = host
         deepLinkNonce += 1
     }

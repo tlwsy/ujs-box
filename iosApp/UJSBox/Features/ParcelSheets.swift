@@ -68,7 +68,7 @@ struct ParcelSmsImportSheet: View {
                                     Text(draft.pickupCode)
                                         .font(.headline)
                                         .monospacedDigit()
-                                    let meta = [draft.stationName, draft.courier, draft.shelfOrLocker]
+                                    let meta = [draft.stationName, draft.courier, draft.shelfOrLocker, draft.waybillNo]
                                         .filter { !$0.isEmpty }
                                         .joined(separator: " · ")
                                     if !meta.isEmpty {

@@ -12,7 +12,13 @@ object ParcelSmsParser {
     private val segmented = Regex("""[A-Z0-9]{1,4}(?:-[A-Z0-9]{1,4})?-[A-Z0-9]{2,8}""")
     private val plain = Regex("[A-Z0-9]{4,8}")
     private val pickupInstruction = Regex("取件|提货|取货|领取")
-    private val stationCode = Regex("""(?:^|[\s，,：:【（(])([A-Za-z0-9]{1,4}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,6})(?=$|[\s】）),，。]|取件|取货)""")
+    private val stationCode = Regex("""(?:^|[\s，,：:【（(])([A-Za-z0-9]{1,4}-[A-Za-z0-9]{1,3}-[A-Za-z0-9]{2,6})(?=$|[\s】）),，。]|取件|取货|到|或)""")
+    private val dateLike = Regex("""^(?:19|20)\d{2}-\d{1,2}-\d{1,2}$""")
+    private val embeddedWaybill = Regex(
+        """(?:(?:运单号?|快递单号|物流单号|单号)\s*[:：#]?\s*([A-Za-z]{0,5}\d{7,25}[A-Za-z0-9]{0,4})|\b((?:JD[A-Z]{0,3}|SF|YT|ZT|ST|YD|JT|DPK|EA|EB|EC|EE|EG|EJ|EM|EP|EX|EY|EZ|KK|TT|HT|BS|CN)\d{8,22})\b)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val phoneNumber = Regex("""^1[3-9]\d{9}$""")
     private val locker = Regex("""([零〇一二两三四五六七八九十]{1,3}|\d{1,3})\s*号柜""")
     private val slot = Regex("""(\d{1,4}(?:-\d{1,4})?)\s*(?:号?格口|号?格子|号格)""")
     private val shelf = Regex("""(?:货架|架位)\s*[:：]?\s*([A-Za-z0-9]{1,4}(?:-[A-Za-z0-9]{1,4}){0,2})""")
@@ -20,7 +26,8 @@ object ParcelSmsParser {
         "京东快递" to "京东(?:快递|物流)?", "顺丰速运" to "顺丰(?:速运|快递)?",
         "中通快递" to "中通", "圆通速递" to "圆通", "韵达快递" to "韵达",
         "申通快递" to "申通", "极兔速递" to "极兔", "中国邮政" to "中国邮政|邮政快递|EMS",
-        "德邦快递" to "德邦", "菜鸟速递" to "菜鸟速递", "百世快递" to "百世",
+        "德邦快递" to "德邦", "菜鸟速递" to "菜鸟速递|丹鸟", "百世快递" to "百世",
+        "跨越速运" to "跨越",
     ).map { (name, pattern) -> name to Regex(pattern, RegexOption.IGNORE_CASE) }
     private const val BRAND = "菜鸟驿站|妈妈驿站|兔喜(?:生活[+]?|驿站)|丰巢(?:智能)?(?:快递柜)?|中邮速递易|近邻宝|京东(?:驿站|快递)|顺丰(?:速运|驿站)?"
     private const val CAMPUS = "江苏大学|学府路|西山|东山|三江|京江|[A-Ga-g]区|[东西南北]门"
@@ -66,7 +73,8 @@ object ParcelSmsParser {
                 val station = stationIn(message)
                 val courier = couriers.firstOrNull { it.second.containsMatchIn(message) }?.first.orEmpty()
                 val location = locationIn(message)
-                codes.forEach { drafts += ParsedParcelDraft(it, station, courier, location) }
+                val waybill = if (codes.size == 1) waybillIn(message) else ""
+                codes.forEach { drafts += ParsedParcelDraft(it, station, courier, location, waybill) }
             }
         }
         return drafts
@@ -89,7 +97,10 @@ object ParcelSmsParser {
             // Without an explicit keyword, accept only a bare list or a code followed by a pickup instruction.
             if (starts.isEmpty() && pos != text.length && !pickupInstruction.matchesAt(text, pos)) {
                 if (!brand.containsMatchIn(text) && !campusStation.containsMatchIn(text)) return emptyList()
-                return stationCode.findAll(text).map { normalizeCode(it.groupValues[1]) }.toList()
+                return stationCode.findAll(text)
+                    .map { normalizeCode(it.groupValues[1]) }
+                    .filterNot { dateLike.matches(it) }
+                    .toList()
             }
         }
         return codes
@@ -102,6 +113,12 @@ object ParcelSmsParser {
         val station = stations.lastOrNull { it != "京东快递" && it != "顺丰速运" && it != "顺丰" }
             ?: stations.lastOrNull()?.takeIf { address == null }
         return listOfNotNull(address, station).joinToString("")
+    }
+
+    private fun waybillIn(text: String): String {
+        val match = embeddedWaybill.find(text) ?: return ""
+        val candidate = (match.groupValues[1].ifBlank { match.groupValues[2] }).trim().uppercase()
+        return if (candidate.isNotEmpty() && !phoneNumber.matches(candidate)) candidate else ""
     }
 
     private fun locationIn(text: String): String {

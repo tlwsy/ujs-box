@@ -171,30 +171,17 @@ internal fun ParcelNativeIdentityCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
                 ) {
-                    Surface(
-                        color = semantic.successContainer,
-                        contentColor = semantic.onSuccessContainer,
-                        shape = UjsRadius.capsuleShape,
-                    ) {
-                        Text(
-                            text = "淘宝动态身份码",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.xs),
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.weight(1f),
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    )
                     Text(
-                        text = "${identity.remainingSeconds}s 后自动换码",
+                        text = "${identity.remainingSeconds}s",
                         style = MaterialTheme.typography.labelLarge.tabularNumbers(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier.fillMaxWidth(),
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                )
 
                 // Optical high-speed scanners require pure white quiet-zone paper and crisp black bars.
                 Surface(
@@ -222,7 +209,7 @@ internal fun ParcelNativeIdentityCard(
                                     .height(UjsSpacing.xxxl * 3 + UjsSpacing.lg)
                                     .clickable(
                                         role = Role.Button,
-                                        onClickLabel = "横屏放大条形码",
+                                        onClickLabel = "横屏放大",
                                         onClick = onExpandBarcode,
                                     ),
                             )
@@ -233,16 +220,9 @@ internal fun ParcelNativeIdentityCard(
                                     .height(UjsSpacing.xxxl * 3),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("正在生成条形码…", style = MaterialTheme.typography.bodySmall)
+                                UjsLoadingSkeleton(itemCount = 1)
                             }
                         }
-
-                        Text(
-                            text = "点击条形码可横屏放大 · 适配驿站高拍仪扫码出库",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = semantic.scanSurfaceInk.copy(alpha = 0.72f),
-                            textAlign = TextAlign.Center,
-                        )
 
                         HorizontalDivider(color = semantic.scanSurfaceInk.copy(alpha = 0.12f))
 
@@ -277,7 +257,7 @@ internal fun ParcelNativeIdentityCard(
                             contentDescription = null,
                             modifier = Modifier.size(UjsSpacing.xl),
                         )
-                        Text("横屏放大条码", modifier = Modifier.padding(start = UjsSpacing.xs))
+                        Text("横屏放大", modifier = Modifier.padding(start = UjsSpacing.xs))
                     }
                     OutlinedButton(
                         onClick = onRefresh,
@@ -291,7 +271,7 @@ internal fun ParcelNativeIdentityCard(
                             contentDescription = null,
                             modifier = Modifier.size(UjsSpacing.xl),
                         )
-                        Text("立即换码", modifier = Modifier.padding(start = UjsSpacing.xs))
+                        Text("换码", modifier = Modifier.padding(start = UjsSpacing.xs))
                     }
                 }
             }
@@ -299,21 +279,15 @@ internal fun ParcelNativeIdentityCard(
 
         else -> {
             val title = when (phase) {
-                ParcelNativeIdentityPhase.EXPIRED -> "动态身份码已过期"
-                ParcelNativeIdentityPhase.LOGIN_REQUIRED -> "登录淘宝获取动态身份码"
-                ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK -> "需要完成淘宝安全验证"
-                else -> "动态身份码加载失败"
-            }
-            val desc = message ?: when (phase) {
-                ParcelNativeIdentityPhase.EXPIRED -> "为避免扫出失效码，已自动隐藏旧码。请点击下方刷新重新获取。"
-                ParcelNativeIdentityPhase.LOGIN_REQUIRED -> "登录后将自动关闭登录页，在应用内纯原生展示淘宝动态身份码并自动同步待取包裹。"
-                ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK -> "请完成一次官方安全验证，完成后将自动关闭验证页并恢复原生身份码。"
-                else -> "网络或官方接口暂时异常，请重试获取；若持续失败可尝试重新授权登录。"
+                ParcelNativeIdentityPhase.EXPIRED -> "身份码已过期"
+                ParcelNativeIdentityPhase.LOGIN_REQUIRED -> "未登录淘宝"
+                ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK -> "需安全验证"
+                else -> "加载失败"
             }
             val primaryLabel = when (phase) {
-                ParcelNativeIdentityPhase.LOGIN_REQUIRED -> "前往淘宝授权登录"
-                ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK -> "前往安全验证"
-                else -> "重新获取身份码"
+                ParcelNativeIdentityPhase.LOGIN_REQUIRED -> "登录淘宝"
+                ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK -> "去验证"
+                else -> "刷新"
             }
             val primaryAction = when (phase) {
                 ParcelNativeIdentityPhase.LOGIN_REQUIRED,
@@ -328,21 +302,39 @@ internal fun ParcelNativeIdentityCard(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                UjsEmptyStateView(
-                    iconRes = R.drawable.ic_qr_code_scanner,
-                    title = title,
-                    description = desc,
-                    actionLabel = primaryLabel,
-                    onAction = primaryAction,
+                Surface(
+                    shape = UjsRadius.capsuleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_qr_code_scanner),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.padding(UjsSpacing.md).size(UjsSpacing.xxl),
+                    )
+                }
+                Spacer(Modifier.height(UjsSpacing.md))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
                 )
+                Spacer(Modifier.height(UjsSpacing.lg))
+                Button(
+                    onClick = primaryAction,
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text(primaryLabel)
+                }
                 if (phase == ParcelNativeIdentityPhase.ERROR_FALLBACK) {
-                    Spacer(Modifier.height(UjsSpacing.md))
+                    Spacer(Modifier.height(UjsSpacing.sm))
                     OutlinedButton(
                         onClick = onOpenTaobaoAuth,
                         shape = UjsRadius.capsuleShape,
                         modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
                     ) {
-                        Text("重新授权淘宝登录")
+                        Text("重新登录")
                     }
                 }
             }
@@ -438,7 +430,7 @@ internal fun ParcelFullscreenBarcodeDialog(
                         shape = UjsRadius.capsuleShape,
                     ) {
                         Text(
-                            text = "${identity.remainingSeconds}s 后换码 · 点击空白退出",
+                            text = "${identity.remainingSeconds}s",
                             style = MaterialTheme.typography.labelLarge.tabularNumbers(),
                             modifier = Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.sm),
                         )

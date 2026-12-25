@@ -56,4 +56,6 @@
     <string name="cd_sync_official_parcels">同步官方待取包裹</string>
     <string name="widget_timetable_label">UJS Box 课表</string>
     <string name="widget_timetable_description">实时显示今日江大错峰课程、下节教室与晚间明日预告。</string>
+    <string name="widget_parcel_label">UJS Box 驿站取件</string>
+    <string name="widget_parcel_description">在桌面随时查看待取件取件码、滞留预警与在途包裹，轻触直达动态身份码。</string>
 </resources>

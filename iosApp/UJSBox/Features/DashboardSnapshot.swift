@@ -155,6 +155,7 @@ final class DashboardSnapshot {
             if let parcel {
                 if parcel.isMaintenance { return "维护中" }
                 if parcel.pendingCount > 0 { return "\(parcel.pendingCount) 件待取" }
+                if parcel.inTransitCount > 0 { return "\(parcel.inTransitCount) 件在途" }
             }
         default: break
         }

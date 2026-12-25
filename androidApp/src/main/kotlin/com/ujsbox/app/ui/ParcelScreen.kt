@@ -1,12 +1,17 @@
 package com.ujsbox.app.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.ujsbox.app.AlarmIssue
 import com.ujsbox.app.BuildConfig
+import com.ujsbox.app.UjsBoxApplication
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +28,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -35,6 +42,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -88,6 +96,18 @@ internal fun ParcelScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val parcelAlarms = remember(context) {
+        (context.applicationContext as? UjsBoxApplication)?.parcelAlarms
+    }
+    val alarmIssue by (parcelAlarms?.issue ?: remember { kotlinx.coroutines.flow.MutableStateFlow<AlarmIssue?>(null) })
+        .collectAsStateWithLifecycle()
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            parcelAlarms?.retry(viewModel.reminderPlan.value)
+        }
+    }
 
     var showSmsImportSheet by remember { mutableStateOf(false) }
     var editorTarget by remember { mutableStateOf<ParcelEditorMode?>(null) }
@@ -172,7 +192,23 @@ internal fun ParcelScreen(
 
             is ParcelUiState.Content -> ParcelContentPane(
                 state = current,
+                alarmIssue = alarmIssue,
                 onEvent = viewModel::onEvent,
+                onToggleOverdueReminder = { enabled ->
+                    if (enabled && parcelAlarms?.needsPermission() == true &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    ) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    viewModel.onEvent(ParcelUiEvent.SetOverdueReminderEnabled(enabled))
+                },
+                onOpenNotificationSettings = {
+                    val intent = parcelAlarms?.notificationSettings() ?: return@ParcelContentPane
+                    runCatching { context.startActivity(intent) }
+                },
+                onRetryAlarms = {
+                    parcelAlarms?.retry(viewModel.reminderPlan.value)
+                },
                 onOpenTaobaoAuth = { isChallenge ->
                     authDialogTarget = if (isChallenge) {
                         ParcelWebPolicy.TAOBAO_IDENTITY_URL to "淘宝安全验证"
@@ -382,7 +418,11 @@ private fun ParcelMaintenancePane(
 @Composable
 private fun ParcelContentPane(
     state: ParcelUiState.Content,
+    alarmIssue: AlarmIssue?,
     onEvent: (ParcelUiEvent) -> Unit,
+    onToggleOverdueReminder: (Boolean) -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onRetryAlarms: () -> Unit,
     onOpenTaobaoAuth: (Boolean) -> Unit,
     onOpenSmsImport: () -> Unit,
     onOpenAddManual: () -> Unit,
@@ -455,7 +495,11 @@ private fun ParcelContentPane(
         when (state.activeTab) {
             ParcelTab.PICKUP_CODES -> ParcelPickupCodesTabPane(
                 state = state,
+                alarmIssue = alarmIssue,
                 onEvent = onEvent,
+                onToggleOverdueReminder = onToggleOverdueReminder,
+                onOpenNotificationSettings = onOpenNotificationSettings,
+                onRetryAlarms = onRetryAlarms,
                 onOpenTaobaoAuth = onOpenTaobaoAuth,
                 onOpenSmsImport = onOpenSmsImport,
                 onOpenAddManual = onOpenAddManual,
@@ -523,47 +567,43 @@ private fun ParcelIdentityTabPane(
             }
         }
 
-        val bannerText = when {
-            state.isLoggingOutOfficialSession -> "正在清除淘宝授权会话…"
-            state.nativeIdentityPhase == ParcelNativeIdentityPhase.READY && state.nativeIdentity.isRenderable ->
-                "淘宝动态身份码已就绪 · ${state.nativeIdentity.remainingSeconds}s 后自动换码 · 已提亮"
-            state.nativeIdentityPhase == ParcelNativeIdentityPhase.EXPIRED ->
-                state.nativeIdentityMessage ?: "身份码已过期，已自动隐藏旧码，请点击刷新"
-            state.nativeIdentityPhase == ParcelNativeIdentityPhase.LOGIN_REQUIRED ->
-                state.nativeIdentityMessage ?: "登录淘宝后即可原生展示动态身份码，并自动同步待取包裹"
-            state.nativeIdentityPhase == ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK ->
-                state.nativeIdentityMessage ?: "触发淘宝安全验证，完成后自动恢复原生展示"
-            state.nativeIdentityPhase == ParcelNativeIdentityPhase.ERROR_FALLBACK ->
-                state.nativeIdentityMessage ?: "网络连接异常，请检查网络后重试"
-            else -> state.nativeIdentityMessage ?: "正在获取淘宝动态身份码…"
-        }
-        val bannerBg = when (state.nativeIdentityPhase) {
-            ParcelNativeIdentityPhase.READY -> MaterialTheme.colorScheme.primaryContainer
-            ParcelNativeIdentityPhase.EXPIRED,
-            ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK,
-            -> semantic.warningContainer
-            ParcelNativeIdentityPhase.ERROR_FALLBACK -> MaterialTheme.colorScheme.errorContainer
-            else -> MaterialTheme.colorScheme.surfaceContainerHigh
-        }
-        val bannerFg = when (state.nativeIdentityPhase) {
-            ParcelNativeIdentityPhase.READY -> MaterialTheme.colorScheme.onPrimaryContainer
-            ParcelNativeIdentityPhase.EXPIRED,
-            ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK,
-            -> semantic.onWarningContainer
-            ParcelNativeIdentityPhase.ERROR_FALLBACK -> MaterialTheme.colorScheme.onErrorContainer
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
-        }
-        Surface(
-            color = bannerBg,
-            contentColor = bannerFg,
-            shape = UjsRadius.smallShape,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                text = bannerText,
-                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
-                modifier = Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.sm),
-            )
+        val showBanner = state.isLoggingOutOfficialSession ||
+            state.nativeIdentityPhase == ParcelNativeIdentityPhase.EXPIRED ||
+            state.nativeIdentityPhase == ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK ||
+            state.nativeIdentityPhase == ParcelNativeIdentityPhase.ERROR_FALLBACK
+        if (showBanner) {
+            val bannerText = when {
+                state.isLoggingOutOfficialSession -> "正在退出…"
+                state.nativeIdentityPhase == ParcelNativeIdentityPhase.EXPIRED -> "已过期"
+                state.nativeIdentityPhase == ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK -> "需安全验证"
+                else -> "加载失败"
+            }
+            val bannerBg = when (state.nativeIdentityPhase) {
+                ParcelNativeIdentityPhase.EXPIRED,
+                ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK,
+                -> semantic.warningContainer
+                ParcelNativeIdentityPhase.ERROR_FALLBACK -> MaterialTheme.colorScheme.errorContainer
+                else -> MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+            val bannerFg = when (state.nativeIdentityPhase) {
+                ParcelNativeIdentityPhase.EXPIRED,
+                ParcelNativeIdentityPhase.RISK_CONTROL_FALLBACK,
+                -> semantic.onWarningContainer
+                ParcelNativeIdentityPhase.ERROR_FALLBACK -> MaterialTheme.colorScheme.onErrorContainer
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Surface(
+                color = bannerBg,
+                contentColor = bannerFg,
+                shape = UjsRadius.smallShape,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = bannerText,
+                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                    modifier = Modifier.padding(horizontal = UjsSpacing.md, vertical = UjsSpacing.sm),
+                )
+            }
         }
 
         Surface(
@@ -601,7 +641,11 @@ private fun ParcelIdentityTabPane(
 @Composable
 private fun ParcelPickupCodesTabPane(
     state: ParcelUiState.Content,
+    alarmIssue: AlarmIssue?,
     onEvent: (ParcelUiEvent) -> Unit,
+    onToggleOverdueReminder: (Boolean) -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onRetryAlarms: () -> Unit,
     onOpenTaobaoAuth: (Boolean) -> Unit,
     onOpenSmsImport: () -> Unit,
     onOpenAddManual: () -> Unit,
@@ -631,43 +675,12 @@ private fun ParcelPickupCodesTabPane(
             )
         }
 
-        item(key = "actions") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-            ) {
-                FilledTonalButton(
-                    onClick = onOpenSmsImport,
-                    shape = UjsRadius.capsuleShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = UjsTouchTarget.minimum),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_content_paste),
-                        contentDescription = null,
-                        modifier = Modifier.size(UjsSpacing.xl),
-                    )
-                    Text("粘贴短信", modifier = Modifier.padding(start = UjsSpacing.sm))
-                }
-                OutlinedButton(
-                    onClick = onOpenAddManual,
-                    shape = UjsRadius.capsuleShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = UjsTouchTarget.minimum),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_add),
-                        contentDescription = null,
-                        modifier = Modifier.size(UjsSpacing.xl),
-                    )
-                    Text("手动添加", modifier = Modifier.padding(start = UjsSpacing.sm))
-                }
-            }
-        }
-
         item(key = "official_sync_bar") {
+            var showMoreMenu by remember { mutableStateOf(false) }
+            val statusLabel = officialParcelsStatusLabel(
+                hasSession = state.hasNativeSession,
+                syncPhase = state.officialSyncPhase,
+            )
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = UjsRadius.cardShape,
@@ -676,22 +689,20 @@ private fun ParcelPickupCodesTabPane(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(UjsSpacing.lg),
+                        .padding(start = UjsSpacing.lg, end = UjsSpacing.xs, top = UjsSpacing.sm, bottom = UjsSpacing.sm),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("官方包裹自动提取", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = officialParcelsSubtitle(
-                                hasSession = state.hasNativeSession,
-                                syncPhase = state.officialSyncPhase,
-                                syncMessage = state.officialSyncMessage,
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (state.officialSyncPhase == ParcelOfficialSyncPhase.ERROR) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
                     if (state.hasNativeSession) {
                         FilledTonalButton(
                             onClick = { onEvent(ParcelUiEvent.SyncOfficialParcels) },
@@ -705,7 +716,7 @@ private fun ParcelPickupCodesTabPane(
                                 modifier = Modifier.size(UjsSpacing.xl),
                             )
                             Text(
-                                text = if (state.officialSyncPhase == ParcelOfficialSyncPhase.SYNCING) "同步中…" else "同步",
+                                text = if (state.officialSyncPhase == ParcelOfficialSyncPhase.SYNCING) "同步中" else "同步",
                                 modifier = Modifier.padding(start = UjsSpacing.xs),
                             )
                         }
@@ -716,7 +727,43 @@ private fun ParcelPickupCodesTabPane(
                             shape = UjsRadius.capsuleShape,
                             modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
                         ) {
-                            Text("登录同步")
+                            Text("登录")
+                        }
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { showMoreMenu = true },
+                            modifier = Modifier.size(UjsTouchTarget.minimum),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_more_vert),
+                                contentDescription = stringResource(R.string.cd_add_parcel),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("粘贴短信") },
+                                leadingIcon = {
+                                    Icon(painterResource(R.drawable.ic_content_paste), null, Modifier.size(UjsSpacing.xl))
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onOpenSmsImport()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("手动添加") },
+                                leadingIcon = {
+                                    Icon(painterResource(R.drawable.ic_add), null, Modifier.size(UjsSpacing.xl))
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onOpenAddManual()
+                                },
+                            )
                         }
                     }
                 }
@@ -725,17 +772,36 @@ private fun ParcelPickupCodesTabPane(
 
         if (state.stationGroups.isEmpty() && state.inTransitParcels.isEmpty()) {
             item(key = "local_empty") {
-                UjsEmptyStateView(
-                    iconRes = R.drawable.ic_inventory_2,
-                    title = "暂无待取件",
-                    description = "输入运单号自动查取件码或在途物流；登录淘宝后可同步官方待取包裹，也可粘贴短信导入。",
-                    actionLabel = if (state.hasNativeSession) "同步官方包裹" else "粘贴短信导入",
-                    onAction = if (state.hasNativeSession) {
-                        { onEvent(ParcelUiEvent.SyncOfficialParcels) }
-                    } else {
-                        onOpenSmsImport
-                    },
-                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = UjsRadius.cardShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = UjsSpacing.xxxl, horizontal = UjsSpacing.lg),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+                    ) {
+                        Surface(
+                            shape = UjsRadius.capsuleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_inventory_2),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.padding(UjsSpacing.md).size(UjsSpacing.xxl),
+                            )
+                        }
+                        Text(
+                            text = "暂无待取件",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         } else {
             state.stationGroups.forEach { group ->
@@ -855,6 +921,72 @@ private fun ParcelPickupCodesTabPane(
                         onEdit = { onEditRecord(record) },
                         onDelete = { onEvent(ParcelUiEvent.DeleteParcel(record.id)) },
                     )
+                }
+            }
+        }
+
+        item(key = "overdue_reminder_card") {
+            val semantic = LocalUjsSemanticColors.current
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = UjsRadius.cardShape,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                            ) {
+                                Text("超时提醒", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "48h / 72h",
+                                    style = MaterialTheme.typography.labelMedium.tabularNumbers(),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = state.overdueReminderEnabled,
+                                onCheckedChange = onToggleOverdueReminder,
+                            )
+                        }
+                        if (state.overdueReminderEnabled && alarmIssue != null) {
+                            Surface(
+                                color = semantic.warningContainer,
+                                contentColor = semantic.onWarningContainer,
+                                shape = UjsRadius.smallShape,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = UjsSpacing.md, end = UjsSpacing.xs, top = UjsSpacing.xs, bottom = UjsSpacing.xs),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (alarmIssue == AlarmIssue.NotificationsOff) "通知未开启" else "排程失败",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = if (alarmIssue == AlarmIssue.NotificationsOff) onOpenNotificationSettings else onRetryAlarms,
+                                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                                    ) {
+                                        Text(if (alarmIssue == AlarmIssue.NotificationsOff) "去设置" else "重试")
+                                    }
+                                }
+                            }
+                        }
                 }
             }
         }
@@ -1052,22 +1184,17 @@ private fun ParcelRecordCard(
     }
 }
 
-private fun officialParcelsSubtitle(
+private fun officialParcelsStatusLabel(
     hasSession: Boolean,
     syncPhase: ParcelOfficialSyncPhase,
-    syncMessage: String?,
 ): String = when (syncPhase) {
-    ParcelOfficialSyncPhase.SYNCING -> syncMessage ?: "正在自动提取待取包裹（含京东入站）…"
-    ParcelOfficialSyncPhase.READY -> syncMessage ?: "已自动提取菜鸟驿站待取包裹（含京东入站）"
-    ParcelOfficialSyncPhase.LOGIN_REQUIRED -> syncMessage ?: "登录淘宝后将自动提取并原生展示待取包裹"
+    ParcelOfficialSyncPhase.SYNCING -> "同步中…"
+    ParcelOfficialSyncPhase.READY -> "已同步"
+    ParcelOfficialSyncPhase.LOGIN_REQUIRED -> "未登录淘宝"
     ParcelOfficialSyncPhase.FALLBACK_H5,
     ParcelOfficialSyncPhase.ERROR,
-    -> syncMessage ?: "同步失败，请检查网络后点击右侧重试"
-    ParcelOfficialSyncPhase.IDLE -> if (hasSession) {
-        "支持自动提取菜鸟驿站待取包裹（含京东入站）"
-    } else {
-        "登录淘宝后自动提取待取包裹，无需再进网页"
-    }
+    -> "同步失败"
+    ParcelOfficialSyncPhase.IDLE -> if (hasSession) "官方包裹" else "未登录淘宝"
 }
 
 private fun formatParcelTimestamp(epochMillis: Long): String = runCatching {

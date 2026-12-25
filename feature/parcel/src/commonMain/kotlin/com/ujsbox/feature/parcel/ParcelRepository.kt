@@ -11,6 +11,7 @@ internal data class ParcelSnapshot(
     val records: List<ParcelRecord>,
     val hint: Boolean,
     val recentWaybills: List<String> = emptyList(),
+    val reminderSettings: ParcelReminderSettings = ParcelReminderSettings(),
 )
 internal data class ParcelImport(val added: Int, val skipped: Int)
 
@@ -43,7 +44,18 @@ class ParcelRepository internal constructor(
             ?.let { runCatching { json.decodeFromString<List<String>>(it) }.getOrDefault(emptyList()) }
             .orEmpty()
             .take(MAX_RECENT_WAYBILLS)
-        current.value = ParcelSnapshot(records, read("official_session_hint.v1") == "true", recent)
+        val reminderSettings = read("reminder_settings.v1")
+            ?.let { runCatching { json.decodeFromString<ParcelReminderSettings>(it) }.getOrNull() }
+            ?.sanitized()
+            ?: ParcelReminderSettings()
+        current.value = ParcelSnapshot(records, read("official_session_hint.v1") == "true", recent, reminderSettings)
+    }
+
+    internal fun setOverdueReminderEnabled(enabled: Boolean) {
+        val next = data.reminderSettings.copy(enabled = enabled).sanitized()
+        if (data.reminderSettings == next) return
+        write("reminder_settings.v1", json.encodeToString(next))
+        current.value = data.copy(reminderSettings = next)
     }
 
     internal fun recordRecentWaybill(waybillNo: String) {
@@ -102,6 +114,7 @@ class ParcelRepository internal constructor(
                 status = ParcelPickupStatus.PENDING,
                 source = source,
                 overdueLevel = ParcelOverdueLevel.NORMAL,
+                waybillNo = draft.waybillNo.trim().uppercase(),
             )
         }
         save(added + data.records)

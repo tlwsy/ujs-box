@@ -58,6 +58,33 @@
             </intent-filter>
         </receiver>
         <receiver
+            android:name=".ParcelAlarmReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".ParcelBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".widget.ParcelWidgetRefreshReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".widget.ParcelPickupWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_parcel_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/parcel_pickup_widget_info" />
+        </receiver>
+        <receiver
             android:name=".widget.TimetableWidgetRefreshReceiver"
             android:exported="false" />
         <receiver
@@ -94,6 +121,7 @@
                 <data android:scheme="ujsbox" android:host="life" />
                 <data android:scheme="ujsbox" android:host="water" />
                 <data android:scheme="ujsbox" android:host="laundry" />
+                <data android:scheme="ujsbox" android:host="parcel" />
                 <data android:scheme="ujsbox" android:host="bus" />
                 <data android:scheme="ujsbox" android:host="me" />
             </intent-filter>

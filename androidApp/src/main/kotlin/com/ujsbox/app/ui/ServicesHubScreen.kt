@@ -106,6 +106,7 @@ internal fun serviceBadges(
         when {
             parcelHeadline.isMaintenance -> put("parcel", "维护中")
             parcelHeadline.pendingCount > 0 -> put("parcel", "${parcelHeadline.pendingCount} 件待取")
+            parcelHeadline.inTransitCount > 0 -> put("parcel", "${parcelHeadline.inTransitCount} 件在途")
         }
     }
 }

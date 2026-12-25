@@ -64,4 +64,14 @@ class ParcelSmsParserTest {
         assertEquals("", parse("东山驿站\n\n取件码1234").single().stationName)
         assertEquals("菜鸟驿站", parse("菜鸟驿站收到您的京东快递，凭1234取件").single().stationName)
     }
+
+    @Test fun extractsCampusSegmentedCodeAndEmbeddedWaybillWhileRejectingDates() {
+        val draft = parse("【菜鸟驿站】您的京东快递已到江苏大学京江楼菜鸟驿站，凭101-4-7005到驿站取件，运单号 JD0274468459819").single()
+        assertEquals("101-4-7005", draft.pickupCode)
+        assertEquals("京东快递", draft.courier)
+        assertEquals("JD0274468459819", draft.waybillNo)
+        assertTrue(draft.stationName.contains("菜鸟驿站"))
+
+        assertTrue(parse("【菜鸟驿站】2026-12-23 系统升级通知，暂不营业").isEmpty())
+    }
 }

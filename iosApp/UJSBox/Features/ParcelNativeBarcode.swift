@@ -64,23 +64,14 @@ struct ParcelNativeIdentityCard: View {
         return ScrollView {
             VStack(spacing: UjsSpacing.md) {
                 HStack(spacing: UjsSpacing.sm) {
-                    Text("淘宝动态身份码")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(UjsSemanticColors.successTint)
-                        .padding(.horizontal, UjsSpacing.md)
-                        .padding(.vertical, UjsSpacing.xs)
-                        .background(UjsSemanticColors.successTint.opacity(0.14), in: Capsule())
+                    ProgressView(value: current, total: total)
+                        .tint(.accentColor)
 
-                    Spacer(minLength: 0)
-
-                    Text("\(identity.remainingSeconds)s 后自动换码")
+                    Text("\(identity.remainingSeconds)s")
                         .font(.footnote.weight(.medium))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
-
-                ProgressView(value: current, total: total)
-                    .tint(.accentColor)
 
                 // Optical high-speed scanners require pure white quiet-zone canvas and pure black bars.
                 VStack(spacing: UjsSpacing.md) {
@@ -93,18 +84,11 @@ struct ParcelNativeIdentityCard: View {
                                 .frame(maxWidth: .infinity, minHeight: UjsSpacing.xxxl * 3)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("横屏放大动态身份码条形码")
+                        .accessibilityLabel("横屏放大")
                     } else {
-                        Text("正在生成条形码…")
-                            .font(.footnote)
-                            .foregroundStyle(UjsSemanticColors.scanSurfaceInk)
+                        UjsLoadingSkeletonView(count: 1)
                             .frame(maxWidth: .infinity, minHeight: UjsSpacing.xxxl * 3)
                     }
-
-                    Text("点击条形码可横屏放大 · 适配驿站高拍仪扫码出库")
-                        .font(.caption)
-                        .foregroundStyle(UjsSemanticColors.scanSurfaceInk.opacity(0.72))
-                        .multilineTextAlignment(.center)
 
                     Divider()
 
@@ -127,13 +111,13 @@ struct ParcelNativeIdentityCard: View {
                 UjsGlassContainer(spacing: UjsSpacing.sm) {
                     HStack(spacing: UjsSpacing.sm) {
                         Button(action: onExpandBarcode) {
-                            Label("横屏放大条码", systemImage: "barcode.viewfinder")
+                            Label("横屏放大", systemImage: "barcode.viewfinder")
                                 .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                         }
                         .ujsGlassButton(prominent: true)
 
                         Button(action: onRefresh) {
-                            Label("立即换码", systemImage: "arrow.clockwise")
+                            Label("换码", systemImage: "arrow.clockwise")
                                 .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                         }
                         .ujsGlassButton(prominent: false)
@@ -146,39 +130,37 @@ struct ParcelNativeIdentityCard: View {
 
     private var fallbackPrompt: some View {
         let title: String
-        let description: String
         let primaryLabel: String
         let opensAuth = phase == .loginRequired || phase == .riskControlFallback
         switch phase {
         case .expired:
-            title = "动态身份码已过期"
-            description = message ?? "为避免扫出失效码，已自动隐藏旧码。请点击下方刷新重新获取。"
-            primaryLabel = "重新获取身份码"
+            title = "身份码已过期"
+            primaryLabel = "刷新"
         case .loginRequired:
-            title = "登录淘宝获取动态身份码"
-            description = message ?? "登录后将自动关闭登录页，在应用内纯原生展示淘宝动态身份码并自动同步待取包裹。"
-            primaryLabel = "前往淘宝授权登录"
+            title = "未登录淘宝"
+            primaryLabel = "登录淘宝"
         case .riskControlFallback:
-            title = "需要完成淘宝安全验证"
-            description = message ?? "请完成一次官方安全验证，完成后将自动关闭验证页并恢复原生身份码。"
-            primaryLabel = "前往安全验证"
+            title = "需安全验证"
+            primaryLabel = "去验证"
         default:
-            title = "动态身份码加载失败"
-            description = message ?? "网络或官方接口暂时异常，请重试获取；若持续失败可尝试重新授权登录。"
-            primaryLabel = "重新获取身份码"
+            title = "加载失败"
+            primaryLabel = "刷新"
         }
 
         return VStack(spacing: UjsSpacing.md) {
-            UjsEmptyStateView(
-                systemImage: "qrcode.viewfinder",
-                title: title,
-                description: description,
-                actionTitle: primaryLabel,
-                action: opensAuth ? onOpenTaobaoAuth : onRefresh
-            )
+            Image(systemName: "qrcode.viewfinder")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+            Text(title)
+                .font(.headline)
+            Button(action: opensAuth ? onOpenTaobaoAuth : onRefresh) {
+                Text(primaryLabel)
+                    .frame(minHeight: UjsTouchTarget.minimum)
+            }
+            .ujsGlassButton(prominent: true)
             if phase == .errorFallback {
                 Button(action: onOpenTaobaoAuth) {
-                    Text("重新授权淘宝登录")
+                    Text("重新登录")
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
                 .ujsGlassButton(prominent: false)
@@ -217,7 +199,7 @@ struct ParcelFullscreenBarcodeSheet: View {
 
             VStack {
                 HStack {
-                    Text("\(identity.remainingSeconds)s 后换码 · 点击空白退出")
+                    Text("\(identity.remainingSeconds)s")
                         .font(.footnote.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
