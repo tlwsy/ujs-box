@@ -111,6 +111,9 @@ struct SystemActivitySubscriptions: ViewModifier {
                 WidgetCenter.shared.reloadTimelines(ofKind: TimetableWidgetBridge.todayWidgetKind)
                 WidgetCenter.shared.reloadTimelines(ofKind: TimetableWidgetBridge.weekWidgetKind)
             }
+        }
+    }
+
     private func syncParcelWidgetSnapshot(snapshot: ParcelWidgetSnapshot?) {
         guard let snapshot else { return }
         let rawJson = ParcelWidgetSnapshotCodec.shared.encode(snapshot: snapshot)
