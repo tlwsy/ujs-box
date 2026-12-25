@@ -1,4 +1,4 @@
-package com.ujsbox.app.ui
+package com.ujsbox.app.ui.bus
 
 import android.content.Context
 import android.util.Log

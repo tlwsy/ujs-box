@@ -1,4 +1,4 @@
-package com.ujsbox.app.ui
+package com.ujsbox.app.ui.bus
 
 import android.Manifest.permission.ACCESS_COARSE_LOCATION
 import android.Manifest.permission.ACCESS_FINE_LOCATION
