@@ -19,6 +19,7 @@ import androidx.compose.ui.res.painterResource
 import com.ujsbox.app.R
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.ui.academic.timetable.AcademicScreen
+import com.ujsbox.app.ui.dashboard.TodayDashboardScreen
 import com.ujsbox.feature.academic.AcademicTab
 import com.ujsbox.schoolauth.CampusAuthUiEvent
 

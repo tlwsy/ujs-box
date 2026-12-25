@@ -1,0 +1,296 @@
+package com.ujsbox.app.ui.dashboard
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.ujsbox.app.R
+import com.ujsbox.app.design.*
+import com.ujsbox.app.ui.ServiceShortcuts
+import com.ujsbox.app.ui.serviceBadges
+import com.ujsbox.feature.academic.AcademicUiEvent
+import com.ujsbox.feature.academic.AcademicUiState
+import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.academic.EmptyClassroomUiEvent
+import com.ujsbox.feature.academic.EmptyClassroomUiState
+import com.ujsbox.feature.academic.EmptyClassroomViewModel
+import com.ujsbox.feature.bus.BusUiEvent
+import com.ujsbox.feature.bus.BusUiState
+import com.ujsbox.feature.bus.BusViewModel
+import com.ujsbox.feature.card.CardUiEvent
+import com.ujsbox.feature.card.CardUiState
+import com.ujsbox.feature.card.CardViewModel
+import com.ujsbox.feature.mail.MailViewModel
+import com.ujsbox.feature.pangguai.PangguaiAuthState
+import com.ujsbox.feature.pangguai.PangguaiUiEvent
+import com.ujsbox.feature.pangguai.PangguaiUiState
+import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.parcel.ParcelTab
+import com.ujsbox.feature.parcel.ParcelUiEvent
+import com.ujsbox.feature.parcel.ParcelViewModel
+import com.ujsbox.feature.portal.CampusHubViewModel
+import com.ujsbox.feature.portal.CampusService
+import com.ujsbox.feature.quzhi.QuzhiViewModel
+import com.ujsbox.feature.quzhi.WaterSessionUiState
+import com.ujsbox.feature.volunteer.VolunteerViewModel
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlinx.coroutines.delay
+
+private val campusZone = ZoneId.of("Asia/Shanghai")
+private val campusDate = DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TodayDashboardScreen(
+    hub: CampusHubViewModel,
+    signedIn: Boolean,
+    offline: Boolean,
+    academic: AcademicViewModel,
+    study: EmptyClassroomViewModel,
+    volunteer: VolunteerViewModel,
+    mail: MailViewModel,
+    water: QuzhiViewModel,
+    laundry: PangguaiViewModel,
+    bus: BusViewModel,
+    parcel: ParcelViewModel,
+    card: CardViewModel,
+    onLogin: () -> Unit,
+    onReconnect: () -> Unit,
+    onAcademic: () -> Unit,
+    onOpen: (CampusService) -> Unit,
+    onNative: (String) -> Unit,
+    onCustomize: () -> Unit,
+) {
+    val prefs by hub.state.collectAsStateWithLifecycle()
+    val classes by academic.state.collectAsStateWithLifecycle()
+    val studyState by study.state.collectAsStateWithLifecycle()
+    val hours by volunteer.state.collectAsStateWithLifecycle()
+    val inbox by mail.state.collectAsStateWithLifecycle()
+    val session by water.state.collectAsStateWithLifecycle()
+    val devices by laundry.state.collectAsStateWithLifecycle()
+    val laundryAuth by laundry.authState.collectAsStateWithLifecycle()
+    val routes by bus.state.collectAsStateWithLifecycle()
+    val parcelHeadline by parcel.headline.collectAsStateWithLifecycle()
+    val cardState by card.state.collectAsStateWithLifecycle()
+    val canViewRecords = signedIn || offline
+    val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry, study, parcel, card)
+    val cards = prefs.cards.filter { it.visible }.map { it.key }
+    val showBus = "bus" in cards
+    val showStudy = "study" in cards
+    val linkedLaundry = laundryAuth == PangguaiAuthState.SignedIn && devices !is PangguaiUiState.Maintenance
+    if (linkedLaundry) {
+        LifecycleResumeEffect(laundry) {
+            laundry.setMonitoring(true)
+            onPauseOrDispose { laundry.setMonitoring(false) }
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var now by remember { mutableStateOf(ZonedDateTime.now(campusZone)) }
+    val todayDate = now.toLocalDate()
+    LaunchedEffect(canViewRecords, showStudy, study) {
+        if (canViewRecords && showStudy) study.onEvent(EmptyClassroomUiEvent.LoadInitial)
+    }
+    LaunchedEffect(signedIn, showStudy, todayDate, study) {
+        if (!signedIn || !showStudy) return@LaunchedEffect
+        val activeFilter = when (val current = study.state.value) {
+            is EmptyClassroomUiState.Content -> current.filter
+            is EmptyClassroomUiState.Empty -> current.filter
+            else -> null
+        } ?: return@LaunchedEffect
+        val parsed = runCatching { java.time.LocalDate.parse(activeFilter.selectedDateIso) }.getOrNull()
+        if (parsed != null && parsed.isBefore(todayDate)) {
+            study.onEvent(EmptyClassroomUiEvent.SelectQuickDay(0))
+        }
+    }
+    LaunchedEffect(lifecycle, academic, canViewRecords, signedIn, showStudy, study) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val current = ZonedDateTime.now(campusZone)
+                val window = (academic.state.value as? AcademicUiState.Content)?.todaySummary?.liveWindow
+                val boundary = window?.let { if (it.isOngoing) it.endEpochSeconds + 1 else it.startEpochSeconds }
+                if (canViewRecords && (now.toLocalDate() != current.toLocalDate() ||
+                        (boundary != null && current.toEpochSecond() >= boundary))) {
+                    academic.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+                    if (signedIn && showStudy && now.toLocalDate() != current.toLocalDate()) {
+                        study.onEvent(EmptyClassroomUiEvent.SelectQuickDay(0))
+                    } else if (signedIn && showStudy && boundary != null && current.toEpochSecond() >= boundary) {
+                        val content = study.state.value as? EmptyClassroomUiState.Content
+                        if (content?.filter?.selectedDateIso == current.toLocalDate().toString() &&
+                            content.filter.activePresetId == "now") {
+                            study.onEvent(EmptyClassroomUiEvent.SelectPreset("now"))
+                        }
+                    }
+                }
+                now = current
+                val untilMinute = 60_000L - System.currentTimeMillis() % 60_000L
+                val untilBoundary = boundary?.let { it * 1_000L - System.currentTimeMillis() }?.takeIf { it > 0 }
+                delay(minOf(untilMinute, untilBoundary ?: untilMinute))
+            }
+        }
+    }
+
+    val syncing = signedIn && (classes == AcademicUiState.Loading ||
+        (classes as? AcademicUiState.Content)?.isRefreshing == true ||
+        (showStudy && (studyState == EmptyClassroomUiState.Loading ||
+            (studyState as? EmptyClassroomUiState.Content)?.isRefreshing == true)) ||
+        (cardState as? CardUiState.Content)?.isRefreshing == true ||
+        hours.loading || hours.refreshing || inbox.loading || inbox.refreshing)
+    val refreshing = syncing || (showBus && routes == BusUiState.Loading) ||
+        (linkedLaundry && (devices as? PangguaiUiState.Content)?.isRefreshing == true)
+    var manual by remember { mutableStateOf(false) }
+    LaunchedEffect(manual, refreshing) {
+        if (manual && !refreshing) {
+            // Let collectors observe asynchronous refresh starts before dismissing the indicator.
+            delay(300L)
+            manual = false
+        }
+    }
+    fun refresh() {
+        if (refreshing || manual) return
+        manual = true
+        if (offline) onReconnect()
+        if (signedIn) {
+            academic.onEvent(AcademicUiEvent.Refresh)
+            if (showStudy) study.onEvent(EmptyClassroomUiEvent.Refresh)
+            volunteer.refresh(false)
+            mail.refreshHeadline()
+            card.onEvent(CardUiEvent.Refresh)
+        }
+        if (showBus && routes !is BusUiState.Maintenance) bus.onEvent(BusUiEvent.Refresh)
+        if (linkedLaundry) laundry.onEvent(PangguaiUiEvent.Refresh)
+        parcel.onEvent(ParcelUiEvent.Refresh)
+        // Water orders are driven exclusively by the session controller, never by pulling this feed.
+    }
+
+    val list = rememberLazyListState()
+    val warning = session is WaterSessionUiState.ReconcilingUnsettled || session is WaterSessionUiState.BlePermissionNeeded
+    LaunchedEffect(warning) { if (warning) list.scrollToItem(0) }
+    PullToRefreshBox(isRefreshing = manual, onRefresh = ::refresh, modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = list,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = UjsSpacing.lg, end = UjsSpacing.lg, bottom = UjsSpacing.xxl),
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+        ) {
+            item(key = "date") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val greeting = when (now.hour) {
+                        in 5..11 -> "上午好"
+                        in 12..17 -> "下午好"
+                        else -> "晚上好"
+                    }
+                    Text(
+                        "$greeting · ${now.format(campusDate)}", Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium.tabularNumbers(),
+                    )
+                    IconButton(onClick = ::refresh, enabled = !refreshing, modifier = Modifier.size(UjsTouchTarget.minimum)) {
+                        Icon(painterResource(R.drawable.ic_refresh), "刷新今日")
+                    }
+                }
+            }
+            item(key = "shortcuts") { ServiceShortcuts(prefs.shortcuts, onOpen, badges) }
+            if (session.activeOrder()) {
+                item(key = "water") { WaterActivity(session, warning) { onNative("water") } }
+            }
+            val active = (devices as? PangguaiUiState.Content)?.devices.takeIf { linkedLaundry }.orEmpty()
+                .filter { it.reminder != null || it.canFollow }.sortedByDescending { it.reminder != null }
+            if (active.isNotEmpty()) {
+                item(key = "laundry") {
+                    LaundryActivityCard(
+                        active = active,
+                        isOfflineCached = (devices as? PangguaiUiState.Content)?.isOfflineCached == true,
+                        onOpen = { onNative("laundry") },
+                    )
+                }
+            }
+            if (offline) {
+                item(key = "offline") {
+                    TextButton(onClick = onReconnect, modifier = Modifier.fillMaxWidth().heightIn(min = UjsTouchTarget.minimum)) {
+                        Text("正在显示离线缓存 · 重新连接")
+                    }
+                }
+            } else if (!signedIn) {
+                item(key = "login") {
+                    DashboardCardView("江苏大学统一身份认证", R.drawable.ic_person, onLogin) {
+                        Text("登录后同步课表、志愿时长和校园邮件。")
+                        Text("去登录", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+            // Pair only adjacent metrics; a user-defined card order always wins.
+            val metricKeys = setOf("volunteer", "mail")
+            cards.forEachIndexed { index, key ->
+                when {
+                    key == "bus" -> item(key = key) { BusOverview(routes, bus) { onNative("bus") } }
+                    key == "parcel" -> item(key = key) {
+                        ParcelOverview(
+                            headline = parcelHeadline,
+                            onOpenPickup = {
+                                parcel.onEvent(ParcelUiEvent.SelectTab(ParcelTab.PICKUP_CODES))
+                                onNative("parcel")
+                            },
+                            onOpenIdentity = {
+                                parcel.onEvent(ParcelUiEvent.SelectTab(ParcelTab.IDENTITY_CODE))
+                                onNative("parcel")
+                            },
+                        )
+                    }
+                    !canViewRecords -> Unit
+                    key == "study" -> item(key = key) {
+                        StudyOverview(study, todayDate, onLogin) { onNative("study") }
+                    }
+                    key == "academic" -> item(key = key) {
+                        CourseOverview(classes, now.toEpochSecond(), academic, onLogin, onAcademic)
+                    }
+                    key == "card" -> item(key = key) {
+                        CardOverview(card, onLogin) { onNative("card") }
+                    }
+                    key in metricKeys -> {
+                        if (cards.getOrNull(index - 1) in metricKeys) return@forEachIndexed
+                        val keys = cards.drop(index).takeWhile { it in metricKeys }
+                        item(key = key) {
+                            MetricRow(keys) { name ->
+                                if (name == "mail") MailOverview(mail, onLogin) { onNative(name) }
+                                else VolunteerOverview(volunteer, onLogin) { onNative(name) }
+                            }
+                        }
+                    }
+                }
+            }
+            if (cards.isEmpty()) {
+                item(key = "customize") {
+                    UjsEmptyStateView(R.drawable.ic_dashboard, "今日卡片已隐藏", "可在“我的”里重新开启卡片。",
+                        actionLabel = "前往设置", onAction = onCustomize)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricRow(keys: List<String>, content: @Composable (String) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val minWidth = UjsTouchTarget.minimum * 3 * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        if (keys.size == 2 && maxWidth >= minWidth * 2 + UjsSpacing.md) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md)) {
+                keys.forEach { Box(Modifier.weight(1f).fillMaxHeight(), propagateMinConstraints = true) { content(it) } }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.md)) { keys.forEach { content(it) } }
+        }
+    }
+}
