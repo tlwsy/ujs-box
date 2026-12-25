@@ -29,7 +29,6 @@ final class UjsSession {
     let campusAuthViewModel: CampusAuthViewModel
     let academicViewModel: AcademicViewModel
     let emptyClassroomViewModel: EmptyClassroomViewModel
-    let libraryViewModel: LibraryViewModel
     let portalViewModel: PortalViewModel
     let campusHubViewModel: CampusHubViewModel
     let volunteerViewModel: VolunteerViewModel
@@ -37,11 +36,9 @@ final class UjsSession {
     let pangguaiViewModel: PangguaiViewModel
     let pangguaiNotifications = PangguaiNotifications()
     let academicNotifications = AcademicNotifications()
-    let libraryNotifications = LibraryNotifications()
     let liveActivities = LiveActivityCoordinator()
     let quzhiViewModel: QuzhiViewModel
     let busViewModel: BusViewModel
-    let isFixtureSession: Bool
     @ObservationIgnored private var notificationDelegate: UjsNotificationCenterDelegate?
 
     convenience init() {
@@ -57,13 +54,9 @@ final class UjsSession {
     private init(dependencies: PlatformDependencies, useFixtures: Bool = false) {
         let appContainer = AppContainer(platformDependencies: dependencies)
         self.container = appContainer
-        self.isFixtureSession = useFixtures
         self.campusAuthViewModel = appContainer.makeCampusAuthViewModel()
         self.academicViewModel = useFixtures ? AcademicViewModel() : appContainer.makeAcademicViewModel()
         self.emptyClassroomViewModel = useFixtures ? EmptyClassroomViewModel() : appContainer.makeEmptyClassroomViewModel()
-        self.libraryViewModel = useFixtures
-            ? LibraryViewModel(entry: LibraryModuleEntry(config: appContainer.remoteConfigStore))
-            : appContainer.makeLibraryViewModel()
         self.portalViewModel = appContainer.makePortalViewModel()
         self.campusHubViewModel = appContainer.makeCampusHubViewModel()
         self.volunteerViewModel = appContainer.makeVolunteerViewModel()
@@ -129,7 +122,6 @@ extension UjsSession {
         ), useFixtures: true)
         session.academicViewModel.onEvent(event: AcademicUiEventDebugSetState(preset: .content))
         session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventDebugSetState(preset: .content))
-        session.libraryViewModel.onEvent(event: LibraryUiEventDebugSetState(preset: .content))
         session.pangguaiViewModel.onEvent(event: PangguaiUiEventDebugSetState(preset: .content))
         return session
     }

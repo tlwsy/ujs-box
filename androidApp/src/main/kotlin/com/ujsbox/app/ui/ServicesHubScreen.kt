@@ -57,7 +57,6 @@ import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.feature.academic.EmptyClassroomUiState
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
-import com.ujsbox.feature.library.LibraryViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiAuthState
 import com.ujsbox.feature.pangguai.PangguaiUiState
@@ -76,7 +75,6 @@ internal fun serviceBadges(
     water: QuzhiViewModel,
     laundry: PangguaiViewModel,
     study: EmptyClassroomViewModel? = null,
-    library: LibraryViewModel? = null,
 ): Map<String, String> {
     val hours by volunteer.headline.collectAsStateWithLifecycle()
     val inbox by mail.headline.collectAsStateWithLifecycle()
@@ -85,7 +83,6 @@ internal fun serviceBadges(
     val laundryAuth by laundry.authState.collectAsStateWithLifecycle()
     val studyHeadline = study?.headline?.collectAsStateWithLifecycle()?.value
     val studyState = study?.state?.collectAsStateWithLifecycle()?.value
-    val libraryHeadline = library?.headline?.collectAsStateWithLifecycle()?.value
     return buildMap {
         if (canViewRecords) {
             hours.summary?.let { put("volunteer", "${it.totalHours} h" + if (it.fromCache) " · 缓存" else "") }
@@ -110,16 +107,6 @@ internal fun serviceBadges(
                 }
                 val cacheTag = if (studyHeadline.fromCache) " · 缓存" else ""
                 put("study", "$prefix$availableRooms 间空闲$cacheTag")
-            }
-        }
-        if ("study" !in this && libraryHeadline != null) {
-            when {
-                libraryHeadline.isMaintenance -> put("study", "图书馆维护中")
-                libraryHeadline.available && libraryHeadline.totalAvailableSeats != null -> {
-                    val level = libraryHeadline.overallCrowdingLabel.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
-                    val cacheTag = if (libraryHeadline.fromCache) " · 缓存" else ""
-                    put("study", "图书馆 ${level}余 ${libraryHeadline.totalAvailableSeats} 座$cacheTag")
-                }
             }
         }
         when (session) {

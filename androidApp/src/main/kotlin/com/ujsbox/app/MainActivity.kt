@@ -22,8 +22,6 @@ import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.bus.BusViewModel
-import com.ujsbox.feature.library.LibraryUiEvent
-import com.ujsbox.feature.library.LibraryViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
@@ -52,7 +50,6 @@ class MainActivity : ComponentActivity() {
 
         val academicViewModel = provider[AcademicViewModel::class.java]
         val emptyClassroomViewModel = provider[EmptyClassroomViewModel::class.java]
-        val libraryViewModel = provider[LibraryViewModel::class.java]
         val hubViewModel = provider[CampusHubViewModel::class.java]
         val mailViewModel = provider[MailViewModel::class.java]
         val volunteerViewModel = provider[VolunteerViewModel::class.java]
@@ -68,9 +65,6 @@ class MainActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             academicViewModel.reminderPlan.collect(app.academicAlarms::reconcile)
-        }
-        lifecycleScope.launch {
-            libraryViewModel.reminderPlan.collect(app.libraryAlarms::reconcile)
         }
         lifecycleScope.launch {
             combine(academicViewModel.widgetSnapshot, academicViewModel.reminderPlan) { snapshot, plan ->
@@ -89,11 +83,6 @@ class MainActivity : ComponentActivity() {
                 if (academicPlan.ready && academicPlan.alerts.isNotEmpty()) {
                     app.academicAlarms.reconcile(academicPlan)
                 }
-                libraryViewModel.onEvent(LibraryUiEvent.RefreshReminderPlan)
-                val libraryPlan = libraryViewModel.reminderPlan.value
-                if (libraryPlan.ready && libraryPlan.alerts.isNotEmpty()) {
-                    app.libraryAlarms.reconcile(libraryPlan)
-                }
             }
         })
 
@@ -104,7 +93,6 @@ class MainActivity : ComponentActivity() {
             campusAuthViewModel = campusAuthViewModel,
             academicViewModel = academicViewModel,
             emptyClassroomViewModel = emptyClassroomViewModel,
-            libraryViewModel = libraryViewModel,
             hubViewModel = hubViewModel,
             mailViewModel = mailViewModel,
             volunteerViewModel = volunteerViewModel,
@@ -146,7 +134,6 @@ private class SharedViewModelFactory(
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
         AcademicViewModel::class.java -> container.makeAcademicViewModel() as T
         EmptyClassroomViewModel::class.java -> container.makeEmptyClassroomViewModel() as T
-        LibraryViewModel::class.java -> container.makeLibraryViewModel() as T
         CampusHubViewModel::class.java -> container.makeCampusHubViewModel() as T
         MailViewModel::class.java -> container.makeMailViewModel() as T
         VolunteerViewModel::class.java -> container.makeVolunteerViewModel() as T

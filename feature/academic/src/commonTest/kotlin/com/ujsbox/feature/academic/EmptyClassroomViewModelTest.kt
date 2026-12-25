@@ -8,6 +8,43 @@ class EmptyClassroomViewModelTest {
     private fun content() = assertIs<EmptyClassroomUiState.Content>(vm.state.value)
     private fun preset(p: EmptyClassroomDebugPreset) = vm.onEvent(DebugSetState(p))
 
+    @Test fun previewGapCanRestoreEmptyResultsWithoutDroppingFavoritesOrCampus() {
+        preset(EmptyClassroomDebugPreset.CONTENT)
+        val gap = assertNotNull(content().recommendation)
+        assertEquals(StudyGapPhase.BETWEEN_CLASSES, gap.phase)
+        assertEquals("下节三山楼 · 同楼 2 间空教室", vm.headline.value.recommendationHint)
+        vm.onEvent(SelectQuickDay(1))
+        vm.onEvent(SelectCampus("main"))
+        vm.onEvent(SelectPreset("p1_2"))
+        vm.onEvent(ToggleFavoriteBuilding("三江楼"))
+        vm.onEvent(SelectBuilding("三江楼"))
+        vm.onEvent(ToggleOnlyFavorites(true))
+        vm.onEvent(SelectMinCapacity(500))
+        vm.onEvent(UpdateSearchQuery("无匹配"))
+        val empty = assertIs<EmptyClassroomUiState.Empty>(vm.state.value)
+        assertTrue(assertNotNull(empty.recommendation).recommendedRooms.isEmpty())
+        assertNull(vm.headline.value.recommendationHint)
+        vm.onEvent(ApplyScheduleGapFilter)
+        val restored = content()
+        with(restored.filter) {
+            assertEquals(empty.filter.selectedDateIso, selectedDateIso)
+            assertEquals(listOf(3, 4), selectedPeriods)
+            assertEquals("main", selectedCampusId)
+            assertEquals(setOf("三江楼"), favoriteBuildingIds)
+            assertEquals("", selectedBuildingId)
+            assertEquals("", searchQuery)
+            assertFalse(onlyFavoriteBuildings)
+            assertNull(minCapacity)
+            assertNull(activePresetId)
+        }
+        assertEquals(3, restored.totalMatchedCount)
+        assertTrue(assertNotNull(restored.recommendation).recommendedRooms.all { it.fitsEntireGap })
+        preset(EmptyClassroomDebugPreset.ERROR)
+        assertNull(vm.headline.value.recommendationHint)
+        vm.onEvent(ApplyScheduleGapFilter)
+        assertIs<EmptyClassroomUiState.Error>(vm.state.value)
+    }
+
     @Test fun fiveStatesAndHeadline() {
         assertIs<EmptyClassroomUiState.Loading>(vm.state.value)
         vm.onEvent(LoadInitial)

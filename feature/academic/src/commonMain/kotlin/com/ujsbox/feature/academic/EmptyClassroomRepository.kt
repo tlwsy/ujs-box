@@ -27,6 +27,7 @@ internal data class ClassroomSnapshot(
     val updated: Long?,
     val probed: Boolean,
     val warning: String? = null,
+    val term: AcademicTerm? = null,
 )
 
 private data class Bootstrap(
@@ -123,6 +124,28 @@ class DefaultEmptyClassroomRepository(
         }
     }
 
+    // Independent of the classroom request lock. Never refresh the academic session for a suggestion.
+    internal suspend fun studyDay(scope: String, data: ClassroomSnapshot) = withContext(Dispatchers.Default) {
+        val date = LocalDate.parse(data.filter.selectedDateIso)
+        val term = data.term ?: AcademicTerm.current(date).takeIf { it.displayLabel == data.filter.termLabel }
+            ?: return@withContext StudyRecommendationEngine.missing(date)
+        fun checkAccount() {
+            checkScope(scope)
+            if (academic.cacheScope.value != scope) expired()
+        }
+        checkAccount()
+        val snapshot = if (academic is DefaultAcademicRepository) academic.cachedForScope(scope, term) else academic.cached(term)
+        checkAccount()
+        if (snapshot == null || snapshot.term != term) return@withContext StudyRecommendationEngine.missing(date)
+        val calendar = academic.readCalendar(scope, term) ?: UjsAcademicCalendar.defaultConfigFor(term)
+        val overlay = academic.readOverlay(scope, term)
+        val prefs = academic.readDisplayPrefs(scope)
+        checkAccount()
+        currentCoroutineContext().ensureActive()
+        val projection = TimetableMerger.Projection(snapshot.courses, calendar, overlay, snapshot.exams, prefs)
+        StudyRecommendationEngine.fromProjection(date, projection).also { checkAccount() }
+    }
+
     internal suspend fun refresh(
         scope: String, requested: EmptyClassroomFilterState, ignore: Boolean,
     ): ClassroomSnapshot = withContext(Dispatchers.Default) {
@@ -189,7 +212,7 @@ class DefaultEmptyClassroomRepository(
                 campuses = (meta.index.campuses + requested.campuses).distinctBy { it.id },
                 buildings = (meta.index.buildings + requested.buildings).distinctBy { it.id },
             )
-            val week = filter.selectedWeek ?: return ClassroomSnapshot(filter, emptyList(), null, false)
+            val week = filter.selectedWeek ?: return ClassroomSnapshot(filter, emptyList(), null, false, term = term)
             val weekday = filter.selectedWeekday
             val url = "$ROOT/cdjy/cdjy_cxKxcdlb.html?doType=query&gnmkdm=${meta.code}"
             var truncated = false
@@ -239,7 +262,7 @@ class DefaultEmptyClassroomRepository(
                 "结果较多，仅显示前 10 页".takeIf { truncated },
                 "后续节次未确认，仅显示所选时段的空闲情况".takeIf { primary.isNotEmpty() && probes == null },
             ).joinToString("。").ifEmpty { null }
-            val result = ClassroomSnapshot(merged, rooms, updated, probes != null, warning)
+            val result = ClassroomSnapshot(merged, rooms, updated, probes != null, warning, term)
             // Personal search text and favorites are never copied into the query snapshot.
             write(scope, "classroom.last.v1.$scope", result.copy(filter = merged.copy(
                 searchQuery = "", onlyFavoriteBuildings = false, minCapacity = null, favoriteBuildingIds = emptySet(),

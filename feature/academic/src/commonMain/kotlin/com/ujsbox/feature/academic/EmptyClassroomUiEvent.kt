@@ -19,5 +19,6 @@ sealed interface EmptyClassroomUiEvent {
     data class UpdateSearchQuery(val query: String) : EmptyClassroomUiEvent
     data class SelectMinCapacity(val minCapacity: Int?) : EmptyClassroomUiEvent
     data object ClearFilters : EmptyClassroomUiEvent
+    data object ApplyScheduleGapFilter : EmptyClassroomUiEvent
     data class DebugSetState(val preset: EmptyClassroomDebugPreset) : EmptyClassroomUiEvent
 }

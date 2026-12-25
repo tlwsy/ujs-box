@@ -11,6 +11,7 @@ sealed interface EmptyClassroomUiState {
         val filter: EmptyClassroomFilterState,
         val updatedAtEpochMillis: Long? = null,
         val fromCache: Boolean = false,
+        val recommendation: StudyRecommendation? = null,
     ) : EmptyClassroomUiState
 
     data class Error(
@@ -37,5 +38,6 @@ sealed interface EmptyClassroomUiState {
         val isRefreshing: Boolean,
         val availabilityProbed: Boolean,
         val inlineWarning: String?,
+        val recommendation: StudyRecommendation? = null,
     ) : EmptyClassroomUiState
 }

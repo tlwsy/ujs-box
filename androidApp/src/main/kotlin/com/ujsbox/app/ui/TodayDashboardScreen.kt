@@ -30,9 +30,6 @@ import com.ujsbox.feature.academic.TodaySchedulePhase
 import com.ujsbox.feature.bus.BusUiEvent
 import com.ujsbox.feature.bus.BusUiState
 import com.ujsbox.feature.bus.BusViewModel
-import com.ujsbox.feature.library.LibraryUiEvent
-import com.ujsbox.feature.library.LibraryUiState
-import com.ujsbox.feature.library.LibraryViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiAuthState
 import com.ujsbox.feature.pangguai.PangguaiUiEvent
@@ -61,7 +58,6 @@ internal fun TodayDashboardScreen(
     offline: Boolean,
     academic: AcademicViewModel,
     study: EmptyClassroomViewModel,
-    library: LibraryViewModel,
     volunteer: VolunteerViewModel,
     mail: MailViewModel,
     water: QuzhiViewModel,
@@ -77,7 +73,6 @@ internal fun TodayDashboardScreen(
     val prefs by hub.state.collectAsStateWithLifecycle()
     val classes by academic.state.collectAsStateWithLifecycle()
     val studyState by study.state.collectAsStateWithLifecycle()
-    val libraryHeadline by library.headline.collectAsStateWithLifecycle()
     val hours by volunteer.state.collectAsStateWithLifecycle()
     val inbox by mail.state.collectAsStateWithLifecycle()
     val session by water.state.collectAsStateWithLifecycle()
@@ -85,7 +80,7 @@ internal fun TodayDashboardScreen(
     val laundryAuth by laundry.authState.collectAsStateWithLifecycle()
     val routes by bus.state.collectAsStateWithLifecycle()
     val canViewRecords = signedIn || offline
-    val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry, study, library)
+    val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry, study)
     val cards = prefs.cards.filter { it.visible }.map { it.key }
     val showBus = "bus" in cards
     val showStudy = "study" in cards
@@ -99,9 +94,6 @@ internal fun TodayDashboardScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var now by remember { mutableStateOf(ZonedDateTime.now(campusZone)) }
     val todayDate = now.toLocalDate()
-    LaunchedEffect(showStudy, library) {
-        if (showStudy) library.onEvent(LibraryUiEvent.LoadInitial)
-    }
     LaunchedEffect(canViewRecords, showStudy, study) {
         if (canViewRecords && showStudy) study.onEvent(EmptyClassroomUiEvent.LoadInitial)
     }
@@ -170,10 +162,6 @@ internal fun TodayDashboardScreen(
             mail.refreshHeadline()
         }
         if (showBus && routes !is BusUiState.Maintenance) bus.onEvent(BusUiEvent.Refresh)
-        if (showStudy && !libraryHeadline.needsAuth && !libraryHeadline.isMaintenance &&
-            library.state.value is LibraryUiState.Content) {
-            library.onEvent(LibraryUiEvent.Refresh)
-        }
         if (linkedLaundry) laundry.onEvent(PangguaiUiEvent.Refresh)
         // Water orders are driven exclusively by the session controller, never by pulling this feed.
     }
@@ -245,10 +233,10 @@ internal fun TodayDashboardScreen(
             cards.forEachIndexed { index, key ->
                 when {
                     key == "bus" -> item(key = key) { BusOverview(routes, bus) { onNative("bus") } }
-                    key == "study" -> item(key = key) {
-                        StudyOverview(canViewRecords, study, library, todayDate, onLogin) { onNative("study") }
-                    }
                     !canViewRecords -> Unit
+                    key == "study" -> item(key = key) {
+                        StudyOverview(study, todayDate, onLogin) { onNative("study") }
+                    }
                     key == "academic" -> item(key = key) {
                         CourseOverview(classes, now.toEpochSecond(), academic, onLogin, onAcademic)
                     }
@@ -485,83 +473,67 @@ private fun DashboardIssue(error: DomainError, onLogin: () -> Unit, retry: (Bool
 
 @Composable
 private fun StudyOverview(
-    canViewRecords: Boolean,
     viewModel: EmptyClassroomViewModel,
-    library: LibraryViewModel,
     todayDate: java.time.LocalDate,
     onLogin: () -> Unit,
     onOpen: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val headline by viewModel.headline.collectAsStateWithLifecycle()
-    val libraryHeadline by library.headline.collectAsStateWithLifecycle()
-    val periodSuffix = if (canViewRecords) {
-        headline.periodSummary.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-    } else {
-        ""
-    }
+    val periodSuffix = headline.periodSummary.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
     DashboardCardView("去哪自习$periodSuffix", R.drawable.ic_local_library, onOpen) {
-        if (canViewRecords) {
-            when (val current = state) {
-                EmptyClassroomUiState.Loading -> UjsLoadingSkeleton(itemCount = 1)
-                is EmptyClassroomUiState.Empty -> {
-                    Text(current.title, style = MaterialTheme.typography.titleMedium)
-                    Caption(current.message)
-                    val emptyMeta = buildList {
-                        add(formatStudyRelativeDateLabel(current.filter.selectedDateIso, todayDate))
-                        formatStudyUpdatedClock(current.updatedAtEpochMillis)?.let { add("更新于 $it") }
-                        if (current.fromCache) add("离线缓存")
-                    }
-                    if (emptyMeta.isNotEmpty()) Caption(emptyMeta.joinToString(" · "))
-                }
-                is EmptyClassroomUiState.Error -> DashboardIssue(current.error, onLogin) {
-                    viewModel.onEvent(EmptyClassroomUiEvent.Retry)
-                }
-                is EmptyClassroomUiState.VpnConflict -> DashboardIssue(current.error, onLogin) { ignore ->
-                    viewModel.onEvent(
-                        if (ignore) EmptyClassroomUiEvent.IgnoreVpnConflictAndRetry
-                        else EmptyClassroomUiEvent.RetryAfterVpnConflict,
+        when (val current = state) {
+            EmptyClassroomUiState.Loading -> UjsLoadingSkeleton(itemCount = 1)
+            is EmptyClassroomUiState.Empty -> {
+                Text(current.title, style = MaterialTheme.typography.titleMedium)
+                current.recommendation?.takeIf { it.suggestedPeriods.isNotEmpty() }?.let { rec ->
+                    Text(
+                        text = rec.title,
+                        style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                is EmptyClassroomUiState.Content -> {
-                    val count = headline.availableCount ?: current.totalMatchedCount
-                    Text("$count 间空闲教室", style = MaterialTheme.typography.headlineSmall.tabularNumbers())
+                Caption(current.message)
+                val emptyMeta = buildList {
+                    add(formatStudyRelativeDateLabel(current.filter.selectedDateIso, todayDate))
+                    formatStudyUpdatedClock(current.updatedAtEpochMillis)?.let { add("更新于 $it") }
+                    if (current.fromCache) add("离线缓存")
+                }
+                if (emptyMeta.isNotEmpty()) Caption(emptyMeta.joinToString(" · "))
+            }
+            is EmptyClassroomUiState.Error -> DashboardIssue(current.error, onLogin) {
+                viewModel.onEvent(EmptyClassroomUiEvent.Retry)
+            }
+            is EmptyClassroomUiState.VpnConflict -> DashboardIssue(current.error, onLogin) { ignore ->
+                viewModel.onEvent(
+                    if (ignore) EmptyClassroomUiEvent.IgnoreVpnConflictAndRetry
+                    else EmptyClassroomUiEvent.RetryAfterVpnConflict,
+                )
+            }
+            is EmptyClassroomUiState.Content -> {
+                val count = headline.availableCount ?: current.totalMatchedCount
+                Text("$count 间空闲教室", style = MaterialTheme.typography.headlineSmall.tabularNumbers())
+                val primaryHint = headline.recommendationHint?.takeIf { it.isNotBlank() }
+                if (primaryHint != null) {
+                    Text(
+                        text = primaryHint,
+                        style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
                     headline.topBuildingHint?.takeIf { it.isNotBlank() }?.let {
                         Text(it, style = MaterialTheme.typography.bodyMedium.tabularNumbers())
                     }
-                    val dateLabel = formatStudyRelativeDateLabel(current.filter.selectedDateIso, todayDate)
-                    val meta = buildList {
-                        add(dateLabel)
-                        formatStudyUpdatedClock(current.updatedAtEpochMillis)?.let { add("更新于 $it") }
-                        if (current.fromCache) add("离线缓存")
-                        if (current.isRefreshing) add("正在更新")
-                    }
-                    Caption(meta.joinToString(" · "))
                 }
+                val dateLabel = formatStudyRelativeDateLabel(current.filter.selectedDateIso, todayDate)
+                val meta = buildList {
+                    add(dateLabel)
+                    formatStudyUpdatedClock(current.updatedAtEpochMillis)?.let { add("更新于 $it") }
+                    if (current.fromCache) add("离线缓存")
+                    if (current.isRefreshing) add("正在更新")
+                }
+                Caption(meta.joinToString(" · "))
             }
-        } else {
-            Caption("登录校内账号后可查询各教学楼空闲教室。")
-        }
-        if (libraryHeadline.isMaintenance) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
-            Caption("图书馆座位 · 维护中")
-        } else if (libraryHeadline.available && libraryHeadline.totalAvailableSeats != null) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
-            val libLine = buildList {
-                add("图书馆余 ${libraryHeadline.totalAvailableSeats} 座")
-                libraryHeadline.overallCrowdingLabel.takeIf { it.isNotBlank() }?.let { add(it) }
-                if (libraryHeadline.fromCache) add("缓存")
-            }.joinToString(" · ")
-            Text(libLine, style = MaterialTheme.typography.bodyMedium.tabularNumbers())
-            val libSub = buildList {
-                libraryHeadline.myReservationSummary?.takeIf { it.isNotBlank() }?.let { add("我的预约：$it") }
-                    ?: libraryHeadline.quietestHallHint?.takeIf { it.isNotBlank() }?.let { add(it) }
-                formatLibraryDateTime(libraryHeadline.updatedAtEpochMillis)?.let { add("更新于 $it") }
-            }
-            if (libSub.isNotEmpty()) Caption(libSub.joinToString(" · "))
-        } else if (!canViewRecords) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
-            Caption("图书馆座位 · 点此查看")
         }
     }
 }

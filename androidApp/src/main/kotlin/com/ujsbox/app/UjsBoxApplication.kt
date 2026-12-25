@@ -17,7 +17,6 @@ import org.maplibre.android.module.http.HttpRequestUtil
 class UjsBoxApplication : Application() {
     internal val pangguaiAlarms by lazy { PangguaiAlarms(this) }
     internal val academicAlarms by lazy { AcademicAlarms(this) }
-    internal val libraryAlarms by lazy { LibraryAlarms(this) }
 
     val container: AppContainer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         AppContainer(

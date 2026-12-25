@@ -12,7 +12,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.*
 import kotlin.time.Clock
 
-class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepository?) : ViewModel() {
+class EmptyClassroomViewModel internal constructor(
+    private val repository: DefaultEmptyClassroomRepository?, scope: CoroutineScope,
+) : ViewModel(scope) {
+    constructor(repository: DefaultEmptyClassroomRepository?) :
+        this(repository, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     constructor() : this(null)
 
     private val screen = MutableStateFlow<EmptyClassroomUiState>(EmptyClassroomUiState.Loading)
@@ -29,6 +33,8 @@ class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepos
     private var account: String? = null
     private var started = false
     private var load: Job? = null
+    private var studyLoad: Job? = null
+    private var studyDay: StudyRecommendationEngine? = null
     private val favoriteLock = Mutex()
 
     /** Native callers send events on the main thread. No background query until LoadInitial. */
@@ -90,6 +96,18 @@ class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepos
                 val next = filter.copy(selectedBuildingId = "", onlyFavoriteBuildings = false, searchQuery = "", minCapacity = null)
                 if (filter.selectedBuildingId.isNotEmpty() && !cached && repository != null) query(next) else local(next)
             }
+            EmptyClassroomUiEvent.ApplyScheduleGapFilter -> {
+                val gap = when (val current = screen.value) {
+                    is EmptyClassroomUiState.Content -> current.recommendation
+                    is EmptyClassroomUiState.Empty -> current.recommendation
+                    else -> null
+                } ?: return
+                if (gap.suggestedPeriods.isEmpty()) return
+                query(filter.copy(
+                    selectedDateIso = gap.dateIso, selectedPeriods = gap.suggestedPeriods, activePresetId = null,
+                    selectedBuildingId = "", onlyFavoriteBuildings = false, searchQuery = "", minCapacity = null,
+                ))
+            }
             is EmptyClassroomUiEvent.DebugSetState -> Unit
         }
     }
@@ -121,6 +139,7 @@ class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepos
 
     private fun reset(scope: String?) {
         load?.cancel()
+        clearStudyDay()
         account = scope
         filter = defaults()
         snapshot = null
@@ -139,6 +158,7 @@ class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepos
         next: EmptyClassroomFilterState, initial: Boolean = false, ignore: Boolean = false, refresh: Boolean = false,
     ) {
         load?.cancel()
+        clearStudyDay()
         val presets = defaults().presets
         filter = next.copy(presets = presets, selectedPeriods = if (next.activePresetId == "now")
             presets.first().periods else next.selectedPeriods)
@@ -159,7 +179,7 @@ class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepos
                         filter = previous.filter.copy(favoriteBuildingIds = favorites, presets = presets,
                             dayOffsetOrCustom = today().daysUntil(LocalDate.parse(previous.filter.selectedDateIso)).takeIf { it in 0..2 })
                         cached = true
-                        render()
+                        renderWithStudyDay(repo, scope)
                     }
                     if (repo.sessionState.value != CampusAuthSessionState.Authenticated) {
                         throw CampusFailure(DomainError.AuthExpired("请重新登录统一身份认证"))
@@ -177,7 +197,7 @@ class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepos
                 )
                 cached = false
                 refreshing = false
-                render()
+                renderWithStudyDay(repo, scope)
             } catch (cancel: CancellationException) { throw cancel }
             catch (failure: Exception) {
                 if (repo.cacheScope.value != scope) return@launch
@@ -187,7 +207,7 @@ class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepos
                 if (snapshot != null && error !is DomainError.VpnConflict && (offline || error !is DomainError.AuthExpired)) {
                     cached = true
                     snapshot = snapshot?.copy(warning = "${message(error)}，当前显示缓存")
-                    render()
+                    renderWithStudyDay(repo, scope)
                 } else fail(error)
             }
         }
@@ -218,7 +238,33 @@ class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepos
         if (snapshot != null && (screen.value is EmptyClassroomUiState.Content || screen.value is EmptyClassroomUiState.Empty)) render()
     }
 
+    private fun clearStudyDay() {
+        studyLoad?.cancel()
+        studyLoad = null
+        studyDay = null
+    }
+
+    private fun renderWithStudyDay(repo: DefaultEmptyClassroomRepository, scope: String) {
+        clearStudyDay()
+        val data = snapshot ?: return
+        render()
+        studyLoad = viewModelScope.launch {
+            val result = try {
+                repo.studyDay(scope, data)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                StudyRecommendationEngine.missing(LocalDate.parse(data.filter.selectedDateIso), failed = true)
+            }
+            ensureActive()
+            if (account != scope || repo.cacheScope.value != scope || snapshot?.filter != data.filter) return@launch
+            studyDay = result
+            render()
+        }
+    }
+
     private fun render() {
+        if (repository != null && account != repository.cacheScope.value) return
         val data = snapshot ?: return
         val favorites = filter.favoriteBuildingIds
         val search = filter.searchQuery.trim()
@@ -236,9 +282,13 @@ class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepos
         val label = if (periods.size > 1 && periods.last() - periods.first() + 1 == periods.size)
             "${periods.first()}-${periods.last()}" else periods.joinToString("、")
         val top = rooms.groupingBy { it.buildingName }.eachCount().maxByOrNull { it.value }
+        val recommendation = studyDay?.recommend(filter, rooms, data.probed, if (repository == null)
+            UjsClassSchedule.epochSeconds(LocalDate.parse(filter.selectedDateIso), 9 * 60 + 40)
+            else Clock.System.now().epochSeconds)
         summary.value = EmptyClassroomHeadline(
             rooms.size.takeIf { data.updated != null }, "第 $label 节", top?.let { "${it.key} ${it.value} 间" },
             data.updated, cached, data.updated != null,
+            recommendationHint = recommendation?.takeIf { data.updated != null }?.headlineHint(),
         )
         screen.value = if (rooms.isEmpty()) {
             val reason = when {
@@ -246,10 +296,11 @@ class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepos
                 filter.selectedWeek == null -> "日期不在当前学期内，请检查校历或更换日期"
                 else -> "请尝试其他节次或放宽筛选条件"
             }
-            EmptyClassroomUiState.Empty("暂无匹配教室", reason, filter, data.updated, cached)
+            EmptyClassroomUiState.Empty("暂无匹配教室", reason, filter, data.updated, cached, recommendation)
         } else EmptyClassroomUiState.Content(
             filter, rooms, rooms.size, data.rooms.size, updatedAtEpochMillis = data.updated,
             fromCache = cached, isRefreshing = refreshing, availabilityProbed = data.probed, inlineWarning = data.warning,
+            recommendation = recommendation,
         )
     }
 
@@ -268,6 +319,7 @@ class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepos
     }
 
     private fun fail(error: DomainError) {
+        clearStudyDay()
         summary.value = EmptyClassroomHeadline()
         screen.value = if (error is DomainError.VpnConflict) EmptyClassroomUiState.VpnConflict(error, filter)
             else EmptyClassroomUiState.Error(error, message(error), filter = filter)
@@ -280,6 +332,7 @@ class EmptyClassroomViewModel(private val repository: DefaultEmptyClassroomRepos
             EmptyClassroomDebugPreset.ERROR -> fail(DomainError.NetworkUnavailable)
             EmptyClassroomDebugPreset.VPN_CONFLICT -> fail(DomainError.VpnConflict("请检查校园网或 VPN", true))
             EmptyClassroomDebugPreset.EMPTY, EmptyClassroomDebugPreset.CONTENT -> {
+                studyDay = StudyRecommendationEngine.preview(LocalDate.parse(filter.selectedDateIso))
                 val month = LocalDate.parse(filter.selectedDateIso).month.number
                 val last = filter.selectedPeriods.max()
                 val blocks = remainingClassroomPeriods(last)

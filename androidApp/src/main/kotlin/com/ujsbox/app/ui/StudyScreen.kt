@@ -34,9 +34,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,19 +75,17 @@ import com.ujsbox.feature.academic.EmptyClassroomItem
 import com.ujsbox.feature.academic.EmptyClassroomUiEvent
 import com.ujsbox.feature.academic.EmptyClassroomUiState
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
+import com.ujsbox.feature.academic.StudyGapPhase
+import com.ujsbox.feature.academic.StudyProximityTier
+import com.ujsbox.feature.academic.StudyRecommendation
+import com.ujsbox.feature.academic.StudyRecommendedRoom
 import com.ujsbox.feature.academic.UjsClassSchedule
-import com.ujsbox.feature.library.LibraryViewModel
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-
-private enum class StudySection(val label: String) {
-    CLASSROOMS("空闲教室"),
-    LIBRARY("图书馆座位"),
-}
 
 private val studyCampusZone: ZoneId = ZoneId.of("Asia/Shanghai")
 private val studyClockFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA)
@@ -148,52 +143,27 @@ private fun formatPeriodsCompact(periods: List<Int>): String {
     return "第 ${ranges.joinToString("、")} 节"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun StudyScreen(
     viewModel: EmptyClassroomViewModel,
-    libraryViewModel: LibraryViewModel,
     canViewRecords: Boolean,
     onLogin: () -> Unit,
-    onOpenLibraryPortal: () -> Unit,
+    onOpenTimetable: () -> Unit = {},
 ) {
-    var section by rememberSaveable { mutableStateOf(StudySection.CLASSROOMS) }
-    Column(modifier = Modifier.fillMaxSize()) {
-        SingleChoiceSegmentedButtonRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
-        ) {
-            StudySection.entries.forEachIndexed { index, item ->
-                SegmentedButton(
-                    selected = section == item,
-                    onClick = { section = item },
-                    shape = SegmentedButtonDefaults.itemShape(index = index, count = StudySection.entries.size),
-                    modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
-                ) {
-                    Text(item.label)
-                }
-            }
-        }
-        when (section) {
-            StudySection.CLASSROOMS -> {
-                if (!canViewRecords) {
-                    UjsEmptyStateView(
-                        iconRes = R.drawable.ic_person,
-                        title = "登录江苏大学统一身份认证",
-                        description = "登录后可查询各教学楼空闲教室与连续可用时长。",
-                        actionLabel = "去登录",
-                        onAction = onLogin,
-                    )
-                } else {
-                    EmptyClassroomPane(viewModel = viewModel, onLogin = onLogin)
-                }
-            }
-            StudySection.LIBRARY -> LibrarySeatPane(
-                viewModel = libraryViewModel,
-                onOpenLibraryPortal = onOpenLibraryPortal,
-            )
-        }
+    if (!canViewRecords) {
+        UjsEmptyStateView(
+            iconRes = R.drawable.ic_person,
+            title = "登录江苏大学统一身份认证",
+            description = "登录后可查询各教学楼空闲教室与课表联动自习推荐。",
+            actionLabel = "去登录",
+            onAction = onLogin,
+        )
+    } else {
+        EmptyClassroomPane(
+            viewModel = viewModel,
+            onLogin = onLogin,
+            onOpenTimetable = onOpenTimetable,
+        )
     }
 }
 
@@ -202,6 +172,7 @@ internal fun StudyScreen(
 private fun EmptyClassroomPane(
     viewModel: EmptyClassroomViewModel,
     onLogin: () -> Unit,
+    onOpenTimetable: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
@@ -263,6 +234,16 @@ private fun EmptyClassroomPane(
                             onPickDate = { showDatePicker = true },
                             onPickPeriods = { showPeriodSheet = true },
                         )
+                    }
+                    current.recommendation?.let { recommendation ->
+                        item(key = "recommendation") {
+                            StudyRecommendationCard(
+                                recommendation = recommendation,
+                                filter = current.filter,
+                                onEvent = viewModel::onEvent,
+                                onOpenTimetable = onOpenTimetable,
+                            )
+                        }
                     }
                     val emptyUpdated = formatStudyUpdatedClock(current.updatedAtEpochMillis)
                     if (emptyUpdated != null || current.fromCache) {
@@ -327,6 +308,16 @@ private fun EmptyClassroomPane(
                             onPickDate = { showDatePicker = true },
                             onPickPeriods = { showPeriodSheet = true },
                         )
+                    }
+                    current.recommendation?.let { recommendation ->
+                        item(key = "recommendation") {
+                            StudyRecommendationCard(
+                                recommendation = recommendation,
+                                filter = current.filter,
+                                onEvent = viewModel::onEvent,
+                                onOpenTimetable = onOpenTimetable,
+                            )
+                        }
                     }
                     item(key = "meta") {
                         ClassroomSourceBanner(state = current)
@@ -850,5 +841,278 @@ private fun PeriodSelectorSheetContent(
             }
         }
         Spacer(Modifier.size(UjsSpacing.md))
+    }
+}
+
+private fun studyGapPhaseLabel(recommendation: StudyRecommendation): String = when {
+    recommendation.anchorIsExam -> "考试锚点"
+    recommendation.phase == StudyGapPhase.NO_CLASS_TODAY -> "当天无课"
+    recommendation.phase == StudyGapPhase.DAY_FINISHED -> "今日已结束"
+    recommendation.phase == StudyGapPhase.NO_TIMETABLE -> "未同步课表"
+    recommendation.suggestedPeriods.isEmpty() -> "课表参考"
+    recommendation.phase == StudyGapPhase.BEFORE_FIRST_CLASS -> "课前空档"
+    recommendation.phase == StudyGapPhase.BETWEEN_CLASSES -> "课间空档"
+    recommendation.phase == StudyGapPhase.AFTER_CLASSES -> "课后自习"
+    else -> "课表联动"
+}
+
+private fun studyProximityLabel(tier: StudyProximityTier): String = when (tier) {
+    StudyProximityTier.SAME_BUILDING -> "同楼"
+    StudyProximityTier.NEARBY_CLUSTER -> "邻近片区"
+    StudyProximityTier.OTHER_BUILDING -> "连空兜底"
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StudyRecommendationCard(
+    recommendation: StudyRecommendation,
+    filter: EmptyClassroomFilterState,
+    onEvent: (EmptyClassroomUiEvent) -> Unit,
+    onOpenTimetable: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val hasSuggestedGap = recommendation.suggestedPeriods.isNotEmpty()
+    val alreadyOnGapFilter = hasSuggestedGap &&
+        filter.selectedDateIso == recommendation.dateIso &&
+        filter.selectedPeriods == recommendation.suggestedPeriods &&
+        filter.selectedBuildingId.isBlank() &&
+        !filter.onlyFavoriteBuildings &&
+        filter.searchQuery.isBlank() &&
+        filter.minCapacity == null
+    val anchorOptionId = recommendation.anchorBuildingOptionId
+    val showAnchorBuildingAction = anchorOptionId != null && filter.selectedBuildingId != anchorOptionId
+
+    Surface(
+        shape = UjsRadius.cardShape,
+        color = colors.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(UjsSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_school),
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(UjsSpacing.lg),
+                )
+                Text(
+                    text = recommendation.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                Surface(
+                    shape = UjsRadius.smallShape,
+                    color = if (recommendation.anchorIsExam) colors.tertiaryContainer else colors.primaryContainer,
+                ) {
+                    Text(
+                        text = studyGapPhaseLabel(recommendation),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (recommendation.anchorIsExam) colors.onTertiaryContainer else colors.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
+                    )
+                }
+            }
+
+            if (recommendation.detail.isNotBlank()) {
+                Text(
+                    text = recommendation.detail,
+                    style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                    color = colors.onSurfaceVariant,
+                )
+            }
+
+            val metaChips = buildList {
+                if (recommendation.suggestedPeriods.isNotEmpty()) {
+                    add("建议 ${formatPeriodsCompact(recommendation.suggestedPeriods)}")
+                }
+                recommendation.gapMinutes?.takeIf { it > 0 }?.let { minutes ->
+                    add("课表空档 $minutes 分钟")
+                }
+                val prev = recommendation.previousBuilding
+                val next = recommendation.anchorBuilding
+                if (!prev.isNullOrBlank() && !next.isNullOrBlank() && prev != next) {
+                    add("跨楼 $prev → $next")
+                }
+                if (recommendation.sameBuildingCount > 0 && !next.isNullOrBlank()) {
+                    add("$next 当前空闲 ${recommendation.sameBuildingCount} 间")
+                }
+            }
+            if (metaChips.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                ) {
+                    metaChips.forEach { label ->
+                        Surface(
+                            shape = UjsRadius.smallShape,
+                            color = colors.surfaceContainerHigh,
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.tabularNumbers(),
+                                color = colors.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val showActions = (hasSuggestedGap && !alreadyOnGapFilter) ||
+                showAnchorBuildingAction ||
+                recommendation.phase == StudyGapPhase.NO_TIMETABLE
+            if (showActions) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                ) {
+                    if (hasSuggestedGap && !alreadyOnGapFilter) {
+                        Button(
+                            onClick = { onEvent(EmptyClassroomUiEvent.ApplyScheduleGapFilter) },
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text("按空档查空教室")
+                        }
+                    }
+                    if (showAnchorBuildingAction) {
+                        OutlinedButton(
+                            onClick = { onEvent(EmptyClassroomUiEvent.SelectBuilding(anchorOptionId)) },
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text("只看${recommendation.anchorBuilding ?: "目标楼"}")
+                        }
+                    }
+                    if (recommendation.phase == StudyGapPhase.NO_TIMETABLE) {
+                        OutlinedButton(
+                            onClick = onOpenTimetable,
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text("去课表页同步")
+                        }
+                    }
+                }
+            }
+
+            if (recommendation.recommendedRooms.isNotEmpty()) {
+                HorizontalDivider(color = colors.surfaceContainerHigh)
+                Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
+                    recommendation.recommendedRooms.take(3).forEach { item ->
+                        StudyRecommendedRoomRow(
+                            item = item,
+                            fitsGapLabel = if (recommendation.phase == StudyGapPhase.AFTER_CLASSES) {
+                                "覆盖完整空档"
+                            } else {
+                                "可连坐至上课前"
+                            },
+                            isFavoriteBuilding = item.room.buildingId in filter.favoriteBuildingIds,
+                            onToggleFavorite = {
+                                onEvent(EmptyClassroomUiEvent.ToggleFavoriteBuilding(item.room.buildingId))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StudyRecommendedRoomRow(
+    item: StudyRecommendedRoom,
+    fitsGapLabel: String,
+    isFavoriteBuilding: Boolean,
+    onToggleFavorite: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val (tierBg, tierFg) = when (item.proximity) {
+        StudyProximityTier.SAME_BUILDING -> colors.primaryContainer to colors.onPrimaryContainer
+        StudyProximityTier.NEARBY_CLUSTER -> colors.secondaryContainer to colors.onSecondaryContainer
+        StudyProximityTier.OTHER_BUILDING -> colors.surfaceContainerHigh to colors.onSurfaceVariant
+    }
+    Surface(
+        shape = UjsRadius.smallShape,
+        color = colors.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = UjsSpacing.md, top = UjsSpacing.sm, end = UjsSpacing.xs, bottom = UjsSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                ) {
+                    Text(
+                        text = item.room.name,
+                        style = MaterialTheme.typography.titleSmall.tabularNumbers(),
+                        color = colors.onSurface,
+                    )
+                    Surface(shape = UjsRadius.smallShape, color = tierBg) {
+                        Text(
+                            text = studyProximityLabel(item.proximity),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tierFg,
+                            modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
+                        )
+                    }
+                    if (item.fitsEntireGap) {
+                        Surface(shape = UjsRadius.smallShape, color = colors.tertiaryContainer) {
+                            Text(
+                                text = fitsGapLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
+                            )
+                        }
+                    }
+                }
+                val detailParts = buildList {
+                    if (item.reasonLabel.isNotBlank()) add(item.reasonLabel)
+                    if (item.room.availabilitySummary.isNotBlank()) add(item.room.availabilitySummary)
+                }
+                Text(
+                    text = detailParts.joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            IconToggleButton(
+                checked = isFavoriteBuilding,
+                onCheckedChange = { onToggleFavorite() },
+                colors = IconButtonDefaults.iconToggleButtonColors(
+                    checkedContainerColor = colors.primaryContainer,
+                    checkedContentColor = colors.onPrimaryContainer,
+                ),
+                modifier = Modifier.size(UjsTouchTarget.minimum),
+            ) {
+                Icon(
+                    painter = painterResource(if (isFavoriteBuilding) R.drawable.ic_star else R.drawable.ic_star_outline),
+                    contentDescription = if (isFavoriteBuilding) {
+                        "取消收藏${item.room.buildingName}"
+                    } else {
+                        "收藏${item.room.buildingName}"
+                    },
+                )
+            }
+        }
     }
 }

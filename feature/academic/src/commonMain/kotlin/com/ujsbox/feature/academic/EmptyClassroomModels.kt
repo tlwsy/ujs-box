@@ -58,6 +58,36 @@ data class EmptyClassroomHeadline(
     val updatedAtEpochMillis: Long? = null,
     val fromCache: Boolean = false,
     val available: Boolean = false,
+    val recommendationHint: String? = null,
+)
+
+enum class StudyGapPhase {
+    BEFORE_FIRST_CLASS, BETWEEN_CLASSES, AFTER_CLASSES, NO_CLASS_TODAY, DAY_FINISHED, NO_TIMETABLE,
+}
+
+enum class StudyProximityTier { SAME_BUILDING, NEARBY_CLUSTER, OTHER_BUILDING }
+
+data class StudyRecommendedRoom(
+    val room: EmptyClassroomItem,
+    val proximity: StudyProximityTier,
+    val reasonLabel: String,
+    val fitsEntireGap: Boolean,
+)
+
+data class StudyRecommendation(
+    val phase: StudyGapPhase,
+    val dateIso: String,
+    val title: String,
+    val detail: String,
+    val anchorBuilding: String? = null,
+    val anchorRoom: String? = null,
+    val anchorIsExam: Boolean = false,
+    val previousBuilding: String? = null,
+    val anchorBuildingOptionId: String? = null,
+    val gapMinutes: Int? = null,
+    val suggestedPeriods: List<Int> = emptyList(),
+    val recommendedRooms: List<StudyRecommendedRoom> = emptyList(),
+    val sameBuildingCount: Int = 0,
 )
 
 internal val classroomBlocks = listOf(1..2, 3..4, 5..6, 7..8, 9..11)

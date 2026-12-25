@@ -2,6 +2,7 @@ package com.ujsbox.app.ui
 
 import android.app.Application
 import android.provider.Settings
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -13,10 +14,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.ujsbox.app.design.UjsBoxTheme
 import com.ujsbox.feature.academic.EmptyClassroomDebugPreset
 import com.ujsbox.feature.academic.EmptyClassroomUiEvent
+import com.ujsbox.feature.academic.EmptyClassroomUiState
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
-import com.ujsbox.feature.library.LibraryDebugPreset
-import com.ujsbox.feature.library.LibraryUiEvent
-import com.ujsbox.feature.library.LibraryViewModel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -38,39 +40,45 @@ class StudyScreenUiTest {
     }
 
     @Test
-    fun studyScreenRendersFiveStatesAndLibraryPreview() {
+    fun studyScreenRendersFiveStatesAndM4TimetableRecommendation() {
         val vm = EmptyClassroomViewModel()
-        val libraryVm = LibraryViewModel()
         vm.onEvent(EmptyClassroomUiEvent.DebugSetState(EmptyClassroomDebugPreset.CONTENT))
-        libraryVm.onEvent(LibraryUiEvent.DebugSetState(LibraryDebugPreset.AUTH_REQUIRED))
 
         composeRule.setContent {
             UjsBoxTheme(darkTheme = false, dynamicColor = false) {
                 StudyScreen(
                     viewModel = vm,
-                    libraryViewModel = libraryVm,
                     canViewRecords = true,
                     onLogin = {},
-                    onOpenLibraryPortal = {},
                 )
             }
         }
         composeRule.waitForIdle()
 
-        // Content state shows source label, disclaimer, and fixture rooms.
-        composeRule.onAllNodesWithText("正方教务排课数据", substring = true).onFirst().assertIsDisplayed()
+        // Library entry is removed.
+        composeRule.onAllNodesWithText("图书馆座位", substring = true).assertCountEquals(0)
+
+        // Content state shows M4 recommendation card, source label, and fixture rooms.
+        val initialContent = vm.state.value as? EmptyClassroomUiState.Content
+        assertNotNull(initialContent?.recommendation)
+        val rec = requireNotNull(initialContent?.recommendation)
+        composeRule.onAllNodesWithText(rec.title, substring = false).onFirst().assertIsDisplayed()
         composeRule.onAllNodesWithText("三山楼", substring = true).onFirst().assertIsDisplayed()
 
-        // Switch to Library Seats preview tab and back.
-        composeRule.onNodeWithText("图书馆座位").performClick()
+        // Applying a non-matching search produces Empty while preserving recommendation card + gap button.
+        vm.onEvent(EmptyClassroomUiEvent.UpdateSearchQuery("不存在的教室XYZ"))
         composeRule.waitForIdle()
-        composeRule.onAllNodesWithText("我去图书馆", substring = true).onFirst().assertIsDisplayed()
-        composeRule.onNodeWithText("打开校内图书馆").assertIsDisplayed()
+        assertTrue(vm.state.value is EmptyClassroomUiState.Empty)
+        composeRule.onAllNodesWithText(rec.title, substring = false).onFirst().assertIsDisplayed()
+        if (rec.suggestedPeriods.isNotEmpty()) {
+            composeRule.onNodeWithText("按空档查空教室").assertIsDisplayed().performClick()
+            composeRule.waitForIdle()
+            val afterApply = vm.state.value as? EmptyClassroomUiState.Content
+            assertNotNull(afterApply)
+            assertEquals("", afterApply?.filter?.searchQuery)
+        }
 
-        composeRule.onNodeWithText("空闲教室").performClick()
-        composeRule.waitForIdle()
-
-        // Verify Empty state keeps filter controls visible.
+        // Verify Empty preset keeps filter controls visible.
         vm.onEvent(EmptyClassroomUiEvent.DebugSetState(EmptyClassroomDebugPreset.EMPTY))
         composeRule.waitForIdle()
         composeRule.onAllNodesWithText("今天", substring = false).onFirst().assertIsDisplayed()

@@ -267,6 +267,11 @@ struct DashboardStudyCard: View {
                         UjsLoadingSkeletonView(count: 1)
                     case .empty(let value):
                         Text(value.title).font(.subheadline.weight(.medium))
+                        if let rec = value.recommendation, !rec.suggestedPeriods.isEmpty {
+                            Text(rec.title)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.tint)
+                        }
                         Text(value.message).font(.footnote).foregroundStyle(.secondary)
                         let emptyCaption = emptyMetaCaption(value)
                         if !emptyCaption.isEmpty {
@@ -292,7 +297,11 @@ struct DashboardStudyCard: View {
                                 let count = dashboard.studyHeadline?.availableCount?.intValue ?? Int(value.totalMatchedCount)
                                 Text("\(count) 间空闲教室")
                                     .font(.title2.bold())
-                                if let hint = dashboard.studyHeadline?.topBuildingHint, !hint.isEmpty {
+                                if let recHint = dashboard.studyHeadline?.recommendationHint, !recHint.isEmpty {
+                                    Text(recHint)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.tint)
+                                } else if let hint = dashboard.studyHeadline?.topBuildingHint, !hint.isEmpty {
                                     Text(hint)
                                         .font(.subheadline)
                                 }
@@ -313,47 +322,10 @@ struct DashboardStudyCard: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-
-            if let lib = dashboard.libraryHeadline {
-                if lib.isMaintenance {
-                    Divider()
-                    Text("图书馆座位 · 维护中")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else if lib.available, let seats = lib.totalAvailableSeats {
-                    Divider()
-                    let libLine = [
-                        "图书馆余 \(seats.intValue) 座",
-                        lib.overallCrowdingLabel.isEmpty ? nil : lib.overallCrowdingLabel,
-                        lib.fromCache ? "缓存" : nil
-                    ].compactMap { $0 }.joined(separator: " · ")
-                    Text(libLine)
-                        .font(.subheadline)
-                    let libSub: [String] = [
-                        lib.myReservationSummary.flatMap { $0.isEmpty ? nil : "我的预约：\($0)" }
-                            ?? lib.quietestHallHint.flatMap { $0.isEmpty ? nil : $0 },
-                        LibraryDateFormatting.dateTimeText(lib.updatedAtEpochMillis).map { "更新于 \($0)" }
-                    ].compactMap { $0 }
-                    if !libSub.isEmpty {
-                        Text(libSub.joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .privacySensitive()
-                    }
-                } else if !dashboard.hasCampusAccess {
-                    Divider()
-                    Text("图书馆座位 · 点此查看")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
         }
         .monospacedDigit()
         .privacySensitive()
         .dashboardCard()
-        .task {
-            session.libraryViewModel.onEvent(event: LibraryUiEventLoadInitial.shared)
-        }
         .task(id: dashboard.activeScope) {
             guard dashboard.hasCampusAccess else { return }
             session.emptyClassroomViewModel.onEvent(event: EmptyClassroomUiEventLoadInitial.shared)

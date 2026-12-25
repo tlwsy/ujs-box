@@ -35,8 +35,6 @@ final class DashboardSnapshot {
     var bus: BusUiState?
     var study: EmptyClassroomUiState?
     var studyHeadline: EmptyClassroomHeadline?
-    var library: LibraryUiState?
-    var libraryHeadline: LibraryHeadline?
 
     func setCampusScope(_ scope: String?, offline: Bool) {
         self.offline = scope != nil && offline
@@ -180,13 +178,6 @@ final class DashboardSnapshot {
                 }
                 return "\(prefix)\(count.intValue) 间空闲" + (studyHeadline.fromCache ? " · 缓存" : "")
             }
-            if let libraryHeadline {
-                if libraryHeadline.isMaintenance { return "图书馆维护中" }
-                if libraryHeadline.available, let seats = libraryHeadline.totalAvailableSeats {
-                    let level = libraryHeadline.overallCrowdingLabel.isEmpty ? "" : "\(libraryHeadline.overallCrowdingLabel) · "
-                    return "图书馆 \(level)余 \(seats.intValue) 座" + (libraryHeadline.fromCache ? " · 缓存" : "")
-                }
-            }
             return nil
         default: break
         }
@@ -287,18 +278,6 @@ struct DashboardSubscriptions: ViewModifier {
                 for await value in session.emptyClassroomViewModel.headline {
                     guard !Task.isCancelled, dashboard.activeScope == owner else { return }
                     dashboard.studyHeadline = value
-                }
-            }
-            .task {
-                for await value in session.libraryViewModel.state {
-                    guard !Task.isCancelled else { return }
-                    dashboard.library = value
-                }
-            }
-            .task {
-                for await value in session.libraryViewModel.headline {
-                    guard !Task.isCancelled else { return }
-                    dashboard.libraryHeadline = value
                 }
             }
     }
