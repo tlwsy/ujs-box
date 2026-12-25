@@ -31,7 +31,11 @@ final class NavigationUITests: XCTestCase {
     func testServicesAndLaundryReminder() {
         let app = openTab("服务")
         XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["校园邮箱"].firstMatch.waitForExistence(timeout: 10))
         let laundry = app.buttons["胖乖洗衣"].firstMatch
+        for _ in 0..<5 where !(laundry.exists && laundry.isHittable) {
+            app.swipeUp()
+        }
         XCTAssertTrue(laundry.waitForExistence(timeout: 10))
         laundry.tap()
         XCTAssertTrue(app.buttons["设置提醒"].waitForExistence(timeout: 10))
@@ -42,7 +46,7 @@ final class NavigationUITests: XCTestCase {
 
         // Switching tabs retains the service stack, including its current device page.
         app.tabBars.buttons["我的"].tap()
-        XCTAssertTrue(app.buttons["今日首页卡片管理"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["今日首页自定义"].waitForExistence(timeout: 10))
         app.tabBars.buttons["服务"].tap()
         XCTAssertTrue(app.buttons["设置提醒"].waitForExistence(timeout: 10))
         app.segmentedControls.buttons["趣智饮水"].tap()
@@ -53,6 +57,6 @@ final class NavigationUITests: XCTestCase {
 
     func testMe() {
         let app = openTab("我的")
-        XCTAssertTrue(app.buttons["今日首页卡片管理"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["今日首页自定义"].waitForExistence(timeout: 10))
     }
 }

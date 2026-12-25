@@ -7,9 +7,13 @@ import XCTest
 final class DashboardEditSnapshotTests: XCTestCase {
     func testDashboardEditModeSnapshot() {
         let session = UjsSession.uiTestSession()
-        defer { session.shutdown() }
+        defer {
+            session.campusHubViewModel.resetDashboardPreferences()
+            session.shutdown()
+        }
 
-        session.campusHubViewModel.toggleCard(key: "mail")
+        session.campusHubViewModel.resetDashboardPreferences()
+        session.campusHubViewModel.setCardVisible(key: "mail", visible: false)
         let hub = session.campusHubViewModel.state.value
 
         let view = NavigationStack {
@@ -72,7 +76,12 @@ final class DashboardEditSnapshotTests: XCTestCase {
         let snapshot = DashboardSnapshot()
 
         session.quzhiViewModel.onEvent(event: WaterSessionUiEventDebugSetState(preset: .reconciling))
-        snapshot.water = session.quzhiViewModel.state.value
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            snapshot.water = session.quzhiViewModel.state.value
+            if snapshot.waterActivity != nil { break }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
 
         XCTAssertNotNil(snapshot.waterActivity)
         XCTAssertEqual(snapshot.waterActivity?.warning, true)
