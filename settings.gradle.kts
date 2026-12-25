@@ -40,6 +40,7 @@ include(
     ":feature:quzhi",
     ":feature:bus",
     ":feature:library",
+    ":feature:parcel",
     ":shared-umbrella",
     ":androidApp",
 )

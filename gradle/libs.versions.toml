@@ -11,6 +11,7 @@ serialization = "1.12.0"
 datetime = "0.8.0"
 composeBom = "2026.11.01"
 activity = "1.13.0"
+webkit = "1.18.0"
 datastore = "1.2.1"
 tink = "1.24.0"
 maplibre = "13.8.0"
@@ -44,6 +45,7 @@ espresso-core = { module = "androidx.test.espresso:espresso-core", version.ref =
 glance-appwidget = { module = "androidx.glance:glance-appwidget", version.ref = "glance" }
 glance-material3 = { module = "androidx.glance:glance-material3", version.ref = "glance" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
+androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
 alipay = { module = "com.alipay.sdk:alipaysdk-android", version.ref = "alipay" }
 androidx-datastore = { module = "androidx.datastore:datastore", version.ref = "datastore" }
 tink-android = { module = "com.google.crypto.tink:tink-android", version.ref = "tink" }

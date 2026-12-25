@@ -53,6 +53,9 @@ struct RootTabStack: View {
                 .navigationTitle("去哪自习")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { diagnosticsToolbarItem }
+        case .parcel:
+            ParcelView(model: session.parcelViewModel)
+                .toolbar { diagnosticsToolbarItem }
         }
     }
 

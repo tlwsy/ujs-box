@@ -7,6 +7,7 @@ import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.PortalViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
@@ -29,4 +30,5 @@ internal class RootModels(
     val pangguaiViewModel: PangguaiViewModel,
     val quzhiViewModel: QuzhiViewModel,
     val busViewModel: BusViewModel,
+    val parcelViewModel: ParcelViewModel,
 )

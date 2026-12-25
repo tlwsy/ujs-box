@@ -63,6 +63,7 @@ internal val rootTabs = listOf(
             water = models.quzhiViewModel,
             laundry = models.pangguaiViewModel,
             bus = models.busViewModel,
+            parcel = models.parcelViewModel,
             onLogin = onLogin,
             onReconnect = { models.campusAuthViewModel.onEvent(CampusAuthUiEvent.RefreshSession) },
             onAcademic = { navigation.openAcademic(AcademicTab.TIMETABLE) },
@@ -92,7 +93,7 @@ internal val rootTabs = listOf(
             hub = models.hubViewModel,
             badges = serviceBadges(
                 access.canViewRecords, models.volunteerViewModel, models.mailViewModel,
-                models.quzhiViewModel, models.pangguaiViewModel, models.emptyClassroomViewModel,
+                models.quzhiViewModel, models.pangguaiViewModel, models.emptyClassroomViewModel, models.parcelViewModel,
             ),
             onOpen = navigation::openService,
             onPortal = { navigation.page = ServicePage.PORTAL },

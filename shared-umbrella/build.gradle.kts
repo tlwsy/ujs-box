@@ -22,6 +22,7 @@ kotlin.sourceSets {
         api(project(":feature:quzhi"))
         api(project(":feature:bus"))
         api(project(":feature:library"))
+        api(project(":feature:parcel"))
         api(libs.lifecycle.viewmodel)
     }
 }
@@ -43,6 +44,7 @@ kotlin.targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarge
         export(project(":feature:quzhi"))
         export(project(":feature:bus"))
         export(project(":feature:library"))
+        export(project(":feature:parcel"))
         export(libs.lifecycle.viewmodel)
     }
 }

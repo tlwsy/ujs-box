@@ -61,6 +61,7 @@ import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiAuthState
 import com.ujsbox.feature.pangguai.PangguaiUiState
 import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.CampusService
 import com.ujsbox.feature.quzhi.QuzhiViewModel
@@ -75,6 +76,7 @@ internal fun serviceBadges(
     water: QuzhiViewModel,
     laundry: PangguaiViewModel,
     study: EmptyClassroomViewModel? = null,
+    parcel: ParcelViewModel? = null,
 ): Map<String, String> {
     val hours by volunteer.headline.collectAsStateWithLifecycle()
     val inbox by mail.headline.collectAsStateWithLifecycle()
@@ -83,6 +85,7 @@ internal fun serviceBadges(
     val laundryAuth by laundry.authState.collectAsStateWithLifecycle()
     val studyHeadline = study?.headline?.collectAsStateWithLifecycle()?.value
     val studyState = study?.state?.collectAsStateWithLifecycle()?.value
+    val parcelHeadline = parcel?.headline?.collectAsStateWithLifecycle()?.value
     return buildMap {
         if (canViewRecords) {
             hours.summary?.let { put("volunteer", "${it.totalHours} h" + if (it.fromCache) " · 缓存" else "") }
@@ -125,6 +128,13 @@ internal fun serviceBadges(
             }
             is PangguaiUiState.Maintenance -> put("laundry", "维护中")
             else -> Unit
+        }
+        if (parcelHeadline != null) {
+            when {
+                parcelHeadline.isMaintenance -> put("parcel", "维护中")
+                parcelHeadline.pendingCount > 0 -> put("parcel", "${parcelHeadline.pendingCount} 件待取")
+                parcelHeadline.inTransitCount > 0 -> put("parcel", "${parcelHeadline.inTransitCount} 件在途")
+            }
         }
     }
 }
@@ -394,6 +404,7 @@ internal fun serviceIconRes(key: String): Int = when (key) {
     "volunteer" -> R.drawable.ic_volunteer_activism
     "water" -> R.drawable.ic_water_drop
     "laundry" -> R.drawable.ic_local_laundry_service
+    "parcel" -> R.drawable.ic_inventory_2
     "bus" -> R.drawable.ic_directions_bus
     "study" -> R.drawable.ic_local_library
     else -> portalServiceIconRes(key)

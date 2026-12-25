@@ -36,6 +36,7 @@ internal fun ServiceDestination(
             onLogin = onLogin,
             onOpenTimetable = { navigation.openAcademic(AcademicTab.TIMETABLE) },
         )
+        ServicePage.PARCEL -> ParcelScreen(models.parcelViewModel)
         ServicePage.PORTAL, ServicePage.WEB -> PortalScreen(
             viewModel = models.portalViewModel,
             campusSessionClient = models.campusSessionClient,

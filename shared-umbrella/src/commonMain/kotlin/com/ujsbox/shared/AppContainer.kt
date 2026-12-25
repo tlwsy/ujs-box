@@ -13,6 +13,7 @@ import com.ujsbox.feature.pangguai.*
 import com.ujsbox.feature.quzhi.*
 import com.ujsbox.feature.bus.*
 import com.ujsbox.feature.library.*
+import com.ujsbox.feature.parcel.*
 import com.ujsbox.schoolauth.*
 import kotlinx.coroutines.*
 
@@ -62,9 +63,13 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         NetworkNamespace.VOLUNTEER to CampusFeatureCookies(schoolCookies, StorageNamespace.VOLUNTEER, campusAuthRepository),
         NetworkNamespace.MAIL to CampusFeatureCookies(schoolCookies, StorageNamespace.MAIL, campusAuthRepository),
     )
+    private val parcelCookies = SecureCookiesStorage(platformDependencies.secureStorage, StorageNamespace.PARCEL,
+        key = "parcel_mtop_cookies", sharedCookieDomains = setOf("taobao.com", "cainiao.com"),
+        persistSessionCookiesTtlMillis = 7L * 24 * 3600 * 1000L)
     private val baseClients = NetworkNamespace.entries.associateWith { namespace ->
         if (namespace == NetworkNamespace.SCHOOL_AUTH) schoolClient else factory.createClient(namespace, when (namespace) {
             NetworkNamespace.MAIL, NetworkNamespace.VOLUNTEER -> featureCookies.getValue(namespace)
+            NetworkNamespace.PARCEL -> parcelCookies
             NetworkNamespace.PANGGUAI, NetworkNamespace.QUZHI, NetworkNamespace.BUS -> io.ktor.client.plugins.cookies.ConstantCookiesStorage()
             else -> null
         })
@@ -72,7 +77,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     // These token/form-based APIs have fixed origins. A redirect must never replay their headers or POST bodies.
     internal val clients = baseClients.mapValues { (namespace, base) ->
         when (namespace) {
-            NetworkNamespace.PANGGUAI, NetworkNamespace.QUZHI, NetworkNamespace.BUS ->
+            NetworkNamespace.PANGGUAI, NetworkNamespace.QUZHI, NetworkNamespace.BUS, NetworkNamespace.PARCEL ->
                 IsolatedHttpClient(namespace, base.client.config { followRedirects = false }, base.cookies)
             else -> base
         }
@@ -101,12 +106,15 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val water = QuzhiModuleEntry(remoteConfigStore)
     private val bus = BusModuleEntry(remoteConfigStore)
     private val library = LibraryModuleEntry(remoteConfigStore)
+    private val parcel = ParcelModuleEntry(remoteConfigStore)
+    private val parcelRepository = ParcelRepository(platformDependencies.cache)
+    private val parcelNativeGateway: ParcelNativeGateway = DefaultParcelMtopClient(clients.getValue(NetworkNamespace.PARCEL), parcelCookies)
     private fun campusEntry(module: ModuleId): CampusModuleEntry = object : CampusModuleEntry {
         override val id = module
         override val availability = remoteConfigStore.availabilityFor(module)
     }
     val moduleEntries: List<CampusModuleEntry> = listOf(
-        academic, portal, laundry, water, bus, library, campusEntry(ModuleId.VOLUNTEER), campusEntry(ModuleId.MAIL),
+        academic, portal, laundry, water, bus, library, parcel, campusEntry(ModuleId.VOLUNTEER), campusEntry(ModuleId.MAIL),
     )
     private val quzhiCloud = QzxyCloudClient(clients.getValue(NetworkNamespace.QUZHI))
     private val quzhiAccounts = QuzhiAccountRepository(quzhiCloud, platformDependencies.secureStorage, platformDependencies.cache)
@@ -130,6 +138,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     fun makeQuzhiViewModel(): QuzhiViewModel = QuzhiViewModel(waterController, water)
     fun makeBusViewModel(): BusViewModel = BusViewModel(bus, busRepository)
     fun makeLibraryViewModel(): LibraryViewModel = LibraryViewModel(library, libraryRepository)
+    fun makeParcelViewModel(): ParcelViewModel = ParcelViewModel(parcel, parcelRepository, parcelNativeGateway)
     suspend fun fetchBusLiveActivitySnapshot(lineId: String, boardingStop: String? = null): BusLiveActivitySnapshot =
         busRepository.fetchLiveActivitySnapshot(lineId, boardingStop)
     fun httpClientIdentityMap(): Map<NetworkNamespace, Int> = clients.mapValues { it.value.client.hashCode() }

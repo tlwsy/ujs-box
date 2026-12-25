@@ -35,6 +35,7 @@ final class DashboardSnapshot {
     var bus: BusUiState?
     var study: EmptyClassroomUiState?
     var studyHeadline: EmptyClassroomHeadline?
+    var parcel: ParcelHeadlineSnapshot?
 
     func setCampusScope(_ scope: String?, offline: Bool) {
         self.offline = scope != nil && offline
@@ -179,6 +180,12 @@ final class DashboardSnapshot {
                 return "\(prefix)\(count.intValue) 间空闲" + (studyHeadline.fromCache ? " · 缓存" : "")
             }
             return nil
+        case "parcel":
+            if let parcel {
+                if parcel.isMaintenance { return "维护中" }
+                if parcel.pendingCount > 0 { return "\(parcel.pendingCount) 件待取" }
+                if parcel.inTransitCount > 0 { return "\(parcel.inTransitCount) 件在途" }
+            }
         default: break
         }
         return nil
@@ -278,6 +285,12 @@ struct DashboardSubscriptions: ViewModifier {
                 for await value in session.emptyClassroomViewModel.headline {
                     guard !Task.isCancelled, dashboard.activeScope == owner else { return }
                     dashboard.studyHeadline = value
+                }
+            }
+            .task {
+                for await value in session.parcelViewModel.headline {
+                    guard !Task.isCancelled else { return }
+                    dashboard.parcel = value
                 }
             }
     }

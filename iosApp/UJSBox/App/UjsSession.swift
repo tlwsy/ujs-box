@@ -16,7 +16,7 @@ final class UjsSession {
     }
 
     enum ServiceRoute: String, Hashable {
-        case mail, volunteer, water, laundry, bus, study
+        case mail, volunteer, water, laundry, parcel, bus, study
     }
 
     var selectedTab: AppTab = .today
@@ -36,9 +36,11 @@ final class UjsSession {
     let pangguaiViewModel: PangguaiViewModel
     let pangguaiNotifications = PangguaiNotifications()
     let academicNotifications = AcademicNotifications()
+    let parcelNotifications = ParcelNotifications()
     let liveActivities = LiveActivityCoordinator()
     let quzhiViewModel: QuzhiViewModel
     let busViewModel: BusViewModel
+    let parcelViewModel: ParcelViewModel
     @ObservationIgnored private var notificationDelegate: UjsNotificationCenterDelegate?
 
     convenience init() {
@@ -66,6 +68,7 @@ final class UjsSession {
             : appContainer.makePangguaiViewModel()
         self.quzhiViewModel = appContainer.makeQuzhiViewModel()
         self.busViewModel = appContainer.makeBusViewModel()
+        self.parcelViewModel = appContainer.makeParcelViewModel()
 
         if !useFixtures {
             let delegate = UjsNotificationCenterDelegate { [weak self] url in
@@ -85,6 +88,15 @@ final class UjsSession {
         if let tab = RootTabRegistration.resolve(host: host) {
             open(tab)
         } else if let route = ServiceRoute(rawValue: host == "life" ? "water" : host) {
+            if route == .parcel,
+               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let tabParam = components.queryItems?.first(where: { $0.name == "tab" })?.value?.lowercased() {
+                if tabParam == "identity" {
+                    parcelViewModel.onEvent(event: ParcelUiEventSelectTab(tab: .identityCode))
+                } else if tabParam == "pickup" {
+                    parcelViewModel.onEvent(event: ParcelUiEventSelectTab(tab: .pickupCodes))
+                }
+            }
             open(.services, route: route)
         }
     }

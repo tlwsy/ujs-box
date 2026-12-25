@@ -10,6 +10,7 @@ import com.ujsbox.feature.academic.EmptyClassroomUiEvent
 import com.ujsbox.feature.academic.EmptyClassroomUiState
 import com.ujsbox.feature.library.LibraryUiEvent
 import com.ujsbox.feature.library.LibraryUiState
+import com.ujsbox.feature.parcel.ParcelModuleEntry
 import io.ktor.client.plugins.cookies.ConstantCookiesStorage
 import com.ujsbox.feature.quzhi.*
 import com.ujsbox.schoolauth.*
@@ -20,6 +21,20 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.*
 
 class ContainerSmokeTest {
+    @Test fun parcelNamespaceDoesNotOverlapPortalOrCampusAuth() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        UjsBoxCache.Schema.create(driver)
+        val cache = NamespacedCacheStore(driver)
+        try {
+            for (namespace in listOf(StorageNamespace.PORTAL, StorageNamespace.SCHOOL_AUTH, StorageNamespace.PARCEL)) {
+                cache.write(namespace, "parcels.v1", namespace.name)
+            }
+            cache.clear(StorageNamespace.PARCEL)
+            assertNull(cache.read(StorageNamespace.PARCEL, "parcels.v1"))
+            assertEquals("PORTAL", cache.read(StorageNamespace.PORTAL, "parcels.v1"))
+            assertEquals("SCHOOL_AUTH", cache.read(StorageNamespace.SCHOOL_AUTH, "parcels.v1"))
+        } finally { cache.close() }
+    }
     @Test fun dashboardPreferencesSurviveViewModelRecreationAndDoNotClearOtherModules() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         UjsBoxCache.Schema.create(driver)
@@ -56,6 +71,11 @@ class ContainerSmokeTest {
             assertIs<DomainError.AuthExpired>((signedOut as EmptyClassroomUiState.Error).error)
             assertFalse(classrooms.headline.value.available)
             assertEquals(ModuleId.entries.toSet(), container.moduleEntries.map { it.id }.toSet())
+            val parcel = assertIs<ParcelModuleEntry>(container.moduleEntries.single { it.id == ModuleId.PARCEL })
+            assertNull(container.remoteConfigStore.applyJson("""{"modules":[{"key":"parcel","active":false}]}"""))
+            assertIs<ModuleAvailability.Maintenance>(parcel.availability.value)
+            assertNull(container.remoteConfigStore.applyJson("""{"modules":[{"key":"parcel","active":true}]}"""))
+            assertEquals(ModuleAvailability.Active, parcel.availability.value)
             assertEquals(NetworkNamespace.entries.size, container.httpClientIdentityMap().values.toSet().size)
             val url = Url("https://example.invalid/")
             val auth = container.clients.getValue(NetworkNamespace.SCHOOL_AUTH)

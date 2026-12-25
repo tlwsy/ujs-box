@@ -6,7 +6,7 @@ import com.ujsbox.core.storage.StorageNamespace
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-enum class CampusServiceId { MAIL, VOLUNTEER, WATER, LAUNDRY, BUS, JWXT, EHALL, JWC, LIB, CAS, STUDY }
+enum class CampusServiceId { MAIL, VOLUNTEER, WATER, LAUNDRY, BUS, JWXT, EHALL, JWC, LIB, CAS, STUDY, PARCEL }
 data class CampusService(val id: CampusServiceId, val title: String, val subtitle: String, val web: Boolean = false) {
     val key get() = id.name.lowercase()
 }
@@ -26,6 +26,7 @@ object CampusServiceRegistry {
         CampusServiceGroup("宿舍与生活", listOf(
             CampusService(CampusServiceId.WATER, "趣智饮水", "控水与订单核对"),
             CampusService(CampusServiceId.LAUNDRY, "胖乖洗衣", "洗衣状态与结束提醒"),
+            CampusService(CampusServiceId.PARCEL, "驿站取件", "取件码与动态身份码"),
         )),
         CampusServiceGroup("出行与空间", listOf(
             CampusService(CampusServiceId.BUS, "实时公交", "地图追踪与到站预报"),
@@ -33,7 +34,7 @@ object CampusServiceRegistry {
         )),
     )
     private val services = groups.flatMap { it.services }.associateBy { it.key }
-    private val cards = listOf(DashboardCard("academic", "今日课程")) + listOf("volunteer", "mail", "bus", "study").map {
+    private val cards = listOf(DashboardCard("academic", "今日课程")) + listOf("volunteer", "mail", "bus", "study", "parcel").map {
         DashboardCard(it, services.getValue(it).title)
     }
     internal fun restore(saved: String): CampusHubState {

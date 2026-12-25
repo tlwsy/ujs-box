@@ -142,3 +142,99 @@ struct DashboardBusCard: View {
         return line.arrivalNotice ?? "进入地图查看到站预报"
     }
 }
+
+struct DashboardParcelCard: View {
+    @Environment(UjsSession.self) private var session
+    @Environment(DashboardSnapshot.self) private var dashboard
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            NavigationLink(value: UjsSession.ServiceRoute.parcel) {
+                VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                    HStack {
+                        Label("驿站取件", systemImage: "shippingbox")
+                            .font(.headline)
+                            .foregroundStyle(isOverdue ? UjsSemanticColors.dangerTint : Color.accentColor)
+                        Spacer(minLength: UjsSpacing.xs)
+                        Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+                    }
+
+                    if let parcel = dashboard.parcel {
+                        if parcel.isMaintenance {
+                            Text("维护中")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        } else if parcel.pendingCount == 0 && parcel.inTransitCount == 0 {
+                            Text("暂无待取件")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        } else if parcel.pendingCount == 0 && parcel.inTransitCount > 0 {
+                            Text("\(parcel.inTransitCount) 件快递在途")
+                                .font(.subheadline.weight(.semibold))
+                            if let transit = parcel.latestInTransit {
+                                let status = transit.transitStatusLabel.isEmpty ? "运输中" : transit.transitStatusLabel
+                                let suffix = transit.waybillNo.isEmpty ? nil : "尾号 \(String(transit.waybillNo.suffix(4)))"
+                                let meta = [
+                                    transit.courier.isEmpty ? nil : transit.courier,
+                                    status,
+                                    suffix,
+                                ].compactMap { $0 }.joined(separator: " · ")
+                                if !meta.isEmpty {
+                                    Text(meta)
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } else {
+                            let summaryParts = [
+                                "\(parcel.pendingCount) 件待取",
+                                parcel.inTransitCount > 0 ? "\(parcel.inTransitCount) 件在途" : nil,
+                                parcel.overdueCount > 0 ? "\(parcel.overdueCount) 件滞留预警" : nil,
+                            ].compactMap { $0 }.joined(separator: " · ")
+                            Text(summaryParts)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(isOverdue ? UjsSemanticColors.dangerTint : .primary)
+                            if let latest = parcel.latestParcel {
+                                Text(latest.pickupCode)
+                                    .font(.title2.bold())
+                                let meta = [latest.stationName, latest.courier, latest.shelfOrLocker]
+                                    .filter { !$0.isEmpty }
+                                    .joined(separator: " · ")
+                                if !meta.isEmpty {
+                                    Text(meta)
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    } else {
+                        Text("点此出示动态身份码、查运单或管理取件码。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if dashboard.parcel?.isMaintenance != true {
+                Button {
+                    session.parcelViewModel.onEvent(event: ParcelUiEventSelectTab(tab: .identityCode))
+                    session.paths[.today] = [.parcel]
+                } label: {
+                    Label("身份码", systemImage: "qrcode")
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                }
+                .ujsGlassButton(prominent: false)
+            }
+        }
+        .dashboardCard()
+        .monospacedDigit()
+    }
+
+    private var isOverdue: Bool {
+        guard let parcel = dashboard.parcel, !parcel.isMaintenance else { return false }
+        return parcel.overdueCount > 0
+    }
+}

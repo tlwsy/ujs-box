@@ -247,6 +247,7 @@ private extension CampusService {
         case "volunteer": "heart"
         case "water": "drop"
         case "laundry": "washer"
+        case "parcel": "shippingbox"
         case "bus": "bus"
         case "study": "studentdesk"
         case "jwxt": "graduationcap"

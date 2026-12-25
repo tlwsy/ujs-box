@@ -43,6 +43,18 @@ struct SystemActivitySubscriptions: ViewModifier {
                     syncAcademicWidgetSnapshot(snapshot: snapshot, ready: academicReminderReady)
                 }
             }
+            .task {
+                for await plan in session.parcelViewModel.reminderPlan {
+                    guard !Task.isCancelled else { return }
+                    session.parcelNotifications.receive(plan)
+                }
+            }
+            .task {
+                for await snapshot in session.parcelViewModel.widgetSnapshot {
+                    guard !Task.isCancelled else { return }
+                    syncParcelWidgetSnapshot(snapshot: snapshot)
+                }
+            }
             .task(id: dashboard.activeScope) {
                 let owner = dashboard.activeScope
                 for await academicState in session.academicViewModel.state {
@@ -73,6 +85,7 @@ struct SystemActivitySubscriptions: ViewModifier {
                 if phase == .active {
                     session.pangguaiNotifications.retry()
                     session.academicNotifications.retry()
+                    session.parcelNotifications.retry()
                     session.academicViewModel.onEvent(event: AcademicUiEventRefreshTimeOutputs.shared)
                     session.liveActivities.refreshTrackedIdsFromSystem()
                     if autoSyncCourseLiveActivity {
@@ -98,6 +111,14 @@ struct SystemActivitySubscriptions: ViewModifier {
                 WidgetCenter.shared.reloadTimelines(ofKind: TimetableWidgetBridge.todayWidgetKind)
                 WidgetCenter.shared.reloadTimelines(ofKind: TimetableWidgetBridge.weekWidgetKind)
             }
+        }
+    }
+
+    private func syncParcelWidgetSnapshot(snapshot: ParcelWidgetSnapshot?) {
+        guard let snapshot else { return }
+        let rawJson = ParcelWidgetSnapshotCodec.shared.encode(snapshot: snapshot)
+        if ParcelWidgetBridge.saveSnapshotJson(rawJson) {
+            WidgetCenter.shared.reloadTimelines(ofKind: ParcelWidgetBridge.pickupWidgetKind)
         }
     }
 }
