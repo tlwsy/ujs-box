@@ -132,10 +132,13 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         platformDependencies.laundryPhoneBrand),
         platformDependencies.secureStorage, platformDependencies.cache)
     private val busRepository = DefaultBusRepository(clients.getValue(NetworkNamespace.BUS), platformDependencies.cache, platformDependencies.busEndpoint, diagnosticLogStore)
+    // Intentionally hidden from UI until a convenient sign-in flow is available; initialize lazily to avoid startup overhead.
     // LIBRARY uses the factory's stateless cookie jar and no-redirect, no-replay engine directly.
-    private val libraryRepository = LibraryRepository(
-        clients.getValue(NetworkNamespace.LIBRARY), secureStorage, platformDependencies.cache, diagnosticLogStore,
-    )
+    private val libraryRepository by lazy {
+        LibraryRepository(
+            clients.getValue(NetworkNamespace.LIBRARY), secureStorage, cache, diagnosticLogStore,
+        )
+    }
     private val waterController = WaterSessionController(platformDependencies.cache, water,
         platformDependencies.bleClient, gateway, scope, quzhiAccounts, diagnosticLogStore)
     fun makeAcademicViewModel(): AcademicViewModel = AcademicViewModel(academicRepository)
@@ -144,6 +147,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     fun makePangguaiViewModel(): PangguaiViewModel = PangguaiViewModel(laundry, laundryRepository)
     fun makeQuzhiViewModel(): QuzhiViewModel = QuzhiViewModel(waterController, water)
     fun makeBusViewModel(): BusViewModel = BusViewModel(bus, busRepository)
+    /** Intentionally unexposed in UI until sign-in UX is ready; retained for smoke tests and future re-enable. */
     fun makeLibraryViewModel(): LibraryViewModel = LibraryViewModel(library, libraryRepository)
     fun makeParcelViewModel(): ParcelViewModel = ParcelViewModel(parcel, parcelRepository, parcelNativeGateway)
     suspend fun fetchBusLiveActivitySnapshot(lineId: String, boardingStop: String? = null): BusLiveActivitySnapshot =
