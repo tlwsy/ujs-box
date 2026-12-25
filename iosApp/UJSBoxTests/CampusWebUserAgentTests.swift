@@ -45,7 +45,8 @@ final class CampusWebUserAgentTests: XCTestCase {
         XCTAssertFalse(appName.contains("Chrome"))
 
         let webView = WKWebView(frame: .zero, configuration: config)
-        let ua = try XCTUnwrap(try await webView.evaluateJavaScript("navigator.userAgent") as? String)
+        let evaluated = try await webView.evaluateJavaScript("navigator.userAgent")
+        let ua = try XCTUnwrap(evaluated as? String)
         XCTAssertTrue(ua.contains("Safari"), "Expected Safari marker in UA: \(ua)")
         XCTAssertFalse(ua.contains("Chrome"), "Unexpected Chrome marker in iOS UA: \(ua)")
         XCTAssertNotNil(
