@@ -28,6 +28,16 @@ final class LiveActivityCoordinator {
         busActivityNotice = nil
     }
 
+    func endAllCourseAndExamActivities() {
+        activeCourseId = nil
+        autoSyncedCourseId = nil
+        lastCourseState = nil
+        manuallyDismissedCourseIds.removeAll()
+        Task {
+            await LiveActivityBridgeOps.endAllCourseActivities()
+        }
+    }
+
     // MARK: - Course Live Activity
 
     func toggleCourseActivity(
@@ -91,6 +101,83 @@ final class LiveActivityCoordinator {
                     lastCourseState = nil
                 }
                 courseActivityNotice = "暂无法启动课程灵动岛，请稍后重试。"
+            }
+        }
+    }
+
+    func toggleExamActivity(
+        exam: WidgetExamItem,
+        semesterLabel: String
+    ) {
+        let activityKey = "exam:\(exam.examId)"
+        if activeCourseId == activityKey {
+            activeCourseId = nil
+            autoSyncedCourseId = nil
+            lastCourseState = nil
+            manuallyDismissedCourseIds.insert(activityKey)
+            Task {
+                await LiveActivityBridgeOps.endAllCourseActivities()
+            }
+            return
+        }
+
+        guard let startSec = exam.startEpochSeconds?.int64Value,
+              let endSec = exam.endEpochSeconds?.int64Value else {
+            courseActivityNotice = "该场考试时间尚未确定，暂无法启动灵动岛倒计时。"
+            return
+        }
+
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            courseActivityNotice = "请在系统设置中允许 UJS Box 使用「实时活动」，以在灵动岛显示考试倒计时。"
+            return
+        }
+
+        manuallyDismissedCourseIds.remove(activityKey)
+        autoSyncedCourseId = nil
+        courseActivityNotice = nil
+        activeCourseId = activityKey
+
+        let nowSec = Int64(Date().timeIntervalSince1970)
+        let startDate = Date(timeIntervalSince1970: TimeInterval(startSec))
+        let endDate = Date(timeIntervalSince1970: TimeInterval(endSec))
+        let timeRange: String? = {
+            if let s = exam.startText, let e = exam.endText, !s.isEmpty, !e.isEmpty {
+                return "\(s)-\(e)"
+            }
+            return exam.examTimeText.isEmpty ? nil : exam.examTimeText
+        }()
+        let state = CourseLiveActivityAttributes.ContentState(
+            courseTitle: exam.courseName,
+            room: exam.location,
+            periodLabel: exam.dateIso ?? "考试",
+            startTime: startDate,
+            endTime: endDate,
+            isOngoing: nowSec >= startSec && nowSec < endSec,
+            timeRangeText: timeRange,
+            staggerBadge: nil,
+            transitionHint: nil,
+            isExam: true,
+            seatNumber: exam.seatNumber.isEmpty ? nil : exam.seatNumber
+        )
+        lastCourseState = state
+        let attributes = CourseLiveActivityAttributes(
+            courseId: activityKey,
+            semesterLabel: semesterLabel
+        )
+
+        Task { @MainActor in
+            do {
+                try await LiveActivityBridgeOps.replaceCourseActivity(
+                    attributes: attributes,
+                    state: state,
+                    staleDate: endDate
+                )
+            } catch {
+                if activeCourseId == activityKey {
+                    activeCourseId = nil
+                    lastCourseState = nil
+                }
+                courseActivityNotice = "暂无法启动考试灵动岛，请稍后重试。"
             }
         }
     }

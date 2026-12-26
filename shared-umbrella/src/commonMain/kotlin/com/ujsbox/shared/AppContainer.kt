@@ -102,6 +102,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     fun makeCampusHubViewModel() = CampusHubViewModel(cache)
     val campusSessionClient: CampusSessionClient = featureSession(NetworkNamespace.ACADEMIC)
     private val academicRepository = DefaultAcademicRepository(campusSessionClient, platformDependencies.cache, diagnostics = diagnosticLogStore)
+    val gradeReleaseMonitor = GradeReleaseMonitor(academicRepository, scope)
     private val classroomRepository = DefaultEmptyClassroomRepository(
         campusSessionClient, academicRepository, platformDependencies.cache, diagnostics = diagnosticLogStore,
     )
@@ -148,7 +149,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     }
     private val waterController = WaterSessionController(platformDependencies.cache, water,
         platformDependencies.bleClient, gateway, scope, quzhiAccounts, diagnosticLogStore)
-    fun makeAcademicViewModel(): AcademicViewModel = AcademicViewModel(academicRepository)
+    fun makeAcademicViewModel(): AcademicViewModel = AcademicViewModel(academicRepository, gradeReleaseMonitor)
     fun makeEmptyClassroomViewModel(): EmptyClassroomViewModel = EmptyClassroomViewModel(classroomRepository)
     fun makePortalViewModel(): PortalViewModel = PortalViewModel(portalRepository)
     fun makePangguaiViewModel(): PangguaiViewModel = PangguaiViewModel(laundry, laundryRepository)

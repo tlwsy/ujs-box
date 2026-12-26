@@ -87,6 +87,14 @@
 	</array>
 	<key>UJSBoxAppGroupID</key>
 	<string>group.com.ujsbox.app</string>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.ujsbox.app.grade-watch</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>

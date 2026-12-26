@@ -246,6 +246,42 @@ class Phase3SchoolRepositoryTest {
          "gradePoint":3.0,"isPassed":true,"recordKey":"C|2026-12||c"}],
         "auditSource":"ACADEMIC_AUDIT_SYNCED","outsidePlanCourseKeys":["B"],"updatedAtEpochMillis":123}"""
 
+    @Test fun gradeWatchSkipsAuditRetainsClassificationAndHandlesBlockedPagination() = runBlocking {
+        var pages = 0
+        var blocked = false
+        val requests = mutableListOf<String>()
+        Fixture { req ->
+            requests += req.url.encodedPath
+            when (req.url.encodedPath) {
+                "/sso/jziotlogin" -> respond("ok")
+                "/cjcx/cjcx_cxXscjIndex.html" -> respond("成绩查询")
+                "/cjcx/cjcx_cxDgXscj.html" -> {
+                    pages++
+                    when {
+                        pages % 2 == 1 -> respond("""{"totalPage":2,"items":[{"kcmc":"物理","kch":"A","cj":"88"}]}""")
+                        blocked -> respond(evaluationWarning, HttpStatusCode.Forbidden)
+                        else -> respond("""{"items":[{"kcmc":"实验","kch":"B","cj":"90"}]}""")
+                    }
+                }
+                else -> error("Unexpected request")
+            }
+        }.use { f ->
+            f.cache.write(StorageNamespace.ACADEMIC, gradesKey, legacyBook)
+            val book = f.academic.refreshGradesForWatch()
+            assertEquals(2, pages)
+            assertEquals(AuditClassificationSource.ACADEMIC_AUDIT_SYNCED, book.auditSource)
+            assertEquals(setOf("B"), book.outsidePlanCourseKeys)
+            assertTrue(book.grades.last().isOutsidePlanOther)
+            assertEquals(book, f.academic.cachedAllGrades())
+            blocked = true
+            val restricted = f.academic.refreshGradesForWatch()
+            assertEquals(4, pages)
+            assertTrue(restricted.evaluationNotice?.queryBlocked == true)
+            assertEquals(book.grades, restricted.grades)
+            assertTrue(requests.none { "xsxy" in it })
+        }
+    }
+
     @Test fun gradeIndexPrimesOnceAndFullBlocksPreserveLegacyBookUntilRecovery() = runBlocking {
         var index = "<p>fixture-private $evaluationWarning</p>"
         var data = """{"items":[]}"""

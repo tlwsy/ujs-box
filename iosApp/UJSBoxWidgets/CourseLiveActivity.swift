@@ -12,7 +12,14 @@ struct CourseLiveActivityWidget: Widget {
                             Text(context.state.courseTitle)
                                 .font(.headline)
                                 .lineLimit(1)
-                            if let badge = context.state.staggerBadge, !badge.isEmpty {
+                            if context.state.isExam {
+                                Text("考试")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Color.red)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.red.opacity(0.14), in: Capsule())
+                            } else if let badge = context.state.staggerBadge, !badge.isEmpty {
                                 Text(badge)
                                     .font(.caption2.weight(.semibold))
                                     .monospacedDigit()
@@ -24,8 +31,9 @@ struct CourseLiveActivityWidget: Widget {
                         }
                         Text([
                             context.state.room.isEmpty ? "地点待定" : context.state.room,
+                            context.state.seatNumber.flatMap { $0.isEmpty ? nil : "座位 \($0)" },
                             context.state.timeRangeText ?? context.state.periodLabel,
-                        ].filter { !$0.isEmpty }.joined(separator: " · "))
+                        ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
@@ -33,13 +41,13 @@ struct CourseLiveActivityWidget: Widget {
                     }
                     Spacer(minLength: 8)
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text(context.state.isOngoing ? "距下课" : "距上课")
+                        Text(countdownTitle(for: context.state))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         Text(timerInterval: countdownRange(for: context.state), countsDown: true)
                             .font(.title3.weight(.semibold))
                             .monospacedDigit()
-                            .foregroundStyle(context.state.isOngoing ? Color.accentColor : Color.primary)
+                            .foregroundStyle(context.state.isExam ? Color.red : (context.state.isOngoing ? Color.accentColor : Color.primary))
                     }
                 }
                 if let hint = context.state.transitionHint, !hint.isEmpty {
@@ -51,17 +59,17 @@ struct CourseLiveActivityWidget: Widget {
                 }
             }
             .padding()
-            .widgetURL(URL(string: "ujsbox://academic"))
+            .widgetURL(URL(string: context.state.isExam ? "ujsbox://academic?tab=exams" : "ujsbox://academic"))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label(context.state.courseTitle, systemImage: "calendar")
+                    Label(context.state.courseTitle, systemImage: context.state.isExam ? "checklist" : "calendar")
                         .font(.headline)
                         .lineLimit(1)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text(context.state.isOngoing ? "距下课" : "距上课")
+                        Text(countdownTitle(for: context.state))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         Text(timerInterval: countdownRange(for: context.state), countsDown: true)
@@ -72,8 +80,12 @@ struct CourseLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
-                            Text("教室：\(context.state.room.isEmpty ? "待定" : context.state.room)")
+                            Text([
+                                (context.state.isExam ? "考场：" : "教室：") + (context.state.room.isEmpty ? "待定" : context.state.room),
+                                context.state.seatNumber.flatMap { $0.isEmpty ? nil : "座位 \($0)" },
+                            ].compactMap { $0 }.joined(separator: " · "))
                                 .font(.caption)
+                                .monospacedDigit()
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
@@ -98,16 +110,23 @@ struct CourseLiveActivityWidget: Widget {
                     }
                 }
             } compactLeading: {
-                Image(systemName: "calendar")
+                Image(systemName: context.state.isExam ? "checklist" : "calendar")
             } compactTrailing: {
                 Text(timerInterval: countdownRange(for: context.state), countsDown: true)
                     .monospacedDigit()
                     .frame(maxWidth: 56)
             } minimal: {
-                Image(systemName: "calendar")
+                Image(systemName: context.state.isExam ? "checklist" : "calendar")
             }
-            .widgetURL(URL(string: "ujsbox://academic"))
+            .widgetURL(URL(string: context.state.isExam ? "ujsbox://academic?tab=exams" : "ujsbox://academic"))
         }
+    }
+
+    private func countdownTitle(for state: CourseLiveActivityAttributes.ContentState) -> String {
+        if state.isExam {
+            return state.isOngoing ? "距交卷" : "距开考"
+        }
+        return state.isOngoing ? "距下课" : "距上课"
     }
 
     private func countdownRange(for state: CourseLiveActivityAttributes.ContentState) -> ClosedRange<Date> {

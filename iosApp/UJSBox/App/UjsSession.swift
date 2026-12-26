@@ -23,12 +23,21 @@ final class UjsSession {
     var paths: [AppTab: [ServiceRoute]] = [:]
     // Only a direct tap on Today's scanner menu may request camera presentation.
     var requestedScanner: ServiceRoute?
+    var pendingReauthFromDeepLink: Bool = false
     var visibleService: ServiceRoute? { paths[selectedTab]?.last }
     @ObservationIgnored var registeredTabs: [RootTabRegistration]
 
     let container: AppContainer
     let campusAuthViewModel: CampusAuthViewModel
-    let academicViewModel: AcademicViewModel
+    // Lazily created so cold background BGAppRefreshTask wakes never trigger a full AcademicViewModel term sync.
+    @ObservationIgnored private let useFixtures: Bool
+    @ObservationIgnored private var _academicViewModel: AcademicViewModel?
+    var academicViewModel: AcademicViewModel {
+        if let existing = _academicViewModel { return existing }
+        let created = useFixtures ? AcademicViewModel() : container.makeAcademicViewModel()
+        _academicViewModel = created
+        return created
+    }
     let emptyClassroomViewModel: EmptyClassroomViewModel
     let portalViewModel: PortalViewModel
     let campusHubViewModel: CampusHubViewModel
@@ -47,6 +56,7 @@ final class UjsSession {
     @ObservationIgnored private var cardAuthStates: [ObjectIdentifier: CardAuthRuntimeState] = [:]
     @ObservationIgnored private var cardRechargeStates: [ObjectIdentifier: CardRechargeRuntimeState] = [:]
     @ObservationIgnored private var notificationDelegate: UjsNotificationCenterDelegate?
+    @ObservationIgnored private var pendingHighlightTask: Task<Void, Never>?
 
     private struct CardAuthRuntimeState {
         var started = false
@@ -77,10 +87,10 @@ final class UjsSession {
     ) {
         self.registeredTabs = tabs
         self.selectedTab = tabs.first?.id ?? .today
+        self.useFixtures = useFixtures
         let appContainer = AppContainer(platformDependencies: dependencies)
         self.container = appContainer
         self.campusAuthViewModel = appContainer.makeCampusAuthViewModel()
-        self.academicViewModel = useFixtures ? AcademicViewModel() : appContainer.makeAcademicViewModel()
         self.emptyClassroomViewModel = useFixtures ? EmptyClassroomViewModel() : appContainer.makeEmptyClassroomViewModel()
         self.portalViewModel = appContainer.makePortalViewModel()
         self.campusHubViewModel = appContainer.makeCampusHubViewModel()
@@ -113,6 +123,28 @@ final class UjsSession {
         }
         if let tab = RootTabRegistration.resolve(host: host, in: activeTabs) {
             open(tab, in: activeTabs)
+            if tab == .academic,
+               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                let queryItems = components.queryItems ?? []
+                let tabParam = queryItems.first(where: { $0.name == "tab" })?.value?.lowercased()
+                let highlightParam = queryItems.first(where: { $0.name == "highlight" })?.value
+                let reauthParam = queryItems.first(where: { $0.name == "reauth" })?.value?.lowercased()
+
+                if tabParam == "grades" {
+                    academicViewModel.onEvent(event: AcademicUiEventSelectTab(tab: .grades))
+                    if let highlightParam, !highlightParam.isEmpty {
+                        let targetKey: String? = highlightParam.lowercased() == "unseen"
+                            ? nil
+                            : highlightParam
+                        focusHighlightedGradeWhenReady(recordKey: targetKey)
+                    }
+                } else if tabParam == "exams" {
+                    academicViewModel.onEvent(event: AcademicUiEventSelectTab(tab: .exams))
+                }
+                if reauthParam == "1" || reauthParam == "true" {
+                    pendingReauthFromDeepLink = true
+                }
+            }
         } else if let route = ServiceRoute(rawValue: host == "life" ? "water" : host),
                   activeTabs.contains(where: { $0.id == .services }) {
             if route == .parcel,
@@ -131,6 +163,8 @@ final class UjsSession {
     func open(_ tab: AppTab, route: ServiceRoute? = nil, in tabs: [RootTabRegistration]? = nil) {
         let activeTabs = tabs ?? registeredTabs
         // Replace only the target stack. Repeated widget taps must not stack duplicate screens.
+        pendingHighlightTask?.cancel()
+        pendingHighlightTask = nil
         requestedScanner = nil
         portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
         let leavingBath = (paths[tab]?.contains(.bath) == true || visibleService == .bath) && route != .bath
@@ -239,7 +273,25 @@ final class UjsSession {
     }
 
     func shutdown() {
+        pendingHighlightTask?.cancel()
+        pendingHighlightTask = nil
         container.close()
+    }
+
+    private func focusHighlightedGradeWhenReady(recordKey: String?) {
+        pendingHighlightTask?.cancel()
+        let vm = academicViewModel
+        pendingHighlightTask = Task { @MainActor in
+            let deadline = Date().addingTimeInterval(4.0)
+            while !Task.isCancelled && Date() < deadline {
+                if case .content(let content) = onEnum(of: vm.state.value),
+                   content.gradesState.gradeWatch.ready {
+                    vm.onEvent(event: AcademicUiEventFocusHighlightedGrade(recordKey: recordKey))
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
     }
 }
 

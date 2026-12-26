@@ -1,6 +1,8 @@
 package com.ujsbox.feature.academic
 
+import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.plus
 
 internal object AcademicFixtures {
     internal fun snapshot(
@@ -10,7 +12,9 @@ internal object AcademicFixtures {
         val days = UjsAcademicCalendar.weekDaysFor(calendar, week, today)
         val date = (days.firstOrNull { it.isToday } ?: days.first()).dateIso
         val exam = ExamItem("demo", "示例考试", "$date(14:00-16:00)", "主楼 101", "08", term.displayLabel)
-        return AcademicSnapshot(term, sampleCourses(), book.grades, listOf(exam), 0L)
+        val next = ExamItem("demo-next", "大学物理", "${today.plus(1, DateTimeUnit.DAY)} 09:00-11:00",
+            "三山楼 305", "12", term.displayLabel)
+        return AcademicSnapshot(term, sampleCourses(), book.grades, listOf(exam, next), 0L)
     }
 
     private fun sampleCourses() = listOf(

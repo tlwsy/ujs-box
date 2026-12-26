@@ -23,6 +23,7 @@ final class UjsNotificationCenterDelegate: NSObject, UNUserNotificationCenterDel
     ) async -> UNNotificationPresentationOptions {
         let id = notification.request.identifier
         if id.hasPrefix(academicNotificationPrefix) ||
+            id.hasPrefix(gradeWatchNotificationPrefix) ||
             id.hasPrefix(pangguaiNotificationPrefix) ||
             id.hasPrefix(parcelNotificationPrefix) {
             return [.banner, .list, .sound]
@@ -42,7 +43,10 @@ final class UjsNotificationCenterDelegate: NSObject, UNUserNotificationCenterDel
             await onDeepLink(url)
             return
         }
-        if identifier.hasPrefix(academicNotificationPrefix),
+        if identifier.hasPrefix(gradeWatchNotificationPrefix),
+           let fallback = URL(string: "ujsbox://academic?tab=grades") {
+            await onDeepLink(fallback)
+        } else if identifier.hasPrefix(academicNotificationPrefix),
            let fallback = URL(string: "ujsbox://academic") {
             await onDeepLink(fallback)
         } else if identifier.hasPrefix(pangguaiNotificationPrefix),

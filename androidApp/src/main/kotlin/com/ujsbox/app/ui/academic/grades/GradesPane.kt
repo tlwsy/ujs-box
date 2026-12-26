@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -33,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +56,7 @@ import com.ujsbox.core.common.DomainError
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.GradeFilterPreset
 import com.ujsbox.feature.academic.GradeSortMode
+import com.ujsbox.feature.academic.GradeWatchPhase
 import com.ujsbox.feature.academic.GradesUiState
 import com.ujsbox.app.ui.academic.components.*
 import com.ujsbox.app.ui.academic.editors.*
@@ -66,6 +69,7 @@ internal fun GradesHeaderBar(
     gradesState: GradesUiState,
     isSearchOpen: Boolean,
     onOpenScopePicker: () -> Unit,
+    onOpenGradeWatch: () -> Unit = {},
     onToggleCustomGpaMode: () -> Unit,
     onToggleSearch: () -> Unit,
     onOpenControls: () -> Unit,
@@ -160,6 +164,33 @@ internal fun GradesHeaderBar(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
+            val watch = gradesState.gradeWatch
+            val watchExpired = watch.settings.enabled && watch.status.phase == GradeWatchPhase.SESSION_EXPIRED
+            val watchHighlighted = watch.settings.enabled || watch.status.unseenNewGradeKeys.isNotEmpty()
+            IconButton(
+                onClick = onOpenGradeWatch,
+                colors = when {
+                    watchExpired -> IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    watchHighlighted -> IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    else -> IconButtonDefaults.iconButtonColors()
+                },
+                modifier = Modifier.defaultMinSize(
+                    minWidth = UjsTouchTarget.minimum,
+                    minHeight = UjsTouchTarget.minimum,
+                ),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_notifications),
+                    contentDescription = stringResource(R.string.cd_grade_watch_settings),
+                )
+            }
+
             IconButton(
                 onClick = onToggleCustomGpaMode,
                 colors = if (gradesState.isCustomGpaMode) {
@@ -252,6 +283,7 @@ internal fun GradesPane(
     gradesState: GradesUiState,
     isSearchOpen: Boolean,
     onOpenControls: () -> Unit,
+    onOpenGradeWatch: () -> Unit = {},
     onOpenAuthSheet: () -> Unit,
     onOpenEvaluationPortal: (() -> Unit)? = null,
     onEvent: (AcademicUiEvent) -> Unit,
@@ -259,6 +291,31 @@ internal fun GradesPane(
 ) {
     val syncTimeLabel = remember(gradesState.cachedAtEpochMillis) {
         formatGradesSyncTimestamp(gradesState.cachedAtEpochMillis)
+    }
+    val listState = rememberLazyListState()
+    val watch = gradesState.gradeWatch
+    val showWatchExpiredCard = watch.settings.enabled && watch.status.phase == GradeWatchPhase.SESSION_EXPIRED
+    val showNewGradesBanner = watch.status.unseenNewGradeKeys.isNotEmpty()
+
+    LaunchedEffect(watch.focusedRecordKey, gradesState.groupedItems, showWatchExpiredCard, showNewGradesBanner) {
+        val targetKey = watch.focusedRecordKey ?: return@LaunchedEffect
+        var offset = 0
+        if (showWatchExpiredCard) offset++
+        if (showNewGradesBanner) offset++
+        if (gradesState.evaluationNotice != null) offset++
+        offset++ // gpa-overview
+        if (gradesState.filterPreset != GradeFilterPreset.ALL || gradesState.searchQuery.isNotBlank()) offset++
+        var foundIndex: Int? = null
+        for (group in gradesState.groupedItems) {
+            offset++ // group header
+            val idx = group.items.indexOfFirst { it.recordKey == targetKey }
+            if (idx >= 0) {
+                foundIndex = offset + idx
+                break
+            }
+            offset += group.items.size
+        }
+        foundIndex?.let { listState.animateScrollToItem(it) }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -314,10 +371,17 @@ internal fun GradesPane(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.Center,
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        if (showWatchExpiredCard) {
+                            GradeWatchSessionExpiredCard(
+                                onOpenAuthSheet = onOpenAuthSheet,
+                                onOpenWatchSettings = onOpenGradeWatch,
+                            )
+                        }
                         if (onOpenEvaluationPortal != null) {
                             UjsEmptyStateView(
                                 iconRes = R.drawable.ic_warning,
@@ -344,10 +408,20 @@ internal fun GradesPane(
                         }
                     }
                 } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        if (showWatchExpiredCard) {
+                            GradeWatchSessionExpiredCard(
+                                onOpenAuthSheet = onOpenAuthSheet,
+                                onOpenWatchSettings = onOpenGradeWatch,
+                            )
+                        }
                         UjsEmptyStateView(
                             iconRes = R.drawable.ic_school,
                             title = "暂无已取得成绩",
@@ -428,6 +502,7 @@ internal fun GradesPane(
                     }
 
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
@@ -439,6 +514,25 @@ internal fun GradesPane(
                         ),
                         verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
                     ) {
+                        if (showWatchExpiredCard) {
+                            item(key = "grade-watch-expired") {
+                                GradeWatchSessionExpiredCard(
+                                    onOpenAuthSheet = onOpenAuthSheet,
+                                    onOpenWatchSettings = onOpenGradeWatch,
+                                )
+                            }
+                        }
+
+                        if (showNewGradesBanner) {
+                            item(key = "grade-watch-new") {
+                                NewGradesReleasedBanner(
+                                    recentNewGrades = watch.status.recentNewGrades,
+                                    unseenCount = watch.status.unseenNewGradeKeys.size,
+                                    onAcknowledge = { onEvent(AcademicUiEvent.AcknowledgeNewGrades) },
+                                )
+                            }
+                        }
+
                         val evalNotice = gradesState.evaluationNotice
                         if (evalNotice != null) {
                             item(key = "evaluation-notice") {
@@ -536,6 +630,7 @@ internal fun GradesPane(
                                         row = row,
                                         isCustomGpaMode = gradesState.isCustomGpaMode,
                                         showTermInRow = gradesState.sortMode != GradeSortMode.TERM_DESC,
+                                        isFocused = row.recordKey == watch.focusedRecordKey,
                                         onToggleSelect = {
                                             onEvent(AcademicUiEvent.ToggleCustomGpaCourse(row.recordKey))
                                         },

@@ -17,7 +17,11 @@ struct UJSBoxApp: App {
             return
         }
         #endif
-        _session = State(initialValue: UjsSession())
+        let created = UjsSession()
+        _session = State(initialValue: created)
+        GradeWatchBridge.registerBackgroundTask { [weak created] in
+            created?.container
+        }
     }
 
     var body: some Scene {

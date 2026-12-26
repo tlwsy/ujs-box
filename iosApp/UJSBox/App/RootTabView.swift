@@ -100,6 +100,12 @@ struct RootTabView: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             session.campusAuthViewModel.setForeground(active: phase == .active)
         }
+        .onChange(of: session.pendingReauthFromDeepLink, initial: true) { _, needsReauth in
+            if needsReauth {
+                session.pendingReauthFromDeepLink = false
+                showAuthSheet = true
+            }
+        }
         .onDisappear {
             session.busViewModel.onEvent(event: BusUiEventSetTrackingVisible(visible: false))
             session.campusAuthViewModel.setForeground(active: false)
@@ -118,9 +124,8 @@ struct RootTabView: View {
                 if scopeChanged || signedOutAtLaunch {
                     dashboard.latestTodaySummary = nil
                     dashboard.latestAcademicTermLabel = "当前学期"
-                    if scopeChanged {
-                        session.liveActivities.autoSyncTodayCourse(summary: nil, semesterLabel: "", autoSyncEnabled: true)
-                    }
+                    session.liveActivities.endAllCourseAndExamActivities()
+                    GradeWatchBridge.clearDeliveredNotifications()
                     session.portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
                     await WKWebsiteDataStore.default().removeData(
                         ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),

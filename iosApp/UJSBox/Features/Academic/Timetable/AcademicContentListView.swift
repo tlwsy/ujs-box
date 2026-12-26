@@ -12,6 +12,7 @@ struct AcademicContentListView: View {
     let onOpenWeekPicker: () -> Void
     let onOpenGradesScopePicker: () -> Void
     let onOpenGradesControls: () -> Void
+    let onOpenGradeWatch: () -> Void
     let isGradesSearchOpen: Bool
     let onToggleGradesSearch: () -> Void
     let onOpenAddCustomCourse: () -> Void
@@ -21,6 +22,7 @@ struct AcademicContentListView: View {
     let onRefresh: () -> Void
     let onEvent: (AcademicUiEvent) -> Void
 
+    @Environment(UjsSession.self) private var session
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("ujs_academic_view_mode") private var isGridView = true
     @State private var selectedTab: AcademicTab = .timetable
@@ -66,6 +68,7 @@ struct AcademicContentListView: View {
                     gradesState: content.gradesState,
                     isSearchOpen: isGradesSearchOpen,
                     onOpenScopePicker: onOpenGradesScopePicker,
+                    onOpenGradeWatch: onOpenGradeWatch,
                     onToggleCustomGpaMode: {
                         onEvent(AcademicUiEventSetCustomGpaMode(enabled: !content.gradesState.isCustomGpaMode))
                     },
@@ -292,8 +295,8 @@ struct AcademicContentListView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tint)
                 }
+                .frame(minHeight: UjsTouchTarget.minimum)
                 .padding(.horizontal, UjsSpacing.md)
-                .padding(.vertical, UjsSpacing.sm)
                 .background(
                     UjsSemanticColors.surfaceSecondary,
                     in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
@@ -368,6 +371,7 @@ struct AcademicContentListView: View {
             gradesState: content.gradesState,
             isSearchOpen: isGradesSearchOpen,
             onOpenControls: onOpenGradesControls,
+            onOpenGradeWatch: onOpenGradeWatch,
             onOpenAuthSheet: onOpenAuthSheet,
             onOpenEvaluationPortal: onOpenEvaluationPortal,
             onEvent: onEvent
@@ -387,30 +391,116 @@ struct AcademicContentListView: View {
                 )
             }
         } else {
-            List(content.exams, id: \.examId) { exam in
-                VStack(alignment: .leading, spacing: UjsSpacing.sm) {
-                    Text(exam.courseName)
-                        .font(.headline)
-                    Label(exam.examTimeText.isEmpty ? "时间待定" : exam.examTimeText, systemImage: "clock")
-                        .font(.subheadline)
-                        .monospacedDigit()
-                        .foregroundStyle(.tint)
-                    HStack {
-                        Label(exam.location.isEmpty ? "地点待定" : exam.location, systemImage: "mappin.and.ellipse")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        if !exam.seatNumber.isEmpty {
-                            Label("座位 \(exam.seatNumber)", systemImage: "chair")
-                                .font(.footnote.weight(.medium))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
+            let presented = ExamCountdownPresenter.shared.present(
+                exams: content.exams,
+                nowEpochSeconds: nowEpochSeconds
+            )
+            let nextActive = presented.first { $0.phase == .ongoing || $0.phase == .upcoming }
+            let termLabel = content.termLabel.isEmpty ? content.selectedTerm.displayLabel : content.termLabel
+
+            List {
+                if let nextActive {
+                    let isPinned = session.liveActivities.activeCourseId == "exam:\(nextActive.exam.examId)"
+                    Section {
+                        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                            HStack {
+                                Text(nextActive.phase == .ongoing ? "正在考试" : "下一场考试倒计时")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(UjsSemanticColors.examTint)
+                                Spacer()
+                                Text(nextActive.countdownText)
+                                    .font(.headline.weight(.bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(UjsSemanticColors.examTint)
+                            }
+                            Text(nextActive.exam.courseName)
+                                .font(.title3.weight(.bold))
+                            let meta = [
+                                nextActive.exam.examTimeText.isEmpty ? nil : nextActive.exam.examTimeText,
+                                nextActive.exam.location.isEmpty ? nil : nextActive.exam.location,
+                                nextActive.exam.seatNumber.isEmpty ? nil : "座位 \(nextActive.exam.seatNumber)",
+                            ].compactMap { $0 }.joined(separator: " · ")
+                            if !meta.isEmpty {
+                                Text(meta)
+                                    .font(.footnote)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            if nextActive.exam.isTimeParsed {
+                                Button {
+                                    session.liveActivities.toggleExamActivity(
+                                        exam: nextActive.exam,
+                                        semesterLabel: termLabel
+                                    )
+                                } label: {
+                                    Label(
+                                        isPinned ? "取消考试灵动岛" : "固定到灵动岛倒计时",
+                                        systemImage: isPinned ? "bell.slash" : "platter.filled.top.and.arrow.up.iphone"
+                                    )
+                                    .font(.footnote.weight(.semibold))
+                                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                }
+                                .ujsGlassButton(prominent: !isPinned)
+                            }
+                            if let notice = session.liveActivities.courseActivityNotice, !notice.isEmpty {
+                                Text(notice)
+                                    .font(.caption)
+                                    .foregroundStyle(UjsSemanticColors.warningTint)
+                            }
                         }
+                        .padding(.vertical, UjsSpacing.xs)
                     }
                 }
-                .frame(minHeight: UjsTouchTarget.minimum)
-                .padding(.vertical, UjsSpacing.sm)
-                .accessibilityElement(children: .combine)
+
+                Section("全部考试") {
+                    ForEach(presented, id: \.exam.examId) { display in
+                        let exam = display.exam
+                        let isFinished = display.phase == .finished
+                        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                            HStack(alignment: .top, spacing: UjsSpacing.sm) {
+                                Text(exam.courseName)
+                                    .font(.headline)
+                                Spacer(minLength: UjsSpacing.xs)
+                                Text(display.countdownText)
+                                    .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(
+                                        display.phase == .ongoing || display.phase == .upcoming
+                                            ? UjsSemanticColors.examTint
+                                            : .secondary
+                                    )
+                                    .padding(.horizontal, UjsSpacing.sm)
+                                    .padding(.vertical, UjsSpacing.xs)
+                                    .background(
+                                        (display.phase == .ongoing || display.phase == .upcoming
+                                            ? UjsSemanticColors.examTint.opacity(0.14)
+                                            : UjsSemanticColors.surfaceTertiary),
+                                        in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                                    )
+                            }
+                            Label(exam.examTimeText.isEmpty ? "时间待定" : exam.examTimeText, systemImage: "clock")
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundStyle(.tint)
+                            HStack {
+                                Label(exam.location.isEmpty ? "地点待定" : exam.location, systemImage: "mappin.and.ellipse")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                if !exam.seatNumber.isEmpty {
+                                    Label("座位 \(exam.seatNumber)", systemImage: "chair")
+                                        .font(.footnote.weight(.medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                        .padding(.vertical, UjsSpacing.sm)
+                        .opacity(isFinished ? 0.6 : 1.0)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
             }
             .listStyle(.insetGrouped)
             .refreshable { await MainActor.run { onRefresh() } }

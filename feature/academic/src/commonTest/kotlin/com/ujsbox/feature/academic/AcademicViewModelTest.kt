@@ -307,6 +307,7 @@ class AcademicViewModelTest {
             vm.state.first { it is AcademicUiState.Content }
             assertEquals(CourseReminderSettings(true, 5, eveningDigestHour = 23), vm.content().reminderSettings)
             val initial = assertNotNull(vm.widgetSnapshot.value)
+            val initialExams = assertNotNull(vm.examWidgetSnapshot.value)
             val plan = vm.reminderPlan.value
             assertTrue(plan.alerts.isNotEmpty())
             assertFalse("良好" in TimetableWidgetSnapshotCodec.encode(initial))
@@ -314,6 +315,7 @@ class AcademicViewModelTest {
             vm.onEvent(AcademicUiEvent.SelectTerm(2025, "3"))
             vm.state.first { it is AcademicUiState.Content && it.selectedTerm.academicYear == 2025 }
             assertEquals(initial, vm.widgetSnapshot.value)
+            assertEquals(initialExams, vm.examWidgetSnapshot.value)
             assertEquals(plan, vm.reminderPlan.value)
             val settings = CourseReminderSettings(true, 999, true, true, -1)
             val expected = settings.copy(leadMinutes = 60, eveningDigestHour = 18)
@@ -325,6 +327,7 @@ class AcademicViewModelTest {
             vm.onEvent(AcademicUiEvent.RefreshTimeOutputs)
             assertEquals(2, repo.refreshCount)
             assertEquals(initial.termLabel, vm.widgetSnapshot.value?.termLabel)
+            assertEquals(initial.termLabel, vm.examWidgetSnapshot.value?.termLabel)
             assertEquals("2026-12-15", vm.widgetSnapshot.value?.todayDateIso)
             assertTrue(vm.reminderPlan.value.alerts.all { it.fireAtMillis > now * 1000 })
             repo.refreshOverride = { AcademicSnapshot(it, emptyList(), emptyList(), emptyList(), 0L) }
@@ -334,6 +337,7 @@ class AcademicViewModelTest {
             vm.onEvent(AcademicUiEvent.SelectTerm(2026, "3"))
             vm.state.first { it is AcademicUiState.Empty }
             assertNull(vm.widgetSnapshot.value)
+            assertNull(vm.examWidgetSnapshot.value)
             assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
         }
     }
@@ -382,6 +386,7 @@ class AcademicViewModelTest {
             vm.state.first { it is AcademicUiState.VpnConflict }
             assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.value)
             assertNull(vm.widgetSnapshot.value)
+            assertNull(vm.examWidgetSnapshot.value)
             vm.onEvent(AcademicUiEvent.RefreshTimeOutputs)
             assertNull(vm.widgetSnapshot.value)
             repo.refreshOverride = null
@@ -392,6 +397,7 @@ class AcademicViewModelTest {
             repo.cacheScope.value = null
             vm.state.first { it is AcademicUiState.Empty }
             vm.widgetSnapshot.first { it == null }
+            vm.examWidgetSnapshot.first { it == null }
             assertEquals(CourseReminderPlan(true, emptyList()), vm.reminderPlan.first { it.ready && it.alerts.isEmpty() })
         }
     }
@@ -783,6 +789,7 @@ class AcademicViewModelTest {
             repo.cacheScope.value = null
             vm.state.first { it is AcademicUiState.Empty }
             vm.widgetSnapshot.first { it == null }
+            vm.examWidgetSnapshot.first { it == null }
         }
     }
 

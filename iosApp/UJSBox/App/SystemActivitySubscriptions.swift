@@ -10,6 +10,7 @@ struct SystemActivitySubscriptions: ViewModifier {
     @Binding var autoSyncCourseLiveActivity: Bool
     @Binding var campusScope: String?
     @State private var latestWidgetSnapshot: TimetableWidgetSnapshot?
+    @State private var latestExamWidgetSnapshot: ExamCountdownWidgetSnapshot?
     @State private var academicReminderReady = false
 
     func body(content: Content) -> some View {
@@ -34,6 +35,7 @@ struct SystemActivitySubscriptions: ViewModifier {
                     academicReminderReady = plan.ready
                     session.academicNotifications.receive(plan)
                     syncAcademicWidgetSnapshot(snapshot: latestWidgetSnapshot, ready: plan.ready)
+                    syncExamWidgetSnapshot(snapshot: latestExamWidgetSnapshot, ready: plan.ready)
                 }
             }
             .task {
@@ -41,6 +43,19 @@ struct SystemActivitySubscriptions: ViewModifier {
                     guard !Task.isCancelled else { return }
                     latestWidgetSnapshot = snapshot
                     syncAcademicWidgetSnapshot(snapshot: snapshot, ready: academicReminderReady)
+                }
+            }
+            .task {
+                for await snapshot in session.academicViewModel.examWidgetSnapshot {
+                    guard !Task.isCancelled else { return }
+                    latestExamWidgetSnapshot = snapshot
+                    syncExamWidgetSnapshot(snapshot: snapshot, ready: academicReminderReady)
+                }
+            }
+            .task {
+                for await watchState in session.container.gradeReleaseMonitor.state {
+                    guard !Task.isCancelled else { return }
+                    GradeWatchBridge.reconcileBackgroundRefresh(state: watchState)
                 }
             }
             .task {
@@ -87,6 +102,7 @@ struct SystemActivitySubscriptions: ViewModifier {
                     session.academicNotifications.retry()
                     session.parcelNotifications.retry()
                     session.academicViewModel.onEvent(event: AcademicUiEventRefreshTimeOutputs.shared)
+                    session.academicViewModel.onEvent(event: AcademicUiEventSyncGradeWatchOnForeground.shared)
                     session.liveActivities.refreshTrackedIdsFromSystem()
                     if autoSyncCourseLiveActivity {
                         session.liveActivities.autoSyncTodayCourse(
@@ -110,6 +126,19 @@ struct SystemActivitySubscriptions: ViewModifier {
             if TimetableWidgetBridge.clearSnapshot() {
                 WidgetCenter.shared.reloadTimelines(ofKind: TimetableWidgetBridge.todayWidgetKind)
                 WidgetCenter.shared.reloadTimelines(ofKind: TimetableWidgetBridge.weekWidgetKind)
+            }
+        }
+    }
+
+    private func syncExamWidgetSnapshot(snapshot: ExamCountdownWidgetSnapshot?, ready: Bool) {
+        if let snapshot {
+            let rawJson = ExamCountdownWidgetSnapshotCodec.shared.encode(snapshot: snapshot)
+            if ExamCountdownWidgetBridge.saveSnapshotJson(rawJson) {
+                WidgetCenter.shared.reloadTimelines(ofKind: ExamCountdownWidgetBridge.examWidgetKind)
+            }
+        } else if ready {
+            if ExamCountdownWidgetBridge.clearSnapshot() {
+                WidgetCenter.shared.reloadTimelines(ofKind: ExamCountdownWidgetBridge.examWidgetKind)
             }
         }
     }

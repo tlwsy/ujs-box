@@ -67,6 +67,7 @@ data class DisplayedGradeItem(
     val isCountedInPolicy: Boolean,
     val isSelectedForCustomGpa: Boolean,
     val statusNote: String? = null,
+    val isNewlyReleased: Boolean = false,
 )
 
 data class GradeTermGroup(
@@ -99,6 +100,7 @@ data class GradesUiState(
     val filteredCount: Int = 0,
     val totalAllGradesCount: Int = 0,
     val evaluationNotice: GradeEvaluationNotice? = null,
+    val gradeWatch: GradeWatchUiState = GradeWatchUiState(),
 ) {
     val selectedScopeLabel: String
         get() = when (selectedScope) {
@@ -210,7 +212,12 @@ object GradeGpaCalculator {
     fun ensureRecordKeys(grades: List<GradeItem>): List<GradeItem> {
         val seen = mutableMapOf<String, Int>()
         return grades.map { item ->
-            val base = item.recordKey.ifBlank {
+            // Older snapshots used the score as a fallback for a missing teaching-class ID.
+            // Migrate before projecting links or comparing attempts, including duplicate suffixes.
+            val legacy = item.recordKey.substringBeforeLast('#', item.recordKey)
+            val key = if (legacy.count { it == '|' } == 3 && legacy.substringAfterLast('|') == item.scoreText.trim())
+                legacy.substringBeforeLast('|') + "|" else item.recordKey
+            val base = key.ifBlank {
                 val resolved = resolveTerm(item)
                 val termPart = if (resolved.year != null && resolved.semesterCode != null) {
                     "${resolved.year}-${resolved.semesterCode}"
@@ -218,7 +225,7 @@ object GradeGpaCalculator {
                     resolved.label
                 }
                 val idPart = item.courseId.ifBlank { item.courseName }.trim()
-                "$idPart|$termPart|${item.examNature.trim()}|${item.scoreText.trim()}"
+                "$idPart|$termPart|${item.examNature.trim()}|"
             }
             val count = (seen[base] ?: 0) + 1
             seen[base] = count
@@ -411,7 +418,9 @@ object GradeGpaCalculator {
         vpnConflict: DomainError.VpnConflict? = null,
         inlineNotice: String? = null,
         evaluationNotice: GradeEvaluationNotice? = null,
+        gradeWatch: GradeWatchUiState = GradeWatchUiState(),
     ): GradesUiState {
+        val unseen = gradeWatch.status.unseenNewGradeKeys.toSet()
         val allGrades = ensureRecordKeys(allGradesRaw)
         val availableScopes = buildAvailableScopes(allGrades)
         val effectiveScope = if (availableScopes.any { it.scope == selectedScope }) {
@@ -467,6 +476,7 @@ object GradeGpaCalculator {
                 isCountedInPolicy = counted,
                 isSelectedForCustomGpa = isCustomGpaMode && eligible && item.recordKey in effectiveCustomKeys,
                 statusNote = note,
+                isNewlyReleased = item.recordKey in unseen,
             )
         }
 
@@ -480,6 +490,7 @@ object GradeGpaCalculator {
             vpnConflict = vpnConflict,
             inlineNotice = inlineNotice,
             evaluationNotice = evaluationNotice,
+            gradeWatch = gradeWatch,
             auditSource = auditSource,
             selectedScope = effectiveScope,
             availableScopes = availableScopes,

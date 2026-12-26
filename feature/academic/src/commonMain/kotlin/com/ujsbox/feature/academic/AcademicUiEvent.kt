@@ -40,6 +40,11 @@ sealed interface AcademicUiEvent {
     data class RenameFriendTimetable(val id: String, val nickname: String) : AcademicUiEvent
 
     // Grades & GPA
+    data class UpdateGradeWatchSettings(val settings: GradeWatchSettings) : AcademicUiEvent
+    data object CheckGradeWatchNow : AcademicUiEvent
+    data class FocusHighlightedGrade(val recordKey: String?) : AcademicUiEvent
+    data object AcknowledgeNewGrades : AcademicUiEvent
+    data object SyncGradeWatchOnForeground : AcademicUiEvent
     data object RefreshGrades : AcademicUiEvent
     data object RetryGradesAfterVpnConflict : AcademicUiEvent
     data object IgnoreGradesVpnConflictAndRetry : AcademicUiEvent

@@ -60,6 +60,8 @@ interface AcademicRepository {
     suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean = false): AcademicSnapshot
     suspend fun cachedAllGrades(): GradeBookSnapshot? = null
     suspend fun refreshAllGrades(ignoreVpnConflict: Boolean = false): GradeBookSnapshot = GradeBookSnapshot(emptyList())
+    suspend fun refreshGradesForWatch(ignoreVpnConflict: Boolean = false): GradeBookSnapshot =
+        refreshAllGrades(ignoreVpnConflict)
 }
 
 class DefaultAcademicRepository(private val client: CampusSessionClient, private val cache: NamespacedCacheStore,
@@ -89,6 +91,28 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
             block().also { if (cacheScope.value != scope) expired() }
         } catch (_: IllegalArgumentException) {
             throw CampusFailure(DomainError.ParseFailure("无法读取课表设置"))
+        }
+    }
+
+    internal val gradeWatchStore = object : GradeWatchStore {
+        override suspend fun read(scope: String): GradeWatchAccount = settings(scope) {
+            val prefs = cache.read(StorageNamespace.ACADEMIC, "grade_watch.settings.v1.$scope")?.let {
+                require(it.length <= 4096)
+                timetableJson.decodeFromString<GradeWatchSettings>(it)
+            } ?: GradeWatchSettings()
+            val data = cache.read(StorageNamespace.ACADEMIC, "grade_watch.state.v1.$scope")?.let {
+                require(it.length <= MAX_WATCH_LENGTH)
+                timetableJson.decodeFromString<GradeWatchData>(it).bounded()
+            } ?: GradeWatchData()
+            GradeWatchAccount(scope, prefs, data)
+        }
+
+        override suspend fun save(account: GradeWatchAccount, saveSettings: Boolean): Unit = settings(account.scope) {
+            val raw = timetableJson.encodeToString(account.data)
+            require(raw.length <= MAX_WATCH_LENGTH)
+            cache.write(StorageNamespace.ACADEMIC, "grade_watch.state.v1.${account.scope}", raw)
+            if (saveSettings) cache.write(StorageNamespace.ACADEMIC, "grade_watch.settings.v1.${account.scope}",
+                timetableJson.encodeToString(account.settings))
         }
     }
 
@@ -194,16 +218,22 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
         }
     }
 
-    override suspend fun refreshAllGrades(ignoreVpnConflict: Boolean): GradeBookSnapshot = withContext(Dispatchers.Default) {
+    override suspend fun refreshAllGrades(ignoreVpnConflict: Boolean): GradeBookSnapshot =
+        refreshGradeBook(ignoreVpnConflict, syncAudit = true)
+
+    override suspend fun refreshGradesForWatch(ignoreVpnConflict: Boolean): GradeBookSnapshot =
+        refreshGradeBook(ignoreVpnConflict, syncAudit = false)
+
+    private suspend fun refreshGradeBook(ignoreVpnConflict: Boolean, syncAudit: Boolean) = withContext(Dispatchers.Default) {
         val scope = cacheScope.value ?: expired()
         val mode = client.networkMode.value
         try {
-            loadAllGrades(scope, ignoreVpnConflict)
+            loadAllGrades(scope, ignoreVpnConflict, syncAudit)
         } catch (e: CampusFailure) {
             if (e.error !is DomainError.AuthExpired || cacheScope.value != scope || client.networkMode.value != mode) throw e
             client.revalidateSession(scope, mode, ignoreVpnConflict)
             if (cacheScope.value != scope || client.networkMode.value != mode) expired()
-            loadAllGrades(scope, ignoreVpnConflict)
+            loadAllGrades(scope, ignoreVpnConflict, syncAudit)
         }
     }
 
@@ -256,7 +286,7 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
         null
     }
 
-    private suspend fun loadAllGrades(scope: String, ignoreVpnConflict: Boolean): GradeBookSnapshot {
+    private suspend fun loadAllGrades(scope: String, ignoreVpnConflict: Boolean, syncAudit: Boolean): GradeBookSnapshot {
         val menu = bootstrapMenu(scope, ignoreVpnConflict)
         // The probe also primes the grade query. Never issue a second index GET after a parse failure.
         var notice = probeGradeIndex(menu, scope, ignoreVpnConflict)
@@ -309,18 +339,23 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
         }
         val fetchedGrades = rawGrades ?: throw lastFailure
         if (cacheScope.value != scope) expired()
-        val cached = if (notice == null) null else try {
-            cachedAllGrades()?.takeIf { it.grades.isNotEmpty() }
+        val cached = if (notice == null && syncAudit) null else try {
+            cachedAllGrades()?.takeIf { !syncAudit || it.grades.isNotEmpty() }
         } catch (e: CampusFailure) {
             if (e.error !is DomainError.ParseFailure) throw e
             null
         }
         if (cacheScope.value != scope) expired()
         val snapshot = if (notice != null && fetchedGrades.isEmpty()) {
-            cached?.copy(evaluationNotice = notice?.copy(preservedCachedGrades = true))
+            // A fully cached response must still tell both the tab and the monitor the query was empty.
+            cached?.takeIf { it.grades.isNotEmpty() }?.copy(
+                evaluationNotice = notice?.copy(queryBlocked = true, preservedCachedGrades = true),
+            )
                 ?: GradeBookSnapshot(emptyList(), evaluationNotice = notice)
         } else {
-            val (outsidePlanIds, auditSource) = fetchAuditOtherCourseIds(menu, scope, ignoreVpnConflict)
+            val (outsidePlanIds, auditSource) = if (syncAudit) fetchAuditOtherCourseIds(menu, scope, ignoreVpnConflict)
+                else cached?.outsidePlanCourseKeys.orEmpty() to
+                    (cached?.auditSource ?: AuditClassificationSource.FALLBACK_KEYWORD_ONLY)
             val tagged = GradeGpaCalculator.ensureRecordKeys(fetchedGrades.map { item ->
                 if (item.courseId.trim() in outsidePlanIds) item.copy(isOutsidePlanOther = true) else item
             })

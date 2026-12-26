@@ -1,5 +1,7 @@
 package com.ujsbox.app.ui.academic.timetable
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,17 +23,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -44,7 +50,10 @@ import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
+import com.ujsbox.app.widget.ExamCountdownWidgetReceiver
 import com.ujsbox.feature.academic.CourseSlotKind
+import com.ujsbox.feature.academic.ExamCountdownPresenter
+import com.ujsbox.feature.academic.ExamDisplayPhase
 import com.ujsbox.feature.academic.ExamItem
 import com.ujsbox.feature.academic.RenderedCourseItem
 import com.ujsbox.feature.academic.RenderedItemOrigin
@@ -366,6 +375,7 @@ internal fun TimetableListPane(
 @Composable
 internal fun ExamsPane(
     exams: List<ExamItem>,
+    nowEpochSeconds: Long,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -382,32 +392,181 @@ internal fun ExamsPane(
         return
     }
 
+    val context = LocalContext.current
     val semantic = LocalUjsSemanticColors.current
+    val presented = remember(exams, nowEpochSeconds) {
+        ExamCountdownPresenter.present(exams, nowEpochSeconds)
+    }
+    val nextActive = remember(presented) {
+        presented.firstOrNull { it.phase == ExamDisplayPhase.ONGOING || it.phase == ExamDisplayPhase.UPCOMING }
+    }
+    val pinSupported = remember(context) {
+        runCatching {
+            AppWidgetManager.getInstance(context)?.isRequestPinAppWidgetSupported == true
+        }.getOrDefault(false)
+    }
+    var pinFeedback by remember { mutableStateOf<String?>(null) }
+
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(UjsSpacing.lg),
         verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
     ) {
-        items(exams, key = { it.examId }) { exam ->
+        item(key = "exam-countdown-hero") {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = if (nextActive != null) semantic.examContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = if (nextActive != null) semantic.onExamContainer else MaterialTheme.colorScheme.onSurface,
                 shape = UjsRadius.cardShape,
                 modifier = Modifier.fillMaxWidth(),
             ) {
+                Column(
+                    modifier = Modifier.padding(UjsSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = when (nextActive?.phase) {
+                                ExamDisplayPhase.ONGOING -> "正在考试"
+                                ExamDisplayPhase.UPCOMING -> "下一场考试倒计时"
+                                else -> "本学期考试安排"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (nextActive != null) {
+                            Text(
+                                text = nextActive.countdownText,
+                                style = MaterialTheme.typography.titleMedium.tabularNumbers(),
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    if (nextActive != null) {
+                        Text(
+                            text = nextActive.exam.courseName,
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        val meta = listOfNotNull(
+                            nextActive.exam.examTimeText.takeIf { it.isNotBlank() },
+                            nextActive.exam.location.takeIf { it.isNotBlank() },
+                            nextActive.exam.seatNumber.takeIf { it.isNotBlank() }?.let { "座位 $it" },
+                        ).joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            Text(
+                                text = meta,
+                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "已安排时间的考试均已结束",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (pinSupported) {
+                        FilledTonalButton(
+                            onClick = {
+                                val manager = AppWidgetManager.getInstance(context)
+                                val provider = ComponentName(context, ExamCountdownWidgetReceiver::class.java)
+                                val ok = runCatching {
+                                    manager.requestPinAppWidget(provider, null, null)
+                                }.getOrDefault(false)
+                                pinFeedback = if (ok) {
+                                    "已向系统桌面发起添加考试倒计时小组件请求。"
+                                } else {
+                                    "请长按桌面空白处选择「小组件 → UJS Box 考试倒计时」。"
+                                }
+                            },
+                            shape = UjsRadius.capsuleShape,
+                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        ) {
+                            Text("添加考试倒计时小组件")
+                        }
+                    }
+                    pinFeedback?.let { feedback ->
+                        Text(
+                            text = feedback,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+        }
+
+        items(presented, key = { it.exam.examId }) { display ->
+            val exam = display.exam
+            val isFinished = display.phase == ExamDisplayPhase.FINISHED
+            val isOngoing = display.phase == ExamDisplayPhase.ONGOING
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = UjsRadius.cardShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (isFinished) 0.62f else 1f),
+            ) {
                 Column(Modifier.padding(UjsSpacing.lg), verticalArrangement = Arrangement.spacedBy(UjsSpacing.md)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
-                        Icon(painterResource(R.drawable.ic_calendar_today), null, tint = MaterialTheme.colorScheme.primary)
-                        Text(exam.examTimeText.ifBlank { "时间待定" }, style = MaterialTheme.typography.titleMedium.tabularNumbers())
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_calendar_today), null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                exam.examTimeText.ifBlank { "时间待定" },
+                                style = MaterialTheme.typography.titleMedium.tabularNumbers(),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Surface(
+                            shape = UjsRadius.smallShape,
+                            color = when {
+                                isOngoing -> MaterialTheme.colorScheme.primaryContainer
+                                display.phase == ExamDisplayPhase.UPCOMING -> semantic.examContainer
+                                else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            contentColor = when {
+                                isOngoing -> MaterialTheme.colorScheme.onPrimaryContainer
+                                display.phase == ExamDisplayPhase.UPCOMING -> semantic.onExamContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        ) {
+                            Text(
+                                text = display.countdownText,
+                                style = MaterialTheme.typography.labelMedium.tabularNumbers(),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
+                            )
+                        }
                     }
                     Text(exam.courseName, style = MaterialTheme.typography.titleLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
-                        Text(exam.location.ifBlank { "地点待定" }, style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = UjsSpacing.xs))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                    ) {
+                        Text(
+                            exam.location.ifBlank { "地点待定" },
+                            style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = UjsSpacing.xs),
+                        )
                         if (exam.seatNumber.isNotBlank()) {
                             Surface(shape = UjsRadius.smallShape, color = semantic.examContainer, contentColor = semantic.onExamContainer) {
-                                Text("座位 ${exam.seatNumber}", style = MaterialTheme.typography.labelLarge.tabularNumbers(),
-                                    modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs))
+                                Text(
+                                    "座位 ${exam.seatNumber}",
+                                    style = MaterialTheme.typography.labelLarge.tabularNumbers(),
+                                    modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
+                                )
                             }
                         }
                     }

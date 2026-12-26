@@ -18,10 +18,13 @@ private const val INVALID_DATE = "日期无效，请使用 YYYY-MM-DD 格式"
 class AcademicViewModel internal constructor(
     private val repository: AcademicRepository?,
     dispatcher: CoroutineDispatcher,
+    monitor: GradeReleaseMonitor? = null,
     private val nowEpochSeconds: () -> Long,
 ) : ViewModel(CoroutineScope(SupervisorJob() + dispatcher)) {
     internal constructor(repository: AcademicRepository?, nowEpochSeconds: () -> Long) :
-        this(repository, Dispatchers.Main.immediate, nowEpochSeconds)
+        this(repository, Dispatchers.Main.immediate, null, nowEpochSeconds)
+    constructor(repository: AcademicRepository, monitor: GradeReleaseMonitor) :
+        this(repository, Dispatchers.Main.immediate, monitor, { Clock.System.now().epochSeconds })
     constructor(repository: AcademicRepository?) : this(repository, { Clock.System.now().epochSeconds })
     constructor() : this(null)
 
@@ -29,6 +32,8 @@ class AcademicViewModel internal constructor(
     val state: StateFlow<AcademicUiState> = screen.asStateFlow()
     private val widget = MutableStateFlow<TimetableWidgetSnapshot?>(null)
     val widgetSnapshot: StateFlow<TimetableWidgetSnapshot?> = widget.asStateFlow()
+    private val examWidget = MutableStateFlow<ExamCountdownWidgetSnapshot?>(null)
+    val examWidgetSnapshot: StateFlow<ExamCountdownWidgetSnapshot?> = examWidget.asStateFlow()
     private val plan = MutableStateFlow(CourseReminderPlan(ready = false, alerts = emptyList()))
     val reminderPlan: StateFlow<CourseReminderPlan> = plan.asStateFlow()
 
@@ -56,7 +61,14 @@ class AcademicViewModel internal constructor(
     private var liveSyncedKey: Pair<String, AcademicTerm>? = null
     private var settingsLoaded = false
 
+    private val watch = monitor ?: repository?.let { repo ->
+        GradeReleaseMonitor(repo) { nowEpochSeconds() * 1000 }.also { local ->
+            viewModelScope.launch { local.observeSession() }
+        }
+    }
+
     private val grades = AcademicGradesCoordinator(
+        watch = watch,
         repository = repository,
         viewModelScope = viewModelScope,
         screen = screen,
@@ -193,6 +205,14 @@ class AcademicViewModel internal constructor(
                 }
                 refresh(ignore = false, manual = false)
             }
+            is AcademicUiEvent.UpdateGradeWatchSettings -> watchAction { scope -> updateSettings(scope, event.settings) }
+            AcademicUiEvent.CheckGradeWatchNow -> watchAction { checkForNewGrades(GradeWatchCheckSource.MANUAL, true) }
+            AcademicUiEvent.SyncGradeWatchOnForeground -> watchAction { checkForNewGrades(GradeWatchCheckSource.FOREGROUND_AUTO) }
+            is AcademicUiEvent.FocusHighlightedGrade -> {
+                grades.resetFiltersForFocus()
+                watchAction { scope -> focus(scope, event.recordKey) }
+            }
+            AcademicUiEvent.AcknowledgeNewGrades -> watchAction { scope -> acknowledge(scope) }
             AcademicUiEvent.RefreshGrades, AcademicUiEvent.RetryGradesAfterVpnConflict -> grades.refresh(ignore = false, manual = true)
             AcademicUiEvent.IgnoreGradesVpnConflictAndRetry -> grades.refresh(ignore = true, manual = true)
             is AcademicUiEvent.SelectGradesScope -> grades.selectScope(event)
@@ -228,6 +248,15 @@ class AcademicViewModel internal constructor(
                     AcademicPreset.VPN_CONFLICT -> AcademicUiState.VpnConflict(DomainError.VpnConflict("校园服务暂不可达", true))
                 }
             }
+        }
+    }
+
+    private fun watchAction(action: suspend GradeReleaseMonitor.(String) -> Unit) {
+        val scope = settingsScope ?: return
+        val monitor = watch ?: return
+        if (debug) return
+        viewModelScope.launch {
+            if (repository?.cacheScope?.value == scope) monitor.action(scope)
         }
     }
 
@@ -376,13 +405,16 @@ class AcademicViewModel internal constructor(
     private fun clearTimeOutputs() {
         activeTermSource = null
         widget.value = null
+        examWidget.value = null
         plan.value = CourseReminderPlan(ready = true, alerts = emptyList())
     }
 
     private fun publishTimeOutputs(now: Long) {
         val source = activeTermSource ?: return
-        widget.value = TimetableWidgetSnapshotBuilder.build(source.label, source.courses, source.calendar, now,
+        val timetable = TimetableWidgetSnapshotBuilder.build(source.label, source.courses, source.calendar, now,
             source.overlay, source.exams, source.prefs)
+        widget.value = timetable
+        examWidget.value = ExamCountdownWidgetSnapshotBuilder.fromTimetable(timetable, source.exams, source.calendar)
         plan.value = CourseReminderPlanner.buildPlan(source.courses, source.calendar, reminderSettings, now,
             overlay = source.overlay, exams = source.exams, displayPrefs = source.prefs)
     }

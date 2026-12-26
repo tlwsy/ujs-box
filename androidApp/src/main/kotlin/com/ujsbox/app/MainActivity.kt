@@ -13,10 +13,13 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.ujsbox.app.design.UjsBoxTheme
+import com.ujsbox.app.ui.AcademicDeepLinkTarget
 import com.ujsbox.app.ui.RootModels
 import com.ujsbox.app.ui.UjsBoxRootScreen
+import com.ujsbox.app.widget.ExamCountdownWidgetStore
 import com.ujsbox.app.widget.ParcelWidgetStore
 import com.ujsbox.app.widget.TimetableWidgetStore
+import com.ujsbox.feature.academic.AcademicTab
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
@@ -29,6 +32,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private var deepLinkHost by mutableStateOf<String?>(null)
     private var deepLinkParcelTab by mutableStateOf<ParcelTab?>(null)
+    private var deepLinkAcademic by mutableStateOf<AcademicDeepLinkTarget?>(null)
     private var deepLinkNonce by mutableIntStateOf(0)
     private var parcelViewModelRef: ParcelViewModel? = null
 
@@ -68,6 +72,31 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
+            combine(academicViewModel.examWidgetSnapshot, academicViewModel.reminderPlan) { snapshot, plan ->
+                snapshot to plan.ready
+            }.collect { (snapshot, ready) ->
+                ExamCountdownWidgetStore.sync(app, snapshot, ready)
+            }
+        }
+        lifecycleScope.launch {
+            app.container.gradeReleaseMonitor.state.collect { watchState ->
+                GradeWatchBridge.reconcileSchedule(app, watchState)
+            }
+        }
+        lifecycleScope.launch {
+            var observedScope = false
+            var lastScope: String? = null
+            app.container.campusSessionClient.cacheScope.collect { scope ->
+                val changed = observedScope && lastScope != scope
+                val signedOutAtLaunch = !observedScope && scope == null
+                observedScope = true
+                lastScope = scope
+                if (changed || signedOutAtLaunch) {
+                    GradeWatchBridge.clearDeliveredNotifications(app)
+                }
+            }
+        }
+        lifecycleScope.launch {
             parcelViewModel.widgetSnapshot.collect { snapshot ->
                 ParcelWidgetStore.sync(app, snapshot)
             }
@@ -78,6 +107,7 @@ class MainActivity : ComponentActivity() {
                 val plan = pangguaiViewModel.reminderPlan.value
                 if (plan.alerts.isNotEmpty()) app.pangguaiAlarms.reconcile(plan)
                 academicViewModel.onEvent(AcademicUiEvent.RefreshTimeOutputs)
+                academicViewModel.onEvent(AcademicUiEvent.SyncGradeWatchOnForeground)
                 parcelViewModel.onEvent(ParcelUiEvent.Refresh)
                 val academicPlan = academicViewModel.reminderPlan.value
                 if (academicPlan.ready && academicPlan.alerts.isNotEmpty()) {
@@ -95,6 +125,7 @@ class MainActivity : ComponentActivity() {
                 UjsBoxRootScreen(
                     models = models,
                     initialRouteHost = deepLinkHost,
+                    academicDeepLink = deepLinkAcademic,
                     routeNonce = deepLinkNonce,
                 )
             }
@@ -125,6 +156,24 @@ class MainActivity : ComponentActivity() {
                     deepLinkParcelTab = targetTab
                 }
             }
+        }
+        if (host == "academic" || host == "schedule") {
+            val tab = when (data.getQueryParameter("tab")?.lowercase()) {
+                "grades" -> AcademicTab.GRADES
+                "exams" -> AcademicTab.EXAMS
+                "timetable" -> AcademicTab.TIMETABLE
+                else -> AcademicTab.TIMETABLE
+            }
+            val rawHighlight = data.getQueryParameter("highlight")?.takeIf { it.isNotBlank() }
+            val reauth = data.getQueryParameter("reauth") in setOf("1", "true")
+            deepLinkAcademic = AcademicDeepLinkTarget(
+                tab = tab,
+                highlightKey = rawHighlight?.takeUnless { it.equals("unseen", ignoreCase = true) },
+                focusHighlight = rawHighlight != null,
+                openReauth = reauth,
+            )
+        } else {
+            deepLinkAcademic = null
         }
         deepLinkHost = host
         deepLinkNonce += 1

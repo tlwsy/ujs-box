@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import XCTest
+@preconcurrency import UJSBoxShared
 @testable import UJSBox
 
 @MainActor
@@ -138,5 +139,110 @@ final class RootNavigationTests: XCTestCase {
         session.handleDeepLink(try XCTUnwrap(URL(string: "ujsbox://custom-home")))
         XCTAssertEqual(session.selectedTab, customId)
         XCTAssertEqual(probe.openCount, 1)
+    }
+
+    func testAcademicDeepLinksRouteGradesExamsAndReauth() throws {
+        let session = UjsSession.uiTestSession()
+        defer { session.shutdown() }
+
+        session.handleDeepLink(try XCTUnwrap(URL(string: "ujsbox://academic?tab=exams")))
+        XCTAssertEqual(session.selectedTab, .academic)
+        if case .content(let content) = onEnum(of: session.academicViewModel.state.value) {
+            XCTAssertEqual(content.activeTab, .exams)
+        } else {
+            XCTFail("Expected academic content state")
+        }
+
+        session.handleDeepLink(try XCTUnwrap(URL(string: "ujsbox://academic?tab=grades&highlight=unseen&reauth=1")))
+        XCTAssertEqual(session.selectedTab, .academic)
+        XCTAssertTrue(session.pendingReauthFromDeepLink)
+        if case .content(let content) = onEnum(of: session.academicViewModel.state.value) {
+            XCTAssertEqual(content.activeTab, .grades)
+        } else {
+            XCTFail("Expected academic content state")
+        }
+    }
+
+    func testExamCountdownWidgetBridgeAutoAdvancesAndFallsBackToHoliday() throws {
+        let rawJson = """
+        {
+          "schemaVersion": 1,
+          "generatedAtEpochSeconds": 1797208200,
+          "termLabel": "2026-2027 第一学期",
+          "weekStatusLabel": "第 16 周",
+          "upcomingExams": [
+            {
+              "examId": "exam-1",
+              "courseName": "高等数学",
+              "examTimeText": "2026-12-14 08:00-10:00",
+              "dateIso": "2026-12-14",
+              "startText": "08:00",
+              "endText": "10:00",
+              "startEpochSeconds": 1797206400,
+              "endEpochSeconds": 1797213600,
+              "location": "三江楼 101",
+              "seatNumber": "05",
+              "termLabel": "2026-2027 第一学期",
+              "isTimeParsed": true
+            },
+            {
+              "examId": "exam-2",
+              "courseName": "大学物理",
+              "examTimeText": "2026-12-16 14:00-16:00",
+              "dateIso": "2026-12-16",
+              "startText": "14:00",
+              "endText": "16:00",
+              "startEpochSeconds": 1797400800,
+              "endEpochSeconds": 1797408000,
+              "location": "三山楼 205",
+              "seatNumber": "12",
+              "termLabel": "2026-2027 第一学期",
+              "isTimeParsed": true
+            }
+          ],
+          "unscheduledExamCount": 0,
+          "holidayCountdown": {
+            "title": "距本学期结束",
+            "subtitle": "2027-01-17",
+            "targetDateIso": "2027-01-17",
+            "daysRemaining": 34
+          }
+        }
+        """
+        let data = try XCTUnwrap(rawJson.data(using: .utf8))
+        let snapshot = try XCTUnwrap(ExamCountdownWidgetBridge.decodeSnapshot(from: data))
+
+        // During first exam -> ongoing
+        let duringFirst = ExamCountdownWidgetBridge.resolve(
+            snapshot: snapshot,
+            at: Date(timeIntervalSince1970: 1797208200)
+        )
+        XCTAssertEqual(duringFirst.nextExam?.exam.examId, "exam-1")
+        XCTAssertEqual(duringFirst.nextExam?.phase, .ongoing)
+
+        // After first exam finishes -> auto-advances to second exam
+        let afterFirst = ExamCountdownWidgetBridge.resolve(
+            snapshot: snapshot,
+            at: Date(timeIntervalSince1970: 1797214000)
+        )
+        XCTAssertEqual(afterFirst.nextExam?.exam.examId, "exam-2")
+        XCTAssertEqual(afterFirst.nextExam?.phase, .upcoming)
+
+        // After all exams finish -> falls back to holiday countdown
+        let afterAll = ExamCountdownWidgetBridge.resolve(
+            snapshot: snapshot,
+            at: Date(timeIntervalSince1970: 1797500000)
+        )
+        XCTAssertNil(afterAll.nextExam)
+        XCTAssertEqual(afterAll.holidayTitle, "距本学期结束")
+        XCTAssertNotNil(afterAll.holidayDaysRemaining)
+
+        // Invalid time range (end <= start) must be rejected on decode
+        let invalidTimeJson = rawJson.replacingOccurrences(of: "1797213600", with: "1797206400")
+        XCTAssertNil(ExamCountdownWidgetBridge.decodeSnapshot(from: try XCTUnwrap(invalidTimeJson.data(using: .utf8))))
+
+        // Negative unscheduledExamCount must be rejected on decode
+        let negativeCountJson = rawJson.replacingOccurrences(of: "\"unscheduledExamCount\": 0", with: "\"unscheduledExamCount\": -1")
+        XCTAssertNil(ExamCountdownWidgetBridge.decodeSnapshot(from: try XCTUnwrap(negativeCountJson.data(using: .utf8))))
     }
 }

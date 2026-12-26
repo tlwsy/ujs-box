@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import com.ujsbox.app.widget.ExamCountdownWidgetStore
 import com.ujsbox.app.widget.TimetableWidgetStore
 import com.ujsbox.feature.academic.CourseAlert
 import com.ujsbox.feature.academic.CourseReminderPlan
@@ -82,6 +83,7 @@ internal class AcademicAlarms(private val context: Context) {
                     applyPlanLocked(cachedPlan, retry = true, persistPlan = false)
                 }
                 TimetableWidgetStore.refreshFromCache(context.applicationContext)
+                ExamCountdownWidgetStore.refreshFromCache(context.applicationContext)
             } catch (_: RuntimeException) {
                 problem.value = AlarmIssue.SchedulingFailed
             } finally {

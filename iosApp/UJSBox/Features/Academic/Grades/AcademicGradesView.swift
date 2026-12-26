@@ -5,6 +5,7 @@ struct GradesHeaderBarView: View {
     let gradesState: GradesUiState
     let isSearchOpen: Bool
     let onOpenScopePicker: () -> Void
+    var onOpenGradeWatch: () -> Void = {}
     let onToggleCustomGpaMode: () -> Void
     let onToggleSearch: () -> Void
     let onOpenControls: () -> Void
@@ -79,6 +80,16 @@ struct GradesHeaderBarView: View {
 
             Spacer(minLength: UjsSpacing.xs)
 
+            let watch = gradesState.gradeWatch
+            let watchExpired = watch.settings.enabled && watch.status.phase == .sessionExpired
+            let hasUnreadNew = !watch.status.unseenNewGradeKeys.isEmpty
+            Button(action: onOpenGradeWatch) {
+                Image(systemName: watchExpired ? "bell.slash.fill" : (hasUnreadNew ? "bell.badge.fill" : (watch.settings.enabled ? "bell.fill" : "bell")))
+                    .foregroundStyle(watchExpired ? UjsSemanticColors.dangerTint : ((watch.settings.enabled || hasUnreadNew) ? Color.accentColor : .primary))
+                    .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+            }
+            .accessibilityLabel("出分提醒设置")
+
             Button(action: onToggleSearch) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle((isSearchOpen || !gradesState.searchQuery.isEmpty) ? Color.accentColor : .primary)
@@ -118,6 +129,7 @@ struct GradesPaneView: View {
     let gradesState: GradesUiState
     let isSearchOpen: Bool
     let onOpenControls: () -> Void
+    var onOpenGradeWatch: () -> Void = {}
     let onOpenAuthSheet: () -> Void
     let onOpenEvaluationPortal: () -> Void
     let onEvent: (AcademicUiEvent) -> Void
@@ -162,43 +174,65 @@ struct GradesPaneView: View {
                         "教务系统提示「\($0)」尚未完全评价，当前暂未开放成绩查询。请先前往本科教务系统完成全部课程的教学质量评价，完成后再返回刷新查看成绩。"
                     } ?? "教务系统提示当前存在未完成的教学质量评价，成绩暂未开放查询。请先前往本科教务系统完成全部课程的教学质量评价，完成后再返回刷新查看成绩。"
                     ScrollView {
-                        ContentUnavailableView {
-                            Label("需先完成教学质量评价", systemImage: "exclamationmark.triangle")
-                        } description: {
-                            Text(description)
-                                .monospacedDigit()
-                        } actions: {
-                            UjsGlassContainer(spacing: UjsSpacing.sm) {
-                                VStack(spacing: UjsSpacing.sm) {
-                                    Button(action: onOpenEvaluationPortal) {
-                                        Label("前往教务系统评教", systemImage: "arrow.up.right.square")
-                                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                                    }
-                                    .ujsGlassButton(prominent: true)
-                                    .ujsGlassEffectID("empty-eval-open", in: emptyEvalNamespace)
+                        VStack(spacing: UjsSpacing.md) {
+                            let watch = gradesState.gradeWatch
+                            if watch.settings.enabled && watch.status.phase == .sessionExpired {
+                                GradeWatchSessionExpiredCardView(
+                                    onOpenAuthSheet: onOpenAuthSheet,
+                                    onOpenWatchSettings: onOpenGradeWatch
+                                )
+                                .padding(.horizontal, UjsSpacing.lg)
+                                .padding(.top, UjsSpacing.sm)
+                            }
+                            ContentUnavailableView {
+                                Label("需先完成教学质量评价", systemImage: "exclamationmark.triangle")
+                            } description: {
+                                Text(description)
+                                    .monospacedDigit()
+                            } actions: {
+                                UjsGlassContainer(spacing: UjsSpacing.sm) {
+                                    VStack(spacing: UjsSpacing.sm) {
+                                        Button(action: onOpenEvaluationPortal) {
+                                            Label("前往教务系统评教", systemImage: "arrow.up.right.square")
+                                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                        }
+                                        .ujsGlassButton(prominent: true)
+                                        .ujsGlassEffectID("empty-eval-open", in: emptyEvalNamespace)
 
-                                    Button {
-                                        onEvent(AcademicUiEventRefreshGrades.shared)
-                                    } label: {
-                                        Text("已完成，重新查询")
-                                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                        Button {
+                                            onEvent(AcademicUiEventRefreshGrades.shared)
+                                        } label: {
+                                            Text("已完成，重新查询")
+                                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                        }
+                                        .ujsGlassButton(prominent: false)
+                                        .ujsGlassEffectID("empty-eval-refresh", in: emptyEvalNamespace)
                                     }
-                                    .ujsGlassButton(prominent: false)
-                                    .ujsGlassEffectID("empty-eval-refresh", in: emptyEvalNamespace)
                                 }
                             }
+                            .padding(UjsSpacing.lg)
                         }
-                        .padding(UjsSpacing.lg)
                     }
                 } else {
                     ScrollView {
-                        UjsEmptyStateView(
-                            systemImage: "graduationcap",
-                            title: "暂无已取得成绩",
-                            description: "点击下方按钮同步本科至今全部成绩与学业情况分类，同步后支持离线查看与 GPA 计算。",
-                            actionTitle: "同步本科成绩"
-                        ) {
-                            onEvent(AcademicUiEventRefreshGrades.shared)
+                        VStack(spacing: UjsSpacing.md) {
+                            let watch = gradesState.gradeWatch
+                            if watch.settings.enabled && watch.status.phase == .sessionExpired {
+                                GradeWatchSessionExpiredCardView(
+                                    onOpenAuthSheet: onOpenAuthSheet,
+                                    onOpenWatchSettings: onOpenGradeWatch
+                                )
+                                .padding(.horizontal, UjsSpacing.lg)
+                                .padding(.top, UjsSpacing.sm)
+                            }
+                            UjsEmptyStateView(
+                                systemImage: "graduationcap",
+                                title: "暂无已取得成绩",
+                                description: "点击下方按钮同步本科至今全部成绩与学业情况分类，同步后支持离线查看与 GPA 计算。",
+                                actionTitle: "同步本科成绩"
+                            ) {
+                                onEvent(AcademicUiEventRefreshGrades.shared)
+                            }
                         }
                     }
                 }
@@ -319,91 +353,127 @@ struct GradesPaneView: View {
                 .padding(.vertical, UjsSpacing.xs)
             }
 
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: UjsSpacing.md) {
-                    if let evalNotice = gradesState.evaluationNotice {
-                        GradeEvaluationNoticeCardView(
-                            notice: evalNotice,
-                            syncTimeLabel: formatGradesSyncTimestamp(gradesState.cachedAtEpochMillis?.int64Value),
-                            isRefreshing: gradesState.isRefreshing,
-                            onOpenEvaluationPortal: onOpenEvaluationPortal,
-                            onRefreshGrades: {
-                                onEvent(AcademicUiEventRefreshGrades.shared)
+            ScrollViewReader { proxy in
+                let scrollTrigger = "\(gradesState.gradeWatch.focusedRecordKey ?? "")|\(gradesState.groupedItems.flatMap { $0.items.map(\.recordKey) }.joined(separator: ","))"
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: UjsSpacing.md) {
+                        let watch = gradesState.gradeWatch
+                        if watch.settings.enabled && watch.status.phase == .sessionExpired {
+                            GradeWatchSessionExpiredCardView(
+                                onOpenAuthSheet: onOpenAuthSheet,
+                                onOpenWatchSettings: onOpenGradeWatch
+                            )
+                        }
+
+                        if !watch.status.unseenNewGradeKeys.isEmpty {
+                            NewGradesReleasedBannerView(
+                                recentNewGrades: watch.status.recentNewGrades,
+                                unseenCount: watch.status.unseenNewGradeKeys.count,
+                                onAcknowledge: {
+                                    onEvent(AcademicUiEventAcknowledgeNewGrades.shared)
+                                    selectionTrigger += 1
+                                }
+                            )
+                        }
+
+                        if let evalNotice = gradesState.evaluationNotice {
+                            GradeEvaluationNoticeCardView(
+                                notice: evalNotice,
+                                syncTimeLabel: formatGradesSyncTimestamp(gradesState.cachedAtEpochMillis?.int64Value),
+                                isRefreshing: gradesState.isRefreshing,
+                                onOpenEvaluationPortal: onOpenEvaluationPortal,
+                                onRefreshGrades: {
+                                    onEvent(AcademicUiEventRefreshGrades.shared)
+                                }
+                            )
+                        }
+
+                        GradesGpaOverviewCardView(
+                            scopeLabel: gradesState.selectedScopeLabel,
+                            summary: gradesState.autoSummary,
+                            attemptPolicy: gradesState.attemptPolicy,
+                            auditSource: gradesState.auditSource,
+                            isCustomGpaMode: gradesState.isCustomGpaMode,
+                            onOpenControls: onOpenControls,
+                            onToggleCustomMode: {
+                                onEvent(AcademicUiEventSetCustomGpaMode(enabled: !gradesState.isCustomGpaMode))
+                                selectionTrigger += 1
                             }
                         )
-                    }
 
-                    GradesGpaOverviewCardView(
-                        scopeLabel: gradesState.selectedScopeLabel,
-                        summary: gradesState.autoSummary,
-                        attemptPolicy: gradesState.attemptPolicy,
-                        auditSource: gradesState.auditSource,
-                        isCustomGpaMode: gradesState.isCustomGpaMode,
-                        onOpenControls: onOpenControls,
-                        onToggleCustomMode: {
-                            onEvent(AcademicUiEventSetCustomGpaMode(enabled: !gradesState.isCustomGpaMode))
-                            selectionTrigger += 1
+                        if gradesState.filterPreset != .all || !gradesState.searchQuery.isEmpty {
+                            HStack {
+                                Text("当前筛选：\(gradesFilterPresetLabel(gradesState.filterPreset)) · 显示 \(gradesState.filteredCount)/\(gradesState.totalCountInScope) 门")
+                                    .font(.footnote)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("重置") {
+                                    onEvent(AcademicUiEventSetGradeFilterPreset(preset: .all))
+                                    onEvent(AcademicUiEventSetGradeSearchQuery(query: ""))
+                                }
+                                .font(.footnote.weight(.semibold))
+                                .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                            }
                         }
-                    )
 
-                    if gradesState.filterPreset != .all || !gradesState.searchQuery.isEmpty {
-                        HStack {
-                            Text("当前筛选：\(gradesFilterPresetLabel(gradesState.filterPreset)) · 显示 \(gradesState.filteredCount)/\(gradesState.totalCountInScope) 门")
-                                .font(.footnote)
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("重置") {
+                        if gradesState.groupedItems.isEmpty {
+                            UjsEmptyStateView(
+                                systemImage: "magnifyingglass",
+                                title: "没有符合条件的成绩",
+                                description: "可以清空搜索关键词或恢复为全部课程筛选。",
+                                actionTitle: "重置筛选"
+                            ) {
                                 onEvent(AcademicUiEventSetGradeFilterPreset(preset: .all))
                                 onEvent(AcademicUiEventSetGradeSearchQuery(query: ""))
                             }
-                            .font(.footnote.weight(.semibold))
-                            .frame(minHeight: UjsTouchTarget.minimum)
+                        } else {
+                            ForEach(gradesState.groupedItems, id: \.groupKey) { group in
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(group.termLabel)
+                                        .font(.subheadline.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Text("\(group.items.count)门 · \(formatGradesCredit(group.summary.totalCredits))学分 · GPA \(formatGradesGpa(group.summary.gpa?.doubleValue))")
+                                        .font(.caption)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.top, UjsSpacing.xs)
+
+                                ForEach(group.items, id: \.recordKey) { row in
+                                    GradeRowCardView(
+                                        row: row,
+                                        isCustomGpaMode: gradesState.isCustomGpaMode,
+                                        showTermInRow: gradesState.sortMode != .termDesc,
+                                        isFocused: row.recordKey == watch.focusedRecordKey,
+                                        onToggleSelect: {
+                                            onEvent(AcademicUiEventToggleCustomGpaCourse(recordKey: row.recordKey))
+                                            selectionTrigger += 1
+                                        }
+                                    )
+                                    .id(row.recordKey)
+                                }
+                            }
                         }
                     }
-
-                    if gradesState.groupedItems.isEmpty {
-                        UjsEmptyStateView(
-                            systemImage: "magnifyingglass",
-                            title: "没有符合条件的成绩",
-                            description: "可以清空搜索关键词或恢复为全部课程筛选。",
-                            actionTitle: "重置筛选"
-                        ) {
-                            onEvent(AcademicUiEventSetGradeFilterPreset(preset: .all))
-                            onEvent(AcademicUiEventSetGradeSearchQuery(query: ""))
-                        }
-                    } else {
-                        ForEach(gradesState.groupedItems, id: \.groupKey) { group in
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(group.termLabel)
-                                    .font(.subheadline.weight(.semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                Text("\(group.items.count)门 · \(formatGradesCredit(group.summary.totalCredits))学分 · GPA \(formatGradesGpa(group.summary.gpa?.doubleValue))")
-                                    .font(.caption)
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.top, UjsSpacing.xs)
-
-                            ForEach(group.items, id: \.recordKey) { row in
-                                GradeRowCardView(
-                                    row: row,
-                                    isCustomGpaMode: gradesState.isCustomGpaMode,
-                                    showTermInRow: gradesState.sortMode != .termDesc,
-                                    onToggleSelect: {
-                                        onEvent(AcademicUiEventToggleCustomGpaCourse(recordKey: row.recordKey))
-                                        selectionTrigger += 1
-                                    }
-                                )
-                            }
-                        }
+                    .padding(.horizontal, UjsSpacing.lg)
+                    .padding(.top, UjsSpacing.sm)
+                    .padding(.bottom, gradesState.isCustomGpaMode ? UjsSpacing.xxxl * 3 : UjsSpacing.xxl)
+                }
+                .onChange(of: scrollTrigger, initial: true) { _, _ in
+                    guard let targetKey = gradesState.gradeWatch.focusedRecordKey,
+                          !targetKey.isEmpty,
+                          gradesState.groupedItems.contains(where: { group in
+                              group.items.contains(where: { $0.recordKey == targetKey })
+                          }) else {
+                        return
+                    }
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(targetKey, anchor: .center)
                     }
                 }
-                .padding(.horizontal, UjsSpacing.lg)
-                .padding(.top, UjsSpacing.sm)
-                .padding(.bottom, gradesState.isCustomGpaMode ? UjsSpacing.xxxl * 3 : UjsSpacing.xxl)
             }
         }
     }

@@ -77,6 +77,7 @@ internal fun AcademicContent(
     onOpenWeekPicker: () -> Unit,
     onOpenGradesScopePicker: () -> Unit,
     onOpenGradesControls: () -> Unit,
+    onOpenGradeWatch: () -> Unit,
     isGradesSearchOpen: Boolean,
     onToggleGradesSearch: () -> Unit,
     onOpenAddCustomCourse: () -> Unit,
@@ -140,6 +141,7 @@ internal fun AcademicContent(
                 gradesState = content.gradesState,
                 isSearchOpen = isGradesSearchOpen,
                 onOpenScopePicker = onOpenGradesScopePicker,
+                onOpenGradeWatch = onOpenGradeWatch,
                 onToggleCustomGpaMode = {
                     onEvent(AcademicUiEvent.SetCustomGpaMode(!content.gradesState.isCustomGpaMode))
                 },
@@ -435,6 +437,7 @@ internal fun AcademicContent(
                 gradesState = content.gradesState,
                 isSearchOpen = isGradesSearchOpen,
                 onOpenControls = onOpenGradesControls,
+                onOpenGradeWatch = onOpenGradeWatch,
                 onOpenAuthSheet = onOpenAuthSheet,
                 onOpenEvaluationPortal = onOpenEvaluationPortal,
                 onEvent = onEvent,
@@ -445,6 +448,7 @@ internal fun AcademicContent(
 
             AcademicTab.EXAMS -> ExamsPane(
                 exams = content.exams,
+                nowEpochSeconds = nowEpochSeconds,
                 onRefresh = { onEvent(AcademicUiEvent.Refresh) },
                 modifier = Modifier
                     .weight(1f)

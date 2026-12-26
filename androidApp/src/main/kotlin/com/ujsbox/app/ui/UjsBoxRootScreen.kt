@@ -15,7 +15,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.design.UjsRadius
+import com.ujsbox.feature.academic.AcademicTab
+import com.ujsbox.feature.academic.AcademicUiEvent
+import com.ujsbox.feature.academic.AcademicUiState
+import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.schoolauth.CampusAuthViewModel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal data class AcademicDeepLinkTarget(
+    val tab: AcademicTab = AcademicTab.TIMETABLE,
+    val highlightKey: String? = null,
+    val focusHighlight: Boolean = false,
+    val openReauth: Boolean = false,
+)
 
 private const val DEV_PREFS_NAME = "ujs_dev_prefs"
 // Only Debug inherits the old developer switch. An upgrade must not opt Release into diagnostics.
@@ -26,6 +39,7 @@ private val panelVisibilityKey = if (BuildConfig.DEBUG) "developer_mode_enabled"
 internal fun UjsBoxRootScreen(
     models: RootModels,
     initialRouteHost: String? = null,
+    academicDeepLink: AcademicDeepLinkTarget? = null,
     routeNonce: Int = 0,
     tabs: List<RootTab> = rootTabs,
 ) {
@@ -53,11 +67,27 @@ internal fun UjsBoxRootScreen(
         showDevSheet = enabled
     }
 
-    LaunchedEffect(initialRouteHost, routeNonce) {
+    LaunchedEffect(initialRouteHost, academicDeepLink, routeNonce) {
         val route = initialRouteHost?.let { resolveRootRoute(it, tabs) } ?: return@LaunchedEffect
         navigation.openRoute(route, access.canViewRecords)
-        showAuthSheet = false
         showDevSheet = false
+        if (route.tab.id == ACADEMIC_TAB_ID && academicDeepLink != null) {
+            navigation.openAcademic(academicDeepLink.tab)
+            showAuthSheet = academicDeepLink.openReauth
+            if (academicDeepLink.tab == AcademicTab.GRADES && academicDeepLink.focusHighlight) {
+                val academicVm = models.viewModel<AcademicViewModel>()
+                val readyState = withTimeoutOrNull(4_000L) {
+                    academicVm.state.first { s ->
+                        (s as? AcademicUiState.Content)?.gradesState?.gradeWatch?.ready == true
+                    }
+                }
+                if (readyState != null) {
+                    academicVm.onEvent(AcademicUiEvent.FocusHighlightedGrade(academicDeepLink.highlightKey))
+                }
+            }
+        } else {
+            showAuthSheet = false
+        }
     }
 
     RootScaffold(

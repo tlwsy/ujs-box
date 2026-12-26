@@ -284,7 +284,7 @@ struct TimetableSettingsSheetView: View {
                 } header: {
                     Text("桌面与锁屏小组件")
                 } footer: {
-                    Text("长按主屏幕或锁屏可添加「今日课表」（小/中号及锁屏）与「本周课表概览」（大号），全部复用同一扩展不增加 App ID 占用。")
+                    Text("长按主屏幕或锁屏可添加「今日课表」、「本周课表概览」与「考试倒计时」小组件，全部复用同一扩展不增加 App ID 占用。")
                 }
             }
             .navigationTitle("课表设置与提醒")

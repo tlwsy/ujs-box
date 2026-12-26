@@ -82,6 +82,7 @@ fun AcademicScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showGradesScopePicker by remember { mutableStateOf(false) }
     var showGradesControls by remember { mutableStateOf(false) }
+    var showGradeWatchSheet by remember { mutableStateOf(false) }
     var isGradesSearchOpen by rememberSaveable { mutableStateOf(false) }
     var showCustomCourseEditor by remember { mutableStateOf(false) }
     var editingCustomCourse by remember { mutableStateOf<CustomCourseEntry?>(null) }
@@ -206,6 +207,7 @@ fun AcademicScreen(
                     onOpenWeekPicker = { showWeekPicker = true },
                     onOpenGradesScopePicker = { showGradesScopePicker = true },
                     onOpenGradesControls = { showGradesControls = true },
+                    onOpenGradeWatch = { showGradeWatchSheet = true },
                     isGradesSearchOpen = isGradesSearchOpen,
                     onToggleGradesSearch = {
                         if (isGradesSearchOpen) {
@@ -348,6 +350,18 @@ fun AcademicScreen(
                 viewModel.onEvent(AcademicUiEvent.SetGradeSortMode(GradeSortMode.TERM_DESC))
             },
             onDismiss = { showGradesControls = false },
+        )
+    }
+
+    if (showGradeWatchSheet && contentState != null) {
+        val gs = contentState.gradesState
+        GradeWatchSheet(
+            watchState = gs.gradeWatch,
+            isRefreshing = gs.isRefreshing || gs.isLoading,
+            onUpdateSettings = { viewModel.onEvent(AcademicUiEvent.UpdateGradeWatchSettings(it)) },
+            onCheckNow = { viewModel.onEvent(AcademicUiEvent.CheckGradeWatchNow) },
+            onOpenAuthSheet = onOpenAuthSheet,
+            onDismiss = { showGradeWatchSheet = false },
         )
     }
 

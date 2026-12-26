@@ -52,6 +52,7 @@ import com.ujsbox.feature.academic.GpaAttemptPolicy
 import com.ujsbox.feature.academic.GpaMetrics
 import com.ujsbox.feature.academic.GradeEvaluationNotice
 import com.ujsbox.feature.academic.GradeGpaCalculator
+import com.ujsbox.feature.academic.GradeReleaseItem
 import com.ujsbox.app.ui.academic.components.*
 import com.ujsbox.app.ui.academic.editors.*
 import com.ujsbox.app.ui.academic.reminders.*
@@ -65,6 +66,121 @@ internal fun formatEvaluationTermsSummary(affectedTerms: List<String>): String? 
         clean.joinToString("、")
     } else {
         "${clean.take(2).joinToString("、")} 等 ${clean.size} 个学期"
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun GradeWatchSessionExpiredCard(
+    onOpenAuthSheet: () -> Unit,
+    onOpenWatchSettings: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = UjsRadius.cardShape,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(UjsSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_warning),
+                    contentDescription = null,
+                    modifier = Modifier.size(UjsSpacing.xl),
+                )
+                Text(
+                    text = "出分提醒已暂停 · 教务会话已失效",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Text(
+                text = "当前登录状态已过期，后台已停止检测新成绩。重新登录统一身份认证后将自动恢复出分提醒。",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+            ) {
+                Button(
+                    onClick = onOpenAuthSheet,
+                    shape = UjsRadius.capsuleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.onErrorContainer,
+                        contentColor = MaterialTheme.colorScheme.errorContainer,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("去重新登录")
+                }
+                OutlinedButton(
+                    onClick = onOpenWatchSettings,
+                    shape = UjsRadius.capsuleShape,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.4f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                    modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("提醒设置")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NewGradesReleasedBanner(
+    recentNewGrades: List<GradeReleaseItem>,
+    unseenCount: Int,
+    onAcknowledge: () -> Unit,
+) {
+    val previewNames = remember(recentNewGrades) {
+        recentNewGrades.map { it.courseName }.distinct().take(2).joinToString("、")
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = UjsRadius.cardShape,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+            ) {
+                Text(
+                    text = "新出分 $unseenCount 门课程",
+                    style = MaterialTheme.typography.titleSmall.tabularNumbers(),
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (previewNames.isNotBlank()) {
+                    Text(
+                        text = if (unseenCount > 2) "$previewNames 等已高亮标出" else "$previewNames 已高亮标出",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            FilledTonalButton(
+                onClick = onAcknowledge,
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text("知道了")
+            }
+        }
     }
 }
 
@@ -372,26 +488,28 @@ internal fun GradeItemCard(
     row: DisplayedGradeItem,
     isCustomGpaMode: Boolean,
     showTermInRow: Boolean,
+    isFocused: Boolean = false,
     onToggleSelect: () -> Unit,
 ) {
     val grade = row.item
     val semantic = LocalUjsSemanticColors.current
+    val highlightNew = row.isNewlyReleased || isFocused
     val clickableModifier = if (isCustomGpaMode && row.isEligibleForGpa) {
         Modifier.clickable(onClick = onToggleSelect)
     } else {
         Modifier
     }
     Surface(
-        color = if (isCustomGpaMode && row.isSelectedForCustomGpa) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
+        color = when {
+            isCustomGpaMode && row.isSelectedForCustomGpa -> MaterialTheme.colorScheme.surfaceContainerHigh
+            highlightNew -> MaterialTheme.colorScheme.surfaceContainerHigh
+            else -> MaterialTheme.colorScheme.surfaceContainerLow
         },
         shape = UjsRadius.cardShape,
-        border = if (isCustomGpaMode && row.isSelectedForCustomGpa) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-        } else {
-            null
+        border = when {
+            isCustomGpaMode && row.isSelectedForCustomGpa -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+            highlightNew -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+            else -> null
         },
         modifier = Modifier
             .fillMaxWidth()
@@ -435,6 +553,13 @@ internal fun GradeItemCard(
                     horizontalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
                     verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
                 ) {
+                    if (row.isNewlyReleased) {
+                        GradeTagChip(
+                            text = "新出分",
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
                     if (grade.courseNature.isNotBlank()) {
                         GradeTagChip(
                             text = grade.courseNature,
@@ -525,7 +650,7 @@ private fun GradeTagChip(
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs / 2),
+            modifier = Modifier.padding(horizontal = UjsSpacing.sm, vertical = UjsSpacing.xs),
         )
     }
 }

@@ -60,8 +60,11 @@
     <string name="cd_expand_identity_barcode">横屏放大动态身份码条形码</string>
     <string name="cd_sync_official_parcels">同步官方待取包裹</string>
     <string name="cd_bath_alert_settings">洗浴余额提醒设置</string>
+    <string name="cd_grade_watch_settings">出分提醒设置</string>
     <string name="widget_timetable_label">UJS Box 课表</string>
     <string name="widget_timetable_description">实时显示今日江大错峰课程、下节教室与晚间明日预告。</string>
+    <string name="widget_exam_label">UJS Box 考试倒计时</string>
+    <string name="widget_exam_description">显示下一场考试倒计时、考场与座位号，无考试时自动展示下节课或学期倒计时。</string>
     <string name="widget_parcel_label">UJS Box 驿站取件</string>
     <string name="widget_parcel_description">在桌面随时查看待取件取件码、滞留预警与在途包裹，轻触直达动态身份码。</string>
 </resources>

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 /** All-term grades have a separate load and selection lifetime from the displayed timetable. */
 internal class AcademicGradesCoordinator(
     private val repository: AcademicRepository?,
+    private val watch: GradeReleaseMonitor?,
     private val viewModelScope: CoroutineScope,
     private val screen: MutableStateFlow<AcademicUiState>,
     private val activeTab: () -> AcademicTab,
@@ -34,6 +35,35 @@ internal class AcademicGradesCoordinator(
     private var gradeSearchQuery: String = ""
     private var isCustomGpaMode: Boolean = false
     private var customSelectedKeys: Set<String> = emptySet()
+
+    init {
+        if (watch != null) viewModelScope.launch {
+            var appliedBook: GradeBookSnapshot? = null
+            watch.frames.collect { frame ->
+                if (debug() || frame.scope == null || frame.scope != settingsScope() ||
+                    frame.scope != repository?.cacheScope?.value) {
+                    appliedBook = null
+                    return@collect
+                }
+                if (frame.book != null && frame.book !== appliedBook) {
+                    gradeBook = preserveLocalGrades(frame.book)
+                    gradesLiveSyncedScope = frame.scope
+                    gradesError = null
+                    gradesVpnConflict = null
+                    gradesInlineNotice = null
+                }
+                appliedBook = frame.book
+                publishGradesState()
+            }
+        }
+    }
+
+    internal fun resetFiltersForFocus() {
+        gradesScope = GradesScope.All
+        gradeFilterPreset = GradeFilterPreset.ALL
+        gradeSearchQuery = ""
+        publishGradesState()
+    }
 
     internal val isLoadActive: Boolean get() = gradesLoad?.isActive == true
 
@@ -198,6 +228,9 @@ internal class AcademicGradesCoordinator(
             vpnConflict = gradesVpnConflict,
             inlineNotice = gradesInlineNotice,
             evaluationNotice = book?.evaluationNotice,
+            gradeWatch = watch?.frames?.value?.takeIf {
+                !debug() && it.scope == settingsScope() && it.scope == repository?.cacheScope?.value
+            }?.ui ?: GradeWatchUiState(),
         )
     }
 
@@ -298,7 +331,7 @@ internal class AcademicGradesCoordinator(
                 publishGradesState()
                 if (!sync || !stillCurrent()) return@launch
 
-                val fresh = repo.refreshAllGrades(ignore)
+                val fresh = watch?.refreshFromTab(scope, ignore) ?: repo.refreshAllGrades(ignore)
                 if (!stillCurrent()) return@launch
                 gradeBook = preserveLocalGrades(fresh)
                 gradesLiveSyncedScope = scope

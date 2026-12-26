@@ -44,6 +44,7 @@ struct AcademicTabView: View {
     @State private var showSettings = false
     @State private var showGradesScopePicker = false
     @State private var showGradesControls = false
+    @State private var showGradeWatchSheet = false
     @State private var isGradesSearchOpen = false
     @State private var queuedSelectedItem: SelectedRenderedItem?
     @State private var queuedCustomCourseEditor: CustomCourseEditorSelection?
@@ -165,6 +166,7 @@ struct AcademicTabView: View {
                         onOpenWeekPicker: { showWeekPicker = true },
                         onOpenGradesScopePicker: { showGradesScopePicker = true },
                         onOpenGradesControls: { showGradesControls = true },
+                        onOpenGradeWatch: { showGradeWatchSheet = true },
                         isGradesSearchOpen: isGradesSearchOpen,
                         onToggleGradesSearch: {
                             if isGradesSearchOpen {
@@ -447,6 +449,23 @@ struct AcademicTabView: View {
                         session.academicViewModel.onEvent(event: AcademicUiEventSetGradeFilterPreset(preset: .all))
                         session.academicViewModel.onEvent(event: AcademicUiEventSetGradeSortMode(mode: .termDesc))
                     }
+                )
+                .presentationDetents([.medium, .large])
+            }
+        }
+        .sheet(isPresented: $showGradeWatchSheet) {
+            if let currentContent = activeContent {
+                let gs = currentContent.gradesState
+                GradeWatchSheetView(
+                    watchState: gs.gradeWatch,
+                    isRefreshing: gs.isRefreshing || gs.isLoading,
+                    onUpdateSettings: { settings in
+                        session.academicViewModel.onEvent(event: AcademicUiEventUpdateGradeWatchSettings(settings: settings))
+                    },
+                    onCheckNow: {
+                        session.academicViewModel.onEvent(event: AcademicUiEventCheckGradeWatchNow.shared)
+                    },
+                    onOpenAuthSheet: onOpenAuthSheet
                 )
                 .presentationDetents([.medium, .large])
             }

@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.AcademicAlarms
 import com.ujsbox.app.AlarmIssue
 import com.ujsbox.app.R
+import com.ujsbox.app.widget.ExamCountdownWidgetReceiver
 import com.ujsbox.app.widget.TodayTimetableWidgetReceiver
 import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
@@ -546,23 +547,50 @@ internal fun TimetableSettingsSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (pinSupported) {
-                        FilledTonalButton(
-                            onClick = {
-                                val manager = AppWidgetManager.getInstance(context)
-                                val provider = ComponentName(context, TodayTimetableWidgetReceiver::class.java)
-                                val requested = runCatching {
-                                    manager.requestPinAppWidget(provider, null, null)
-                                }.getOrDefault(false)
-                                settingsFeedback = if (requested) {
-                                    "已向系统桌面发起添加请求。"
-                                } else {
-                                    "当前桌面不支持快捷添加，请长按桌面空白处选择「小组件 → UJS Box 课表」。"
-                                }
-                            },
-                            shape = UjsRadius.capsuleShape,
-                            modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("一键添加到桌面")
+                            FilledTonalButton(
+                                onClick = {
+                                    val manager = AppWidgetManager.getInstance(context)
+                                    val provider = ComponentName(context, TodayTimetableWidgetReceiver::class.java)
+                                    val requested = runCatching {
+                                        manager.requestPinAppWidget(provider, null, null)
+                                    }.getOrDefault(false)
+                                    settingsFeedback = if (requested) {
+                                        "已向系统桌面发起添加课表小组件请求。"
+                                    } else {
+                                        "当前桌面不支持快捷添加，请长按桌面空白处选择「小组件 → UJS Box 课表」。"
+                                    }
+                                },
+                                shape = UjsRadius.capsuleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                            ) {
+                                Text("添加课表组件")
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    val manager = AppWidgetManager.getInstance(context)
+                                    val provider = ComponentName(context, ExamCountdownWidgetReceiver::class.java)
+                                    val requested = runCatching {
+                                        manager.requestPinAppWidget(provider, null, null)
+                                    }.getOrDefault(false)
+                                    settingsFeedback = if (requested) {
+                                        "已向系统桌面发起添加考试倒计时小组件请求。"
+                                    } else {
+                                        "当前桌面不支持快捷添加，请长按桌面空白处选择「小组件 → UJS Box 考试倒计时」。"
+                                    }
+                                },
+                                shape = UjsRadius.capsuleShape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                            ) {
+                                Text("添加考试组件")
+                            }
                         }
                     }
                 }

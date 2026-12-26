@@ -247,7 +247,7 @@ internal object ZfAcademicParser {
             } else {
                 resolvedTermLabel
             }
-            val baseKey = listOf(courseId, termKeyPart, examNature, jxbId.ifBlank { score }).joinToString("|")
+            val baseKey = listOf(courseId, termKeyPart, examNature, jxbId).joinToString("|")
             GradeItem(
                 courseId = courseId,
                 courseName = title,

@@ -13,6 +13,108 @@ func formatGradesEvaluationTermsSummary(_ affectedTerms: [String]) -> String? {
     return "\(clean.prefix(2).joined(separator: "、")) 等 \(clean.count) 个学期"
 }
 
+struct GradeWatchSessionExpiredCardView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Namespace private var actionNamespace
+
+    let onOpenAuthSheet: () -> Void
+    let onOpenWatchSettings: () -> Void
+
+    private var actionLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: UjsSpacing.sm))
+            : AnyLayout(HStackLayout(spacing: UjsSpacing.sm))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+            HStack(alignment: .top, spacing: UjsSpacing.sm) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(UjsSemanticColors.dangerTint)
+                Text("出分提醒已暂停 · 教务会话已失效")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
+            Text("当前登录状态已过期，后台已停止检测新成绩。重新登录统一身份认证后将自动恢复出分提醒。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            UjsGlassContainer(spacing: UjsSpacing.sm) {
+                actionLayout {
+                    Button(action: onOpenAuthSheet) {
+                        Text("去重新登录")
+                            .font(.footnote.weight(.semibold))
+                            .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .ujsGlassButton(prominent: true)
+                    .ujsGlassEffectID("grade-watch-reauth", in: actionNamespace)
+
+                    Button(action: onOpenWatchSettings) {
+                        Text("提醒设置")
+                            .font(.footnote.weight(.medium))
+                            .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .ujsGlassButton(prominent: false)
+                    .ujsGlassEffectID("grade-watch-settings", in: actionNamespace)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(UjsSpacing.lg)
+        .background(
+            UjsSemanticColors.dangerTint.opacity(0.12),
+            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                .strokeBorder(UjsSemanticColors.dangerTint.opacity(0.28), lineWidth: 1)
+        }
+    }
+}
+
+struct NewGradesReleasedBannerView: View {
+    let recentNewGrades: [GradeReleaseItem]
+    let unseenCount: Int
+    let onAcknowledge: () -> Void
+
+    private var previewNames: String {
+        var seen = Set<String>()
+        return recentNewGrades
+            .map(\.courseName)
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+            .prefix(2)
+            .joined(separator: "、")
+    }
+
+    var body: some View {
+        HStack(spacing: UjsSpacing.md) {
+            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                Text("新出分 \(unseenCount) 门课程")
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                if !previewNames.isEmpty {
+                    Text(unseenCount > 2 ? "\(previewNames) 等已高亮标出" : "\(previewNames) 已高亮标出")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+            Button(action: onAcknowledge) {
+                Text("知道了")
+                    .font(.footnote.weight(.semibold))
+                    .frame(minHeight: UjsTouchTarget.minimum)
+            }
+            .ujsGlassButton(prominent: false)
+        }
+        .padding(UjsSpacing.lg)
+        .background(
+            Color.accentColor.opacity(0.12),
+            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+        )
+    }
+}
+
 struct GradeEvaluationNoticeCardView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Namespace private var actionNamespace
@@ -235,6 +337,7 @@ struct GradeRowCardView: View {
     let row: DisplayedGradeItem
     let isCustomGpaMode: Bool
     let showTermInRow: Bool
+    var isFocused: Bool = false
     let onToggleSelect: () -> Void
 
     var body: some View {
@@ -312,7 +415,7 @@ struct GradeRowCardView: View {
             in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
         )
         .overlay {
-            if isCustomGpaMode && row.isSelectedForCustomGpa {
+            if (isCustomGpaMode && row.isSelectedForCustomGpa) || row.isNewlyReleased || isFocused {
                 RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
                     .strokeBorder(Color.accentColor, lineWidth: 1)
             }
@@ -332,6 +435,9 @@ struct GradeRowCardView: View {
     private func buildTags() -> [(text: String, foreground: Color, background: Color)] {
         let grade = row.item
         var result: [(String, Color, Color)] = []
+        if row.isNewlyReleased {
+            result.append(("新出分", Color.accentColor, Color.accentColor.opacity(0.16)))
+        }
         if !grade.courseNature.isEmpty {
             result.append((grade.courseNature, .secondary, UjsSemanticColors.surfaceTertiary))
         }

@@ -12,6 +12,8 @@ struct CourseLiveActivityAttributes: ActivityAttributes, Sendable {
         var timeRangeText: String? = nil
         var staggerBadge: String? = nil
         var transitionHint: String? = nil
+        var isExam: Bool = false
+        var seatNumber: String? = nil
     }
 
     var courseId: String
