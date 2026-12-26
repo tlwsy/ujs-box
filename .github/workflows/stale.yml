@@ -21,7 +21,7 @@ jobs:
           days-before-close: 14
           stale-issue-label: stale
           stale-pr-label: stale
-          exempt-issue-labels: pinned,roadmap
+          exempt-issue-labels: pinned,roadmap,priority: P0,priority: P1
           exempt-pr-labels: pinned,roadmap
           remove-stale-when-updated: true
           stale-issue-message: 这个 Issue 已有 60 天没有新动态了。如果仍需跟进，欢迎留言。再过 14 天没有新动态，我们会自动关闭它。

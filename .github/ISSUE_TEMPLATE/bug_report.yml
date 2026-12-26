@@ -20,6 +20,18 @@ body:
     id: platform
     attributes: {label: 平台, options: [Android, iOS, 双端]}
     validations: {required: true}
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 影响程度 / 紧急度（可选）
+      description: 可按实际影响选择，留空或选「待评估」将由自动化与维护者共同定级
+      options:
+        - 不确定 / 待评估
+        - P0 · 严重阻断 / 资金或账号安全 / 启动即闪退
+        - P1 · 核心功能无法使用 / 明显故障
+        - P2 · 局部异常或有替代方案
+        - P3 · 轻微问题 / 界面细节
+    validations: {required: false}
   - type: input
     id: version
     attributes:

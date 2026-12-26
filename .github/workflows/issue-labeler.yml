@@ -2,7 +2,7 @@ name: Issue Labeler
 
 on:
   issues:
-    types: [opened]
+    types: [opened, edited]
 
 permissions: {}
 
@@ -16,6 +16,9 @@ jobs:
         with:
           script: |
             const issue = context.payload.issue
+            const action = context.payload.action
+            const title = issue.title ?? ''
+            const body = issue.body ?? ''
             const rules = {
               'area: academic': /教务|课表|选课|考试|成绩|绩点|出分|\bacademic\b/i,
               'area: pangguai': /胖乖|洗衣|烘干|\bpangguai\b/i,
@@ -33,9 +36,36 @@ jobs:
               'enhancement': /新功能|功能建议|新增|优化|改进|增强|\b(?:feat|feature|enhancement)\b/i,
             }
             const existing = new Set(issue.labels.map(label => label.name))
-            const labels = Object.keys(rules).filter(name =>
-              !existing.has(name) && rules[name].test(issue.title)
-            )
+            const labels = action === 'opened'
+              ? Object.keys(rules).filter(name => !existing.has(name) && rules[name].test(title))
+              : []
+            const effective = new Set([...existing, ...labels])
+            const hasPriority = [...existing].some(name => name.startsWith('priority: '))
+            if (!hasPriority) {
+              const explicit =
+                body.match(/###\s*影响程度[^\r\n]*\r?\n+\s*(P[0-3])\b/i)?.[1] ??
+                title.match(/(?:^|\s)\[(P[0-3])\]/i)?.[1] ??
+                `${title}\n${body}`.match(/(?:^|[\r\n\s（(])(?:priority|优先级)\s*[:：=]\s*(P[0-3])\b/i)?.[1]
+              let priority = explicit ? `priority: ${explicit.toUpperCase()}` : null
+              if (!priority && action === 'opened') {
+                const isBug = effective.has('bug')
+                const isReleaseOrCi = effective.has('release') || effective.has('area: ci')
+                const isLowType = effective.has('refactor') || effective.has('area: docs') ||
+                  effective.has('documentation') || effective.has('enhancement') || effective.has('ux')
+                if (isBug && /资金丢失|重复扣费|误扣费|凭据泄露|密码泄露|启动闪退|启动崩溃|无法启动|数据丢失/i.test(title)) {
+                  priority = 'priority: P0'
+                } else if (isBug && /闪退|崩溃|死锁|卡死|竞态|防重放|安全|越权|SSL|证书|无法登录|掉线|扣费|结算|控水|\b(?:crash|anr|deadlock|race|security)\b/i.test(title)) {
+                  priority = 'priority: P1'
+                } else if (isBug || isReleaseOrCi) {
+                  priority = 'priority: P2'
+                } else if (isLowType) {
+                  priority = 'priority: P3'
+                }
+              }
+              if (priority) {
+                labels.push(priority)
+              }
+            }
             if (labels.length) {
               await github.rest.issues.addLabels({
                 ...context.repo, issue_number: issue.number, labels
