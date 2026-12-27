@@ -23,6 +23,8 @@ final class UjsSession {
     var paths: [AppTab: [ServiceRoute]] = [:]
     // Only a direct tap on Today's scanner menu may request camera presentation.
     var requestedScanner: ServiceRoute?
+    var showUnifiedScanner: Bool = false
+    var pendingLoginPromptService: ServiceRoute?
     var pendingReauthFromDeepLink: Bool = false
     var visibleService: ServiceRoute? { paths[selectedTab]?.last }
     @ObservationIgnored var registeredTabs: [RootTabRegistration]
@@ -122,6 +124,12 @@ final class UjsSession {
             PangguaiAlipayBridge.shared.handleOpenURL(url)
             return
         }
+        if host == "scan" {
+            requestedScanner = nil
+            pendingLoginPromptService = nil
+            showUnifiedScanner = true
+            return
+        }
         if let tab = RootTabRegistration.resolve(host: host, in: activeTabs) {
             open(tab, in: activeTabs)
             if tab == .academic,
@@ -161,12 +169,31 @@ final class UjsSession {
         }
     }
 
+    func openUnifiedScanner() {
+        showUnifiedScanner = true
+    }
+
+    func openServiceFromScan(_ route: ServiceRoute, needsLoginPrompt: Bool) {
+        cleanupBeforeNavigating(to: selectedTab, route: route)
+        pendingLoginPromptService = needsLoginPrompt ? route : nil
+        paths[selectedTab] = [route]
+    }
+
     func open(_ tab: AppTab, route: ServiceRoute? = nil, in tabs: [RootTabRegistration]? = nil) {
         let activeTabs = tabs ?? registeredTabs
         // Replace only the target stack. Repeated widget taps must not stack duplicate screens.
+        cleanupBeforeNavigating(to: tab, route: route)
+        paths[tab] = route.map { [$0] } ?? []
+        selectedTab = tab
+        activeTabs.first { $0.id == tab }?.onOpen(self, route)
+    }
+
+    private func cleanupBeforeNavigating(to tab: AppTab, route: ServiceRoute?) {
         pendingHighlightTask?.cancel()
         pendingHighlightTask = nil
         requestedScanner = nil
+        showUnifiedScanner = false
+        pendingLoginPromptService = nil
         portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
         let leavingBath = (paths[tab]?.contains(.bath) == true || visibleService == .bath) && route != .bath
         if route != .card {
@@ -175,9 +202,6 @@ final class UjsSession {
         if leavingBath {
             bathViewModel.onEvent(event: BathUiEventCancelDryerCode.shared)
         }
-        paths[tab] = route.map { [$0] } ?? []
-        selectedTab = tab
-        activeTabs.first { $0.id == tab }?.onOpen(self, route)
     }
 
     func isCardAuthPlanSettled(_ plan: CardWebAuthPlan) -> Bool {

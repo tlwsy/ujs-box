@@ -2,18 +2,10 @@ package com.ujsbox.app.ui
 
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.lifecycle.ViewModel
@@ -68,7 +60,7 @@ internal class RootTabScope(
 internal val rootTabs = listOf(
     RootTab(
         "today", R.string.tab_today, R.drawable.ic_dashboard,
-        actions = { navigation -> TodayScanMenu(navigation::scan) },
+        actions = { navigation -> UnifiedScanAction(navigation::openUnifiedScanner) },
     ) {
         val campusAuthViewModel = viewModel<CampusAuthViewModel>()
         TodayDashboardScreen(
@@ -108,6 +100,7 @@ internal val rootTabs = listOf(
         SERVICES_TAB_ID, R.string.tab_services, R.drawable.ic_apps,
         aliases = setOf("portal"),
         onDeepLink = { it.clearServiceSearch() },
+        actions = { navigation -> UnifiedScanAction(navigation::openUnifiedScanner) },
     ) {
         ServicesHubScreen(
             hub = viewModel<CampusHubViewModel>(),
@@ -141,23 +134,8 @@ internal val rootTabs = listOf(
 )
 
 @Composable
-private fun TodayScanMenu(onSelect: (ServicePage) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        IconButton(onClick = { expanded = true }, modifier = Modifier.size(UjsTouchTarget.minimum)) {
-            Icon(painterResource(R.drawable.ic_qr_code_scanner), "扫一扫")
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                text = { Text("扫码绑定饮水机") },
-                leadingIcon = { Icon(painterResource(R.drawable.ic_water_drop), null) },
-                onClick = { expanded = false; onSelect(ServicePage.WATER) },
-            )
-            DropdownMenuItem(
-                text = { Text("扫码添加洗衣机") },
-                leadingIcon = { Icon(painterResource(R.drawable.ic_local_laundry_service), null) },
-                onClick = { expanded = false; onSelect(ServicePage.LAUNDRY) },
-            )
-        }
+private fun UnifiedScanAction(onOpenScanner: () -> Unit) {
+    IconButton(onClick = onOpenScanner, modifier = Modifier.size(UjsTouchTarget.minimum)) {
+        Icon(painterResource(R.drawable.ic_qr_code_scanner), "扫一扫")
     }
 }

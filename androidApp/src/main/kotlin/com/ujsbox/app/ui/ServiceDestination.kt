@@ -41,6 +41,8 @@ internal fun ServiceDestination(
         ServicePage.WATER -> QuzhiWaterPane(
             viewModel = models.viewModel<QuzhiViewModel>(),
             scanOnEntry = navigation.requestedScanner == ServicePage.WATER,
+            promptLoginOnEntry = navigation.pendingLoginPromptPage == ServicePage.WATER,
+            onLoginPromptConsumed = navigation::consumeLoginPrompt,
         ) {
             navigation.consumeScan()
         }
@@ -54,6 +56,8 @@ internal fun ServiceDestination(
                 PangguaiLaundryPane(
                     viewModel = models.viewModel<PangguaiViewModel>(),
                     scanOnEntry = navigation.requestedScanner == ServicePage.LAUNDRY,
+                    promptLoginOnEntry = navigation.pendingLoginPromptPage == ServicePage.LAUNDRY,
+                    onLoginPromptConsumed = navigation::consumeLoginPrompt,
                 ) {
                     navigation.consumeScan()
                 }

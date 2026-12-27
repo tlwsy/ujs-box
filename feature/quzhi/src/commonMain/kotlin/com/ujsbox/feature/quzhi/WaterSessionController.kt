@@ -73,10 +73,39 @@ class WaterSessionController(
     private val results = MutableStateFlow(emptyList<BleAdvertisement>())
     internal val bleScanResults = results.asStateFlow()
     private var scanJob: Job? = null
-    private fun idle() = WaterSessionUiState.Idle(accounts?.devices().orEmpty())
+    private var pendingScanMac: String? = null
+
+    private fun clearFocus() {
+        val current = screen.value as? WaterSessionUiState.Idle ?: return
+        if (current.focusedDevice != null) screen.value = current.copy(focusedDevice = null)
+    }
+
+    private fun idle(): WaterSessionUiState.Idle {
+        val devices = accounts?.devices().orEmpty()
+        val focusedId = (screen.value as? WaterSessionUiState.Idle)?.focusedDevice?.deviceId
+        return WaterSessionUiState.Idle(devices, devices.firstOrNull { it.deviceId == focusedId })
+    }
+
+    // Called only under the order lock. QR payloads never enter the session journal.
+    private suspend fun focusScan(repository: QuzhiAccountRepository, mac: String) {
+        if (session != null || entry.availability.value != ModuleAvailability.Active) return
+        val device = repository.boundDevice(mac) ?: run {
+            screen.value = WaterSessionUiState.Idle(repository.devices(), isResolvingScan = true)
+            repository.lookup(mac)
+        }
+        screen.value = WaterSessionUiState.Idle(repository.devices(), focusedDevice = device)
+        account.value = QuzhiAccountState.SignedIn(balanceText)
+    }
     init { scope.launch { perform(WaterSessionUiEvent.Reconcile, restoring = true) } }
 
     internal fun dispatch(event: WaterSessionUiEvent) {
+        // A scan during a suspended start/stop must not queue behind it and dismiss its receipt.
+        if (event is WaterSessionUiEvent.BindDeviceByQr) when (screen.value) {
+            is WaterSessionUiState.Starting, is WaterSessionUiState.Dispensing,
+            is WaterSessionUiState.StoppingConfirming, is WaterSessionUiState.ReconcilingUnsettled,
+            is WaterSessionUiState.BlePermissionNeeded -> return
+            else -> Unit
+        }
         if (event.interruptsPolling) polling.value?.cancel()
         scope.launch { perform(event) }
     }
@@ -104,6 +133,7 @@ class WaterSessionController(
             val previous = session
             val active = previous?.takeUnless { it.phase == WaterPhase.SETTLED }
             when (event) {
+                WaterSessionUiEvent.ClearFocusedDevice -> clearFocus()
                 is WaterSessionUiEvent.RequestSmsCode, is WaterSessionUiEvent.LoginWithSms,
                 is WaterSessionUiEvent.Login, WaterSessionUiEvent.SignOut, WaterSessionUiEvent.RefreshAccount,
                 is WaterSessionUiEvent.LookupDeviceByMac, is WaterSessionUiEvent.BindDeviceByQr, is WaterSessionUiEvent.RemoveSavedDevice -> {
@@ -122,8 +152,14 @@ class WaterSessionController(
                                 if (previous?.phase == WaterPhase.SETTLED && cache.read(StorageNamespace.QUZHI,"water-session") == null) session = null
                                 balanceText = null
                                 account.value = QuzhiAccountState.SignedIn()
+                                pendingScanMac?.let { mac ->
+                                    pendingScanMac = null
+                                    focusScan(accounts, mac)
+                                    return@withLock
+                                }
                             }
                             WaterSessionUiEvent.SignOut -> {
+                                pendingScanMac = null
                                 if (active != null) throw VendorError(DomainError.Unknown("订单尚未结算，请先核对订单后再退出"))
                                 accounts.signOut(); balanceText = null; session = null; account.value = QuzhiAccountState.SignedOut
                                 scanJob?.cancelAndJoin(); results.value = emptyList()
@@ -133,18 +169,36 @@ class WaterSessionController(
                                 balanceText = if (signedIn) accounts.balance() else null
                                 account.value = if (signedIn) QuzhiAccountState.SignedIn(balanceText) else QuzhiAccountState.SignedOut
                             }
-                            is WaterSessionUiEvent.LookupDeviceByMac, is WaterSessionUiEvent.BindDeviceByQr -> {
-                                val mac = if (event is WaterSessionUiEvent.LookupDeviceByMac) event.macAddress
-                                    else QuzhiQrParser.extractMac((event as WaterSessionUiEvent.BindDeviceByQr).qrContent)
-                                        ?: throw VendorError(DomainError.ParseFailure("未识别到有效的趣智饮水机二维码，请扫描机身水控二维码"))
-                                accounts.lookup(mac)
+                            is WaterSessionUiEvent.LookupDeviceByMac -> {
+                                accounts.lookup(event.macAddress)
                                 account.value = QuzhiAccountState.SignedIn(balanceText)
+                            }
+                            is WaterSessionUiEvent.BindDeviceByQr -> {
+                                if (active != null || entry.availability.value != ModuleAvailability.Active) return@withLock
+                                pendingScanMac = null
+                                val mac = QuzhiQrParser.extractMac(event.qrContent)
+                                    ?: throw VendorError(DomainError.ParseFailure("未识别到有效的趣智饮水机二维码，请扫描机身水控二维码"))
+                                if (previous?.phase == WaterPhase.SETTLED) {
+                                    cache.write(quzhi, "water-session", "null")
+                                    session = null
+                                }
+                                if (accounts.session() == null) {
+                                    pendingScanMac = mac
+                                    account.value = QuzhiAccountState.SignedOut
+                                } else {
+                                    focusScan(accounts, mac)
+                                    return@withLock
+                                }
                             }
                             is WaterSessionUiEvent.RemoveSavedDevice -> if (event.deviceId != active?.deviceId) accounts.remove(event.deviceId)
                         }
                         if (session == null) screen.value = idle()
                     } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (failure: Exception) { account.value = QuzhiAccountState.Error((failure as? VendorError)?.reason ?: DomainError.Unknown("趣智账号操作失败，请重试")) }
+                    catch (failure: Exception) {
+                        if ((screen.value as? WaterSessionUiState.Idle)?.isResolvingScan == true) screen.value = idle()
+                        if (event is WaterSessionUiEvent.BindDeviceByQr) clearFocus()
+                        account.value = QuzhiAccountState.Error((failure as? VendorError)?.reason ?: DomainError.Unknown("趣智账号操作失败，请重试"))
+                    }
                 }
                 WaterSessionUiEvent.DismissSettled -> if (previous?.phase == WaterPhase.SETTLED) {
                     cache.write(StorageNamespace.QUZHI,"water-session","null"); session = null; screen.value = idle()
@@ -168,7 +222,10 @@ class WaterSessionController(
                     }
                 }
                 is WaterSessionUiEvent.Start -> {
-                    if (active != null || entry.availability.value != ModuleAvailability.Active || event.deviceId.isBlank()) return@withLock
+                    if (active != null || entry.availability.value != ModuleAvailability.Active || event.deviceId.isBlank()) {
+                        clearFocus()
+                        return@withLock
+                    }
                     val device = accounts?.devices()?.find { it.deviceId == event.deviceId }
                     if (accounts != null && (accounts.session() == null || device == null)) {
                         screen.value = WaterSessionUiState.Error(DomainError.Unknown("请先登录并绑定设备")); return@withLock

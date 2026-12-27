@@ -50,6 +50,7 @@ class PlatformDependencies(
 internal expect fun createPlatformBleClient(network: NetworkPlatformContext): BleClient
 
 class AppContainer(platformDependencies: PlatformDependencies) {
+    val scanRouter: ScanRouter = defaultScanRouter()
     val diagnosticLogStore = DiagnosticLogStore()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val schoolCookies = SecureCookiesStorage(platformDependencies.secureStorage, StorageNamespace.SCHOOL_AUTH,

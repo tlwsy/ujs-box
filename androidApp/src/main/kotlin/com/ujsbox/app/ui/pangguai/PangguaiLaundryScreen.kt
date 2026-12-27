@@ -46,6 +46,8 @@ internal fun PangguaiLaundryPane(
     viewModel: PangguaiViewModel,
     scanOnEntry: Boolean,
     reminderAlarms: PangguaiAlarms? = null,
+    promptLoginOnEntry: Boolean = false,
+    onLoginPromptConsumed: () -> Unit = {},
     onScanConsumed: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -59,6 +61,14 @@ internal fun PangguaiLaundryPane(
             onScanConsumed()
             showQrScanner = canScan
             if (state is PangguaiUiState.Content && !canScan) showSmsLoginSheet = true
+        }
+    }
+    LaunchedEffect(promptLoginOnEntry, authState, state) {
+        if (promptLoginOnEntry && state !is PangguaiUiState.Maintenance) {
+            onLoginPromptConsumed()
+            if (authState !is PangguaiAuthState.SignedIn) {
+                showSmsLoginSheet = true
+            }
         }
     }
 
@@ -164,8 +174,7 @@ internal fun PangguaiLaundryPane(
 
     if (showQrScanner && canScan) {
         QrScannerDialog(
-            title = "识别胖乖生活设备",
-            hint = "对准洗衣机、吹风机等设备的机身二维码，每次扫一台。",
+            title = "扫一扫",
             onScanned = { rawContent ->
                 showQrScanner = false
                 viewModel.onEvent(PangguaiUiEvent.BindDeviceByQr(rawContent))

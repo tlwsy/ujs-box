@@ -20,6 +20,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.AndroidCrashReporter
 import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.design.UjsRadius
+import com.ujsbox.app.ui.scan.UnifiedScanPresentation
+import com.ujsbox.app.ui.scan.UnifiedScanTimetableSheet
+import com.ujsbox.app.ui.scan.UnifiedScanUnknownSheet
+import com.ujsbox.app.ui.scan.dispatchUnifiedScan
 import com.ujsbox.core.common.CrashReport
 import com.ujsbox.feature.academic.AcademicTab
 import com.ujsbox.feature.academic.AcademicUiEvent
@@ -67,8 +71,25 @@ internal fun UjsBoxRootScreen(
     var showDevSheet by remember { mutableStateOf(false) }
     var showAuthSheet by remember { mutableStateOf(false) }
     var inspectedCrash by remember { mutableStateOf<CrashReport?>(null) }
+    var scanPresentation by remember { mutableStateOf<UnifiedScanPresentation?>(null) }
+    var pendingTimetableImport by remember { mutableStateOf<Pair<String, String?>?>(null) }
     val pendingCrash = crashReporter?.unacknowledgedCrash?.collectAsStateWithLifecycle()?.value
     val onLogin = { showAuthSheet = true }
+
+    LaunchedEffect(pendingTimetableImport) {
+        val (shareCode, nicknameOverride) = pendingTimetableImport ?: return@LaunchedEffect
+        val academicVm = models.viewModel<AcademicViewModel>()
+        withTimeoutOrNull(4_000L) {
+            academicVm.state.first { it !is AcademicUiState.Loading }
+        }
+        academicVm.onEvent(
+            AcademicUiEvent.ImportFriendTimetable(
+                shareCode = shareCode,
+                nicknameOverride = nicknameOverride,
+            )
+        )
+        pendingTimetableImport = null
+    }
 
     fun setPanelVisible(enabled: Boolean) {
         developerModeEnabled = enabled
@@ -77,6 +98,13 @@ internal fun UjsBoxRootScreen(
     }
 
     LaunchedEffect(initialRouteHost, academicDeepLink, routeNonce) {
+        if (initialRouteHost == "scan") {
+            showDevSheet = false
+            showAuthSheet = false
+            scanPresentation = null
+            navigation.openUnifiedScanner()
+            return@LaunchedEffect
+        }
         val route = initialRouteHost?.let { resolveRootRoute(it, tabs) } ?: return@LaunchedEffect
         navigation.openRoute(route, access.canViewRecords)
         showDevSheet = false
@@ -120,6 +148,50 @@ internal fun UjsBoxRootScreen(
                 selectedTab.content(scope)
             }
         }
+    }
+
+    if (navigation.showUnifiedScanner) {
+        QrScannerDialog(
+            title = "扫一扫",
+            onScanned = { rawContent ->
+                dispatchUnifiedScan(
+                    rawContent = rawContent,
+                    context = context,
+                    models = models,
+                    navigation = navigation,
+                    canViewRecords = access.canViewRecords,
+                    onPresent = { scanPresentation = it },
+                )
+            },
+            onDismiss = navigation::dismissUnifiedScanner,
+        )
+    }
+
+    when (val presentation = scanPresentation) {
+        is UnifiedScanPresentation.UnknownResult -> UnifiedScanUnknownSheet(
+            route = presentation.route,
+            onRescan = {
+                scanPresentation = null
+                navigation.openUnifiedScanner()
+            },
+            onDismiss = { scanPresentation = null },
+        )
+        is UnifiedScanPresentation.TimetableImport -> UnifiedScanTimetableSheet(
+            route = presentation.route,
+            requiresLogin = !access.hasLocalCampusScope,
+            onLogin = {
+                scanPresentation = null
+                showAuthSheet = true
+            },
+            onImport = { nicknameOverride ->
+                scanPresentation = null
+                navigation.closePage(access.canViewRecords)
+                navigation.openAcademic(AcademicTab.TIMETABLE)
+                pendingTimetableImport = presentation.route.rawContent to nicknameOverride
+            },
+            onDismiss = { scanPresentation = null },
+        )
+        null -> Unit
     }
 
     if (showAuthSheet) {

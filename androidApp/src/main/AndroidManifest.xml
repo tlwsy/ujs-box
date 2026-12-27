@@ -21,6 +21,7 @@
 
     <queries>
         <package android:name="com.eg.android.AlipayGphone" />
+        <package android:name="com.sankuai.meituan" />
     </queries>
 
     <application
@@ -142,6 +143,7 @@
                 <data android:scheme="ujsbox" android:host="parcel" />
                 <data android:scheme="ujsbox" android:host="bus" />
                 <data android:scheme="ujsbox" android:host="study" />
+                <data android:scheme="ujsbox" android:host="scan" />
                 <data android:scheme="ujsbox" android:host="me" />
             </intent-filter>
         </activity>

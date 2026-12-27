@@ -114,6 +114,12 @@ struct PangguaiSectionView: View {
                 if sheet == .login, case .signedIn = onEnum(of: next) { sheet = nil }
             }
         }
+        .onChange(of: session.pendingLoginPromptService, initial: true) { _, target in
+            guard target == .laundry else { return }
+            session.pendingLoginPromptService = nil
+            if let uiState, case .maintenance = onEnum(of: uiState) { return }
+            if !signedIn { sheet = .login }
+        }
         .onChange(of: presentedSheet != nil || scannerActive, initial: true) { _, presented in
             if presented { dashboard.laundrySheets.insert(tab) }
             else { dashboard.laundrySheets.remove(tab) }
@@ -157,10 +163,7 @@ struct PangguaiSectionView: View {
             }
         }
         .fullScreenCover(isPresented: $showQrScanner, onDismiss: { waitingForScannerDismiss = false }) {
-            UjsQrScannerSheetView(
-                title: "添加胖乖生活设备",
-                hint: "对准机身二维码即可识别添加设备。"
-            ) { rawContent in
+            UjsQrScannerSheetView(title: "扫一扫") { rawContent in
                 guard showQrScanner else { return }
                 viewModel.onEvent(event: PangguaiUiEventBindDeviceByQr(qrContent: rawContent))
             }

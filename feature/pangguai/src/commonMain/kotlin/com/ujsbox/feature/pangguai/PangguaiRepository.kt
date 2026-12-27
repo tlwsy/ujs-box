@@ -34,6 +34,7 @@ class PangguaiRepository internal constructor(
     private var lastRefresh = 0L
     private var revision = 0L
     private var restored = false
+    private var pendingScan: String? = null
     private var offline = false
     private var balanceFailure: DomainError? = null
     private var notice: String? = null
@@ -73,6 +74,8 @@ class PangguaiRepository internal constructor(
             return
         }
         handleLocal(event)
+        // Like a direct scan, a resumed scan must release the repository lock before loading modes.
+        if (event is PangguaiUiEvent.VerifySmsLogin && active()) loadPendingCatalog()
     }
 
     internal suspend fun loadPendingCatalog() = orderCoordinator.loadPendingCatalog()
@@ -125,6 +128,7 @@ class PangguaiRepository internal constructor(
             ) return@withLock
             when (event) {
                 PangguaiUiEvent.SignOut -> {
+                    pendingScan = null
                     // A pending merchant order outlives the login. Never let logout cause a duplicate.
                     store.deleteAccount()
                     reset()
@@ -139,6 +143,10 @@ class PangguaiRepository internal constructor(
                     reset()
                     store.writeAccount(newAccount)
                     refresh(newAccount)
+                    pendingScan?.let { raw ->
+                        pendingScan = null
+                        if (orderCoordinator.visible == null) bindDevice(raw)
+                    }
                 }
                 PangguaiUiEvent.Refresh -> store.readAccount()?.let { refresh(it) } ?: run {
                     reset()
@@ -316,9 +324,14 @@ class PangguaiRepository internal constructor(
         handoff = null
         orderCoordinator.catalog = null
         val account = store.readAccount() ?: run {
+            pendingScan = raw.takeIf { it.length <= 2048 }
             auth.value = PangguaiAuthState.Error(DomainError.AuthExpired("请先短信登录胖乖账号"))
             return
         }
+        pendingScan = null
+        restore(account)
+        auth.value = PangguaiAuthState.SignedIn
+        if (orderCoordinator.visible != null) return publish()
         val key = PangguaiQrParser.scanKey(raw)
         if (key != null) {
             val known = store.saved.firstOrNull { it.scanKey == key }

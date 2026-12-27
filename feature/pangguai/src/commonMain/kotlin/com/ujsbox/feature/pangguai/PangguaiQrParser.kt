@@ -1,5 +1,7 @@
 package com.ujsbox.feature.pangguai
 
+import io.ktor.http.URLDecodeException
+import io.ktor.http.URLParserException
 import io.ktor.http.Url
 import io.ktor.http.decodeURLPart
 import io.ktor.http.encodeURLParameter
@@ -9,7 +11,16 @@ object PangguaiQrParser {
     private val identifier = Regex("[0-9A-Za-z_-]{1,64}")
     private val parameters = listOf("goodsId", "goods_id", "deviceId", "equipmentId", "id")
     private val uuid = Regex("[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
-    private val vendorUrl = Regex("https?://(?:[a-z0-9-]+\\.)*qiekj\\.com/[^\\s#\\\\]*", RegexOption.IGNORE_CASE)
+    private val vendorUrl = Regex(
+        """https?://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*qiekj\.com/[^\s#\\]*""", RegexOption.IGNORE_CASE,
+    )
+
+    // Bare sticker numbers are meaningful only in the dedicated device flow.
+    fun isUnifiedQr(raw: String): Boolean {
+        val value = raw.trim()
+        if (!value.startsWith("http://", true) && !value.startsWith("https://", true)) return false
+        return scanKey(value) != null || extractGoodsId(value)?.let(::isDeviceId) == true
+    }
 
     // /skip is not a goods ID. No network access or persistence of the scanned URL.
     internal fun scanKey(raw: String): String? {
@@ -54,11 +65,17 @@ object PangguaiQrParser {
             url.encodedPath.split('/').zipWithNext().firstNotNullOfOrNull { (kind, id) ->
                 if (kind == "goods" || kind == "device") id.decodeURLPart().takeIf(identifier::matches) else null
             }
-        } catch (_: IllegalArgumentException) { null }
+        } catch (_: URLDecodeException) { null }
+        catch (_: IllegalArgumentException) { null }
     }
 
     private fun parseUrl(value: String): Url? {
-        if (value.length > 2048 || !vendorUrl.matches(value)) return null
-        return try { Url(value) } catch (_: IllegalArgumentException) { null }
+        if (value.length > 2048 || value.substringAfter("://").substringBefore('/').length > 253 ||
+            value.any { it.isWhitespace() || it.isISOControl() } || !vendorUrl.matches(value)) return null
+        // Query decoding is lazy, so force it inside the parser's error boundary.
+        return try { Url(value).also { it.parameters } }
+        catch (_: URLParserException) { null }
+        catch (_: URLDecodeException) { null }
+        catch (_: IllegalArgumentException) { null }
     }
 }

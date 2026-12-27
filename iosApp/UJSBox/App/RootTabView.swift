@@ -22,6 +22,9 @@ struct RootTabView: View {
     @State private var hubState: CampusHubState?
     @State private var showDiagnosticsSheet = false
     @State private var showAuthSheet = false
+    @State private var scanPresentation: ScanPresentation?
+    @State private var pendingScannedRaw: String?
+    @State private var pendingTimetableImportTask: Task<Void, Never>?
     @State private var alertCrash: CrashReport?
     @State private var inspectedCrash: CrashReport?
     @State private var hasObservedCacheScope = false
@@ -63,7 +66,7 @@ struct RootTabView: View {
             campusScope: $previousCacheScope
         ))
         .modifier(PortalPresenter())
-        .modifier(DashboardSubscriptions(dashboard: dashboard, covered: showAuthSheet || showDiagnosticsSheet))
+        .modifier(DashboardSubscriptions(dashboard: dashboard, covered: showAuthSheet || showDiagnosticsSheet || session.showUnifiedScanner))
         .task {
             for await state in session.container.campusSessionClient.sessionState {
                 guard !Task.isCancelled else { return }
@@ -110,6 +113,8 @@ struct RootTabView: View {
             }
         }
         .onDisappear {
+            pendingTimetableImportTask?.cancel()
+            pendingTimetableImportTask = nil
             session.busViewModel.onEvent(event: BusUiEventSetTrackingVisible(visible: false))
             session.campusAuthViewModel.setForeground(active: false)
         }
@@ -135,6 +140,49 @@ struct RootTabView: View {
                         modifiedSince: .distantPast
                     )
                 }
+            }
+        }
+        .onChange(of: session.showUnifiedScanner) { _, presented in
+            if presented {
+                pendingScannedRaw = nil
+            }
+        }
+        .fullScreenCover(
+            isPresented: $bindableSession.showUnifiedScanner,
+            onDismiss: {
+                if let raw = pendingScannedRaw {
+                    pendingScannedRaw = nil
+                    ScanCoordinator.dispatch(
+                        rawContent: raw,
+                        session: session,
+                        onPresent: { scanPresentation = $0 }
+                    )
+                }
+            }
+        ) {
+            UjsQrScannerSheetView(title: "扫一扫") { rawContent in
+                guard session.showUnifiedScanner else { return }
+                pendingScannedRaw = rawContent
+            }
+        }
+        .sheet(item: $scanPresentation) { presentation in
+            switch presentation {
+            case .unknown(let item):
+                ScanUnknownSheetView(item: item) {
+                    session.openUnifiedScanner()
+                }
+            case .timetable(let item):
+                ScanTimetableImportSheetView(
+                    item: item,
+                    requiresLogin: previousCacheScope == nil,
+                    onLogin: {
+                        showAuthSheet = true
+                    },
+                    onImport: { nicknameOverride in
+                        session.open(.academic)
+                        scheduleTimetableImport(shareCode: item.rawContent, nicknameOverride: nicknameOverride)
+                    }
+                )
             }
         }
         .sheet(isPresented: $showAuthSheet) {
@@ -203,6 +251,26 @@ struct RootTabView: View {
                 .environment(session)
         }
         #endif
+    }
+
+    private func scheduleTimetableImport(shareCode: String, nicknameOverride: String?) {
+        pendingTimetableImportTask?.cancel()
+        let vm = session.academicViewModel
+        pendingTimetableImportTask = Task { @MainActor in
+            let deadline = Date().addingTimeInterval(4.0)
+            while !Task.isCancelled && Date() < deadline {
+                if case .loading = onEnum(of: vm.state.value) {
+                    try? await Task.sleep(for: .milliseconds(100))
+                } else {
+                    break
+                }
+            }
+            guard !Task.isCancelled else { return }
+            vm.onEvent(event: AcademicUiEventImportFriendTimetable(
+                shareCode: shareCode,
+                nicknameOverride: nicknameOverride
+            ))
+        }
     }
 
     private func syncRegisteredTabs() {

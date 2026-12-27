@@ -37,9 +37,8 @@ struct TodayDashboardView: View {
                             Label("自定义今日页", systemImage: "slider.horizontal.3")
                         }
                     }
-                    Menu {
-                        Button("扫码绑定饮水机", systemImage: "drop") { scan(.water) }
-                        Button("扫码添加洗衣机", systemImage: "washer") { scan(.laundry) }
+                    Button {
+                        session.openUnifiedScanner()
                     } label: {
                         Label("扫一扫", systemImage: "qrcode.viewfinder")
                     }
@@ -127,11 +126,6 @@ struct TodayDashboardView: View {
         }
         .background(UjsSemanticColors.surfaceGrouped)
         .refreshable { await refreshDashboard() }
-    }
-
-    private func scan(_ route: UjsSession.ServiceRoute) {
-        session.requestedScanner = route
-        session.paths[.today] = [route]
     }
 
     private var header: some View {

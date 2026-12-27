@@ -30,7 +30,13 @@ internal val WaterRecoveryReason?.allowsUnmatchedArchive: Boolean
 
 sealed interface WaterSessionUiState {
     data object Loading : WaterSessionUiState
-    data class Idle(val devices: List<WaterDeviceSummary>) : WaterSessionUiState
+    data class Idle(
+        val devices: List<WaterDeviceSummary>,
+        val focusedDevice: WaterDeviceSummary? = null,
+        val isResolvingScan: Boolean = false,
+    ) : WaterSessionUiState {
+        constructor(devices: List<WaterDeviceSummary>) : this(devices, null, false)
+    }
     data class Starting(val session: WaterSessionSnapshot) : WaterSessionUiState
     data class Dispensing(val session: WaterSessionSnapshot) : WaterSessionUiState
     data class StoppingConfirming(val session: WaterSessionSnapshot) : WaterSessionUiState
@@ -60,6 +66,7 @@ sealed interface WaterSessionUiEvent {
     data object SignOut : WaterSessionUiEvent
     data object RefreshAccount : WaterSessionUiEvent
     data class BindDeviceByQr(val qrContent: String) : WaterSessionUiEvent { override fun toString() = "BindDeviceByQr([redacted])" }
+    data object ClearFocusedDevice : WaterSessionUiEvent
     data class LookupDeviceByMac(val macAddress: String) : WaterSessionUiEvent
     data class RemoveSavedDevice(val deviceId: String) : WaterSessionUiEvent
     data object ScanBleDevices : WaterSessionUiEvent

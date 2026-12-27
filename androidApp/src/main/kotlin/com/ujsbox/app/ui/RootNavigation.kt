@@ -55,6 +55,32 @@ internal class RootNavigation(
     var page by mutableStateOf(page)
     var requestedScanner by mutableStateOf<ServicePage?>(null)
         private set
+    var showUnifiedScanner by mutableStateOf(false)
+        private set
+    var pendingLoginPromptPage by mutableStateOf<ServicePage?>(null)
+        private set
+
+    fun openUnifiedScanner() {
+        showUnifiedScanner = true
+    }
+
+    fun dismissUnifiedScanner() {
+        showUnifiedScanner = false
+    }
+
+    fun openServiceFromScan(
+        target: ServicePage,
+        needsLoginPrompt: Boolean,
+        canViewRecords: Boolean,
+    ) {
+        closePage(canViewRecords)
+        pendingLoginPromptPage = target.takeIf { needsLoginPrompt }
+        page = target
+    }
+
+    fun consumeLoginPrompt() {
+        pendingLoginPromptPage = null
+    }
 
     fun scan(target: ServicePage) {
         requestedScanner = target
@@ -89,6 +115,8 @@ internal class RootNavigation(
 
     fun closePage(canViewRecords: Boolean) {
         requestedScanner = null
+        showUnifiedScanner = false
+        pendingLoginPromptPage = null
         if (page == ServicePage.WEB || page == ServicePage.PORTAL) {
             models.viewModel<PortalViewModel>().onEvent(PortalUiEvent.DismissLaunchPlan)
         }

@@ -44,34 +44,40 @@ struct QuzhiWaterSectionView: View {
                         }
                     }
                 case .idle(let idle):
-                    QuzhiIdlePaneView(
-                        devices: idle.devices,
-                        accountState: accountState,
-                        bleScanResults: bleScanResults,
-                        showManualTools: $showManualTools,
-                        macInput: $macInput,
-                        onOpenLogin: { showLoginSheet = true },
-                        onRefreshAccount: {
-                            session.quzhiViewModel.onEvent(event: WaterSessionUiEventRefreshAccount.shared)
-                        },
-                        onSignOut: {
-                            session.quzhiViewModel.onEvent(event: WaterSessionUiEventSignOut.shared)
-                        },
-                        onOpenQrScanner: { showQrScanner = true },
-                        onLookupDeviceByMac: { mac in
-                            session.quzhiViewModel.onEvent(event: WaterSessionUiEventLookupDeviceByMac(macAddress: mac))
-                        },
-                        onScanBleDevices: {
-                            session.quzhiViewModel.onEvent(event: WaterSessionUiEventScanBleDevices.shared)
-                        },
-                        onRemoveSavedDevice: { deviceId in
-                            session.quzhiViewModel.onEvent(event: WaterSessionUiEventRemoveSavedDevice(deviceId: deviceId))
-                        },
-                        onRequestStartDevice: { deviceId in
-                            startDevice = deviceId
-                        },
-                        onHaptic: { hapticCount += 1 }
-                    )
+                    VStack(spacing: 0) {
+                        if idle.isResolvingScan {
+                            ProgressView()
+                                .padding(.vertical, UjsSpacing.sm)
+                        }
+                        QuzhiIdlePaneView(
+                            devices: idle.devices,
+                            accountState: accountState,
+                            bleScanResults: bleScanResults,
+                            showManualTools: $showManualTools,
+                            macInput: $macInput,
+                            onOpenLogin: { showLoginSheet = true },
+                            onRefreshAccount: {
+                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventRefreshAccount.shared)
+                            },
+                            onSignOut: {
+                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventSignOut.shared)
+                            },
+                            onOpenQrScanner: { showQrScanner = true },
+                            onLookupDeviceByMac: { mac in
+                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventLookupDeviceByMac(macAddress: mac))
+                            },
+                            onScanBleDevices: {
+                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventScanBleDevices.shared)
+                            },
+                            onRemoveSavedDevice: { deviceId in
+                                session.quzhiViewModel.onEvent(event: WaterSessionUiEventRemoveSavedDevice(deviceId: deviceId))
+                            },
+                            onRequestStartDevice: { deviceId in
+                                startDevice = deviceId
+                            },
+                            onHaptic: { hapticCount += 1 }
+                        )
+                    }
 
                 case .starting(let starting):
                     QuzhiActiveWaterView(
@@ -192,25 +198,57 @@ struct QuzhiWaterSectionView: View {
                 UjsLoadingSkeletonView()
             }
         }
-        .sheet(isPresented: Binding(get: { startDevice != nil }, set: { if !$0 { startDevice = nil } })) {
-            if let device = startDevice {
-                QuzhiStartConfirmationSheet(device: device) {
-                    guard startDevice == device, let state = uiState else { return }
+        .sheet(
+            isPresented: Binding(
+                get: { activeStartTarget != nil },
+                set: { presented in
+                    if !presented {
+                        if startDevice != nil {
+                            startDevice = nil
+                        } else if focusedScanDevice != nil {
+                            session.quzhiViewModel.onEvent(event: WaterSessionUiEventClearFocusedDevice.shared)
+                        }
+                    }
+                }
+            )
+        ) {
+            if let target = activeStartTarget {
+                QuzhiStartConfirmationSheet(device: target.deviceId, deviceName: target.deviceName) {
+                    guard let state = uiState else { return }
+                    let targetId = target.deviceId
                     startDevice = nil
                     switch onEnum(of: state) {
-                    case .idle(let value) where value.devices.contains(where: { $0.deviceId == device }): break
-                    case .settled(let value) where value.session.deviceId == device: break
+                    case .idle(let value) where value.devices.contains(where: { $0.deviceId == targetId }): break
+                    case .settled(let value) where value.session.deviceId == targetId: break
                     default: return
                     }
                     hapticCount += 1
-                    session.quzhiViewModel.onEvent(event: WaterSessionUiEventStart(deviceId: device))
+                    session.quzhiViewModel.onEvent(event: WaterSessionUiEventStart(deviceId: targetId))
                 }
+            }
+        }
+        .onChange(of: session.pendingLoginPromptService) { _, target in
+            guard target == .water, let uiState else { return }
+            if case .loading = onEnum(of: uiState) { return }
+            session.pendingLoginPromptService = nil
+            if case .idle = onEnum(of: uiState), !isQuzhiSignedIn {
+                showLoginSheet = true
             }
         }
         .task {
             for await next in session.quzhiViewModel.state {
                 guard !Task.isCancelled else { return }
                 uiState = next
+                if session.pendingLoginPromptService == .water {
+                    if case .loading = onEnum(of: next) {
+                        // Wait until initial state settles before deciding whether to prompt login.
+                    } else {
+                        session.pendingLoginPromptService = nil
+                        if case .idle = onEnum(of: next), !isQuzhiSignedIn {
+                            showLoginSheet = true
+                        }
+                    }
+                }
                 if tab == .today, session.selectedTab == tab, session.requestedScanner == .water {
                     session.requestedScanner = nil
                     if case .idle = onEnum(of: next) { showQrScanner = true }
@@ -230,6 +268,13 @@ struct QuzhiWaterSectionView: View {
                     if !reconciling.archiveConfirmationRequested {
                         handledArchiveAlertOrderId = nil
                     }
+                case .maintenance:
+                    startDevice = nil
+                    showQrScanner = false
+                    showLoginSheet = false
+                    vendorOrderInput = ""
+                    vendorOrderSessionId = nil
+                    handledArchiveAlertOrderId = nil
                 default:
                     startDevice = nil
                     showQrScanner = false
@@ -267,10 +312,7 @@ struct QuzhiWaterSectionView: View {
             )
         }
         .fullScreenCover(isPresented: $showQrScanner) {
-            UjsQrScannerSheetView(
-                title: "扫描饮水机二维码",
-                hint: "请对准趣智饮水机机身二维码（支持 KLCXKJ-Water 水控贴纸或设备链接）。"
-            ) { rawContent in
+            UjsQrScannerSheetView(title: "扫一扫") { rawContent in
                 session.quzhiViewModel.onEvent(event: WaterSessionUiEventBindDeviceByQr(qrContent: rawContent))
             }
         }
@@ -333,6 +375,35 @@ struct QuzhiWaterSectionView: View {
             return nil
         }
         return reconciling
+    }
+
+    private var focusedScanDevice: WaterDeviceSummary? {
+        guard !showQrScanner, !showLoginSheet,
+              let uiState,
+              case .idle(let idle) = onEnum(of: uiState) else {
+            return nil
+        }
+        return idle.focusedDevice
+    }
+
+    private var activeStartTarget: (deviceId: String, deviceName: String)? {
+        if let deviceId = startDevice {
+            let name: String
+            if let uiState, case .idle(let idle) = onEnum(of: uiState),
+               let found = idle.devices.first(where: { $0.deviceId == deviceId }) {
+                name = found.name
+            } else if let uiState, case .settled(let settled) = onEnum(of: uiState),
+                      settled.session.deviceId == deviceId {
+                name = settled.session.deviceName
+            } else {
+                name = ""
+            }
+            return (deviceId, name)
+        }
+        if let focused = focusedScanDevice {
+            return (focused.deviceId, focused.name)
+        }
+        return nil
     }
 
     private var isQuzhiSignedIn: Bool {

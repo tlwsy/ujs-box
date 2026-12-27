@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -18,6 +19,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -48,8 +50,10 @@ import com.ujsbox.app.design.toReadableMessage
 import com.ujsbox.app.ui.QrScannerDialog
 import com.ujsbox.feature.quzhi.QuzhiAccountState
 import com.ujsbox.feature.quzhi.QuzhiViewModel
+import com.ujsbox.feature.quzhi.WaterDeviceSummary
 import com.ujsbox.feature.quzhi.WaterSessionUiEvent
 import com.ujsbox.feature.quzhi.WaterSessionUiState
+import kotlinx.coroutines.delay
 
 private enum class PendingBleRequest {
     SCAN,
@@ -58,7 +62,13 @@ private enum class PendingBleRequest {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onScanConsumed: () -> Unit) {
+internal fun QuzhiWaterPane(
+    viewModel: QuzhiViewModel,
+    scanOnEntry: Boolean,
+    promptLoginOnEntry: Boolean = false,
+    onLoginPromptConsumed: () -> Unit = {},
+    onScanConsumed: () -> Unit,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val accountState by viewModel.accountState.collectAsStateWithLifecycle()
     val bleScanResults by viewModel.bleScanResults.collectAsStateWithLifecycle()
@@ -71,6 +81,14 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
         if (scanOnEntry) {
             onScanConsumed()
             showQrScanner = canScan
+        }
+    }
+    LaunchedEffect(promptLoginOnEntry, accountState, state) {
+        if (promptLoginOnEntry && state !is WaterSessionUiState.Loading) {
+            onLoginPromptConsumed()
+            if (state is WaterSessionUiState.Idle && accountState !is QuzhiAccountState.SignedIn) {
+                showLoginSheet = true
+            }
         }
     }
 
@@ -132,23 +150,28 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
             }
         }
 
-        is WaterSessionUiState.Idle -> QuzhiIdlePane(
-            state = current,
-            accountState = accountState,
-            bleScanResults = bleScanResults,
-            showManualTools = showManualTools,
-            onToggleManualTools = { showManualTools = !showManualTools },
-            macInput = macInput,
-            onMacInputChange = { macInput = it },
-            permissionDeniedNote = permissionDeniedNote,
-            onOpenLogin = { showLoginSheet = true },
-            onOpenQrScanner = { showQrScanner = true },
-            onRequestBleScan = {
-                pendingBleRequest = PendingBleRequest.SCAN
-                blePermissionLauncher.launch(requiredBlePermissions())
-            },
-            onEvent = viewModel::onEvent,
-        )
+        is WaterSessionUiState.Idle -> Column(modifier = Modifier.fillMaxSize()) {
+            if (current.isResolvingScan) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            QuzhiIdlePane(
+                state = current,
+                accountState = accountState,
+                bleScanResults = bleScanResults,
+                showManualTools = showManualTools,
+                onToggleManualTools = { showManualTools = !showManualTools },
+                macInput = macInput,
+                onMacInputChange = { macInput = it },
+                permissionDeniedNote = permissionDeniedNote,
+                onOpenLogin = { showLoginSheet = true },
+                onOpenQrScanner = { showQrScanner = true },
+                onRequestBleScan = {
+                    pendingBleRequest = PendingBleRequest.SCAN
+                    blePermissionLauncher.launch(requiredBlePermissions())
+                },
+                onEvent = viewModel::onEvent,
+            )
+        }
 
         is WaterSessionUiState.Starting -> ActiveWaterSessionCard(
             session = current.session,
@@ -231,16 +254,95 @@ internal fun QuzhiWaterPane(viewModel: QuzhiViewModel, scanOnEntry: Boolean, onS
         }
     }
 
+    val focusedDevice = (state as? WaterSessionUiState.Idle)?.focusedDevice
+    if (focusedDevice != null && !showQrScanner && !showLoginSheet) {
+        QuzhiFocusedDeviceSheet(
+            device = focusedDevice,
+            onStart = { viewModel.onEvent(WaterSessionUiEvent.Start(focusedDevice.deviceId)) },
+            onDismiss = { viewModel.onEvent(WaterSessionUiEvent.ClearFocusedDevice) },
+        )
+    }
+
     if (showQrScanner && canScan) {
         QrScannerDialog(
-            title = "扫描饮水机二维码",
-            hint = "请对准趣智饮水机机身二维码（支持 KLCXKJ-Water 水控贴纸或设备链接）。",
+            title = "扫一扫",
             onScanned = { rawContent ->
                 showQrScanner = false
                 viewModel.onEvent(WaterSessionUiEvent.BindDeviceByQr(rawContent))
             },
             onDismiss = { showQrScanner = false },
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QuzhiFocusedDeviceSheet(
+    device: WaterDeviceSummary,
+    onStart: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var starting by remember(device.deviceId) { mutableStateOf(false) }
+    LaunchedEffect(starting) {
+        if (starting) {
+            delay(QUZHI_WATER_TAP_GUARD_MS)
+            starting = false
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = UjsRadius.sheetShape,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = UjsSpacing.lg)
+                .padding(bottom = UjsSpacing.xxl),
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.lg),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_water_drop),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(UjsSpacing.xxl),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                    Text(
+                        text = device.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = device.deviceId,
+                        style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Button(
+                enabled = !starting,
+                onClick = {
+                    if (!starting) {
+                        starting = true
+                        onStart()
+                    }
+                },
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = UjsTouchTarget.waterPrimary),
+            ) {
+                Text(if (starting) "正在启动…" else "开启出水")
+            }
+        }
     }
 }
 

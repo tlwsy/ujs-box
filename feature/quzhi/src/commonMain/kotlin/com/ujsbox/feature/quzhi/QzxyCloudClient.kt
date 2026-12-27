@@ -81,7 +81,7 @@ class QuzhiAccountRepository(private val api: QzxyCloudClient, private val secur
         val old = session()
         if (active && old?.telephone != phone) throw VendorError(DomainError.Unknown("订单尚未结算，请使用原账号核对"))
         val new = authenticate()
-        if (old?.accountId != new.accountId || old.projectId != new.projectId) {
+        if (old?.accountId != new.accountId || old.projectId != new.projectId || old.telephone != new.telephone) {
             if (active) throw VendorError(DomainError.Unknown("请先核对原账号订单"))
             cache.clear(quzhi)
         }
@@ -96,11 +96,30 @@ class QuzhiAccountRepository(private val api: QzxyCloudClient, private val secur
     internal suspend fun balance(): String? = (api.get("account/wallet",requiredSession()) as? JsonObject)?.let { it.text("accountRealMoney") ?: it.text("money") }
     internal fun devices(): List<WaterDeviceSummary> = cache.read(quzhi,"devices")?.let { Json.decodeFromString(it) } ?: emptyList()
     private fun saveDevices(list: List<WaterDeviceSummary>) = cache.write(quzhi,"devices",Json.encodeToString(list))
-    internal suspend fun lookup(mac: String) {
+    private fun bindings(): Map<String, String> =
+        cache.read(quzhi, "water-mac-bindings")?.let { Json.decodeFromString<Map<String, String>>(it) }.orEmpty()
+
+    private fun saveBindings(values: Map<String, String>) =
+        cache.write(quzhi, "water-mac-bindings", Json.encodeToString(values))
+
+    internal fun boundDevice(normalizedMac: String): WaterDeviceSummary? {
+        val id = bindings()[normalizedMac] ?: return null
+        return devices().firstOrNull { it.deviceId == id }
+    }
+
+    internal suspend fun lookup(mac: String): WaterDeviceSummary {
         require(Regex("(?i)([0-9a-f]{2}[:-]){5}[0-9a-f]{2}|[0-9a-f]{12}").matches(mac))
         val data = api.get("device/info/mac",requiredSession(),mapOf("macAddress" to mac)) as? JsonObject ?: invalidData()
         val id = data.text("snCode") ?: invalidData()
-        saveDevices(devices().filterNot { it.deviceId == id } + WaterDeviceSummary(id,data.text("deviceName") ?: id))
+        val device = WaterDeviceSummary(id, data.text("deviceName") ?: id)
+        val normalized = mac.replace(":", "").replace("-", "").uppercase()
+        saveDevices(devices().filterNot { it.deviceId == id } + device)
+        saveBindings(bindings().filterValues { it != id } + (normalized to id))
+        return device
     }
-    internal fun remove(id: String) = saveDevices(devices().filterNot { it.deviceId == id })
+
+    internal fun remove(id: String) {
+        saveBindings(bindings().filterValues { it != id })
+        saveDevices(devices().filterNot { it.deviceId == id })
+    }
 }

@@ -22,6 +22,21 @@ struct UjsQrScannerSheetView: View {
     @State private var pickedPhotoItem: PhotosPickerItem?
     @State private var statusNotice: String?
     @State private var hasDelivered = false
+    @State private var isDismissed = false
+    @State private var hasTorch = false
+    @State private var torchEnabled = false
+    @State private var galleryDecodeTask: Task<Void, Never>?
+    @Namespace private var controlsNamespace
+
+    init(
+        title: String,
+        hint: String = "",
+        onScanned: @escaping (String) -> Void
+    ) {
+        self.title = title
+        self.hint = hint
+        self.onScanned = onScanned
+    }
 
     var body: some View {
         NavigationStack {
@@ -30,83 +45,131 @@ struct UjsQrScannerSheetView: View {
                 case .checking:
                     UjsLoadingSkeletonView(count: 2)
                 case .authorized:
-                    QrCameraPreviewRepresentable(
-                        onScanned: { code in
-                            deliverOnce(code)
-                        },
-                        onUnavailable: {
-                            cameraState = .unavailable
-                            statusNotice = "当前设备相机暂不可用，可点击右上角「相册识别」导入二维码图片。"
-                        }
-                    )
-                    .ignoresSafeArea()
+                    ZStack {
+                        QrCameraPreviewRepresentable(
+                            torchEnabled: torchEnabled,
+                            onTorchAvailabilityChanged: { available in
+                                hasTorch = available
+                                if !available { torchEnabled = false }
+                            },
+                            onScanned: { code in
+                                deliverOnce(code)
+                            },
+                            onUnavailable: {
+                                cameraState = .unavailable
+                                hasTorch = false
+                                torchEnabled = false
+                            }
+                        )
+                        .ignoresSafeArea()
+
+                        RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                            .strokeBorder(UjsSemanticColors.scanSurfaceBackground.opacity(0.85), lineWidth: 2)
+                            .frame(width: UjsTouchTarget.minimum * 5, height: UjsTouchTarget.minimum * 5)
+                            .allowsHitTesting(false)
+                    }
                 case .denied, .unavailable:
                     fallbackCard
                 }
 
-                UjsGlassContainer(spacing: UjsSpacing.sm) {
-                    VStack(spacing: UjsSpacing.sm) {
-                        if let statusNotice {
-                            Text(statusNotice)
-                                .font(.caption)
-                                .foregroundStyle(.primary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(UjsSpacing.md)
-                                .ujsGlassSurface(cornerRadius: UjsRadius.card)
-                        }
+                VStack(spacing: UjsSpacing.md) {
+                    if let statusNotice {
+                        Text(statusNotice)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, UjsSpacing.lg)
+                            .padding(.vertical, UjsSpacing.sm)
+                            .ujsGlassSurface()
+                    }
 
-                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                            Text(hint)
-                                .font(.subheadline.weight(.medium))
-                            Text("支持实时相机扫码，也支持从相册选择设备二维码图片。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    if !hint.isEmpty {
+                        Text(hint)
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(UjsSpacing.lg)
+                            .ujsGlassSurface(cornerRadius: UjsRadius.card)
+                    }
+
+                    if cameraState == .authorized {
+                        UjsGlassContainer(spacing: UjsSpacing.xl) {
+                            HStack(spacing: UjsSpacing.xl) {
+                                if hasTorch {
+                                    Button {
+                                        torchEnabled.toggle()
+                                    } label: {
+                                        Image(systemName: torchEnabled ? "flashlight.on.fill" : "flashlight.off.fill")
+                                            .font(.title3)
+                                            .frame(width: UjsTouchTarget.waterPrimary, height: UjsTouchTarget.waterPrimary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(torchEnabled ? Color.accentColor : Color.primary)
+                                    .ujsGlassSurface(interactive: true)
+                                    .ujsGlassEffectID("scanner-torch", in: controlsNamespace)
+                                    .accessibilityLabel(torchEnabled ? "关闭手电筒" : "开启手电筒")
+                                }
+
+                                PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
+                                    Image(systemName: "photo.on.rectangle")
+                                        .font(.title3)
+                                        .frame(width: UjsTouchTarget.waterPrimary, height: UjsTouchTarget.waterPrimary)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.primary)
+                                .ujsGlassSurface(interactive: true)
+                                .ujsGlassEffectID("scanner-album", in: controlsNamespace)
+                                .accessibilityLabel("相册识别")
+                            }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(UjsSpacing.lg)
-                        .ujsGlassSurface(cornerRadius: UjsRadius.card)
                     }
                 }
-                .padding(UjsSpacing.lg)
+                .padding(UjsSpacing.xl)
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
+                        isDismissed = true
+                        galleryDecodeTask?.cancel()
                         dismiss()
                     } label: {
                         Text("取消")
                             .frame(minHeight: UjsTouchTarget.minimum)
                     }
                 }
-                ToolbarItem(placement: .primaryAction) {
-                    PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
-                        Label("相册识别", systemImage: "photo.on.rectangle")
-                            .frame(minHeight: UjsTouchTarget.minimum)
-                    }
-                }
             }
+        }
+        .onDisappear {
+            isDismissed = true
+            galleryDecodeTask?.cancel()
+            galleryDecodeTask = nil
         }
         .task {
             await resolveCameraAuthorization()
         }
         .onChange(of: pickedPhotoItem) { _, nextItem in
             guard let nextItem else { return }
-            Task { @MainActor in
-                statusNotice = "正在识别图片中的二维码..."
+            galleryDecodeTask?.cancel()
+            galleryDecodeTask = Task { @MainActor in
+                statusNotice = "识别中…"
                 guard let imageData = try? await nextItem.loadTransferable(type: Data.self) else {
-                    statusNotice = "无法读取所选图片，请重新选择。"
-                    pickedPhotoItem = nil
+                    if !Task.isCancelled && !isDismissed {
+                        statusNotice = "无法读取图片"
+                        pickedPhotoItem = nil
+                    }
                     return
                 }
+                guard !Task.isCancelled, !isDismissed else { return }
                 if let code = await Self.decodeBarcode(from: imageData) {
+                    guard !Task.isCancelled, !isDismissed else { return }
                     statusNotice = nil
                     deliverOnce(code)
-                } else {
-                    statusNotice = "未在所选图片中识别到有效二维码，请换一张清晰图片。"
+                } else if !Task.isCancelled && !isDismissed {
+                    statusNotice = "未识别到二维码"
                 }
-                pickedPhotoItem = nil
+                if !Task.isCancelled && !isDismissed {
+                    pickedPhotoItem = nil
+                }
             }
         }
     }
@@ -117,16 +180,11 @@ struct UjsQrScannerSheetView: View {
                 .font(.largeTitle)
                 .foregroundStyle(.tint)
 
-            Text(cameraState == .denied ? "需要相机权限以实时扫码" : "当前设备相机暂不可用")
+            Text(cameraState == .denied ? "需要相机权限" : "相机不可用")
                 .font(.headline)
 
-            Text(hint)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
             PhotosPicker(selection: $pickedPhotoItem, matching: .images) {
-                Text("从相册选择二维码图片")
+                Text("从相册选择")
                     .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
             }
             .buttonStyle(.borderedProminent)
@@ -164,8 +222,9 @@ struct UjsQrScannerSheetView: View {
     @MainActor
     private func deliverOnce(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !hasDelivered else { return }
+        guard !isDismissed, !trimmed.isEmpty, !hasDelivered else { return }
         hasDelivered = true
+        torchEnabled = false
         onScanned(trimmed)
         dismiss()
     }
@@ -191,6 +250,7 @@ struct UjsQrScannerSheetView: View {
 private final class CaptureSessionController: NSObject, AVCaptureMetadataOutputObjectsDelegate, @unchecked Sendable {
     let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "com.ujsbox.qr.session")
+    private var captureDevice: AVCaptureDevice?
     private var configured = false
     private var delivered = false
     weak var host: QrCameraPreviewViewController?
@@ -219,7 +279,11 @@ private final class CaptureSessionController: NSObject, AVCaptureMetadataOutputO
                 let desired: [AVMetadataObject.ObjectType] = [.qr, .dataMatrix, .code128, .code39]
                 output.metadataObjectTypes = desired.filter { output.availableMetadataObjectTypes.contains($0) }
                 self.session.commitConfiguration()
+                self.captureDevice = device
                 self.configured = true
+                let torchAvailable = device.hasTorch
+                let host = self.host
+                Task { @MainActor in host?.handleTorchAvailability(torchAvailable) }
             }
             if self.configured && !self.session.isRunning {
                 self.session.startRunning()
@@ -227,10 +291,34 @@ private final class CaptureSessionController: NSObject, AVCaptureMetadataOutputO
         }
     }
 
+    private func applyTorch(_ enabled: Bool, on device: AVCaptureDevice?) {
+        guard let device, device.hasTorch else { return }
+        let target: AVCaptureDevice.TorchMode = enabled ? .on : .off
+        guard device.torchMode != target else { return }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            device.torchMode = target
+        } catch {
+            // Never mutate torchMode or unlock when lockForConfiguration fails.
+        }
+    }
+
+    func setTorch(_ enabled: Bool) {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.applyTorch(enabled, on: self.captureDevice)
+        }
+    }
+
     func stop() {
         sessionQueue.async { [weak self] in
-            guard let self, self.session.isRunning else { return }
-            self.session.stopRunning()
+            guard let self else { return }
+            self.delivered = true
+            self.applyTorch(false, on: self.captureDevice)
+            if self.session.isRunning {
+                self.session.stopRunning()
+            }
         }
     }
 
@@ -248,6 +336,7 @@ private final class CaptureSessionController: NSObject, AVCaptureMetadataOutputO
             return
         }
         delivered = true
+        applyTorch(false, on: captureDevice)
         session.stopRunning()
         let host = self.host
         Task { @MainActor in
@@ -258,14 +347,17 @@ private final class CaptureSessionController: NSObject, AVCaptureMetadataOutputO
 
 private final class QrCameraPreviewViewController: UIViewController {
     private let controller = CaptureSessionController()
+    private let onTorchAvailabilityChanged: (Bool) -> Void
     private let onScanned: (String) -> Void
     private let onUnavailable: () -> Void
     private var previewLayer: AVCaptureVideoPreviewLayer?
 
     init(
+        onTorchAvailabilityChanged: @escaping (Bool) -> Void,
         onScanned: @escaping (String) -> Void,
         onUnavailable: @escaping () -> Void
     ) {
+        self.onTorchAvailabilityChanged = onTorchAvailabilityChanged
         self.onScanned = onScanned
         self.onUnavailable = onUnavailable
         super.init(nibName: nil, bundle: nil)
@@ -298,6 +390,14 @@ private final class QrCameraPreviewViewController: UIViewController {
         controller.stop()
     }
 
+    func setTorch(_ enabled: Bool) {
+        controller.setTorch(enabled)
+    }
+
+    func handleTorchAvailability(_ available: Bool) {
+        onTorchAvailabilityChanged(available)
+    }
+
     func handleScanned(_ raw: String) {
         onScanned(raw)
     }
@@ -308,15 +408,20 @@ private final class QrCameraPreviewViewController: UIViewController {
 }
 
 private struct QrCameraPreviewRepresentable: UIViewControllerRepresentable {
+    let torchEnabled: Bool
+    let onTorchAvailabilityChanged: (Bool) -> Void
     let onScanned: (String) -> Void
     let onUnavailable: () -> Void
 
     func makeUIViewController(context: Context) -> QrCameraPreviewViewController {
         QrCameraPreviewViewController(
+            onTorchAvailabilityChanged: onTorchAvailabilityChanged,
             onScanned: onScanned,
             onUnavailable: onUnavailable
         )
     }
 
-    func updateUIViewController(_ uiViewController: QrCameraPreviewViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: QrCameraPreviewViewController, context: Context) {
+        uiViewController.setTorch(torchEnabled)
+    }
 }

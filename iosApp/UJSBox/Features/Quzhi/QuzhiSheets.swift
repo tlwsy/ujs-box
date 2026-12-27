@@ -155,22 +155,40 @@ struct QuzhiLoginSheetView: View {
 struct QuzhiStartConfirmationSheet: View {
     @Environment(\.dismiss) private var dismiss
     let device: String
+    let deviceName: String
     let confirm: () -> Void
     @State private var submitted = false
+
+    init(device: String, deviceName: String = "", confirm: @escaping () -> Void) {
+        self.device = device
+        self.deviceName = deviceName
+        self.confirm = confirm
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: UjsSpacing.lg) {
-                Label("确认开启出水", systemImage: "drop.fill").font(.title2.bold())
-                Text("设备编号：\(device)").font(.headline).monospacedDigit()
-                Text("请核对机身编号，并将容器放在出水口下。出水后可在 App 内停水，也可按机身停止键。")
-                    .foregroundStyle(.secondary)
+                HStack(spacing: UjsSpacing.md) {
+                    Image(systemName: "drop.fill")
+                        .font(.title2)
+                        .foregroundStyle(.tint)
+                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                        Text(deviceName.isEmpty ? device : deviceName)
+                            .font(.headline)
+                        if !deviceName.isEmpty {
+                            Text(device)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Button {
                     guard !submitted else { return }
                     submitted = true
                     confirm()
                 } label: {
-                    Text("确认出水").frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
+                    Text("开启出水").frame(maxWidth: .infinity, minHeight: UjsTouchTarget.waterPrimary)
                 }
                 .disabled(submitted)
                 .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)

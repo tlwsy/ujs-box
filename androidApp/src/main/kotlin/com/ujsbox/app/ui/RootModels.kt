@@ -21,6 +21,7 @@ import com.ujsbox.feature.volunteer.VolunteerViewModel
 import com.ujsbox.schoolauth.CampusAuthViewModel
 import com.ujsbox.schoolauth.CampusSessionClient
 import com.ujsbox.shared.AppContainer
+import com.ujsbox.shared.ScanRouter
 
 /**
  * On-demand provider for Activity-scoped ViewModels and shared container stores.
@@ -35,6 +36,7 @@ internal class RootModels private constructor(
     val diagnosticLogStore: DiagnosticLogStore get() = container.diagnosticLogStore
     val remoteConfigStore: RemoteConfigStore get() = container.remoteConfigStore
     val campusSessionClient: CampusSessionClient get() = container.campusSessionClient
+    val scanRouter: ScanRouter get() = container.scanRouter
 
     @Suppress("UNCHECKED_CAST")
     fun <T : ViewModel> get(modelClass: Class<T>): T = resolver(modelClass) as T

@@ -5,6 +5,7 @@ import com.ujsbox.core.network.IsolatedHttpClient
 import com.ujsbox.core.network.NetworkNamespace
 import com.ujsbox.core.storage.InMemorySecureStorage
 import com.ujsbox.core.storage.NamespacedCacheStore
+import com.ujsbox.core.storage.StorageNamespace
 import com.ujsbox.core.storage.db.UjsBoxCache
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
@@ -100,7 +101,8 @@ class LaundryCatalogFlowTest {
     private val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also { UjsBoxCache.Schema.create(it) }
     private val cache = NamespacedCacheStore(driver)
     private val api = QiekjApiClient(IsolatedHttpClient(NetworkNamespace.PANGGUAI, http, ConstantCookiesStorage()), null)
-    private val repo = PangguaiRepository(api, InMemorySecureStorage(), cache)
+    private val secure = InMemorySecureStorage()
+    private val repo = PangguaiRepository(api, secure, cache)
     private val content get() = assertIs<PangguaiUiState.Content>(repo.state.value)
     private val catalog get() = assertNotNull(content.catalog)
     private var loginRequests = 0
@@ -380,6 +382,55 @@ class LaundryCatalogFlowTest {
         assertTrue(catalog.options.isEmpty())
         assertFalse(catalog.canSetPickup)
         assertTrue(repo.reminderPlan.value.alerts.isEmpty())
+    }
+
+    @Test fun coldScanPinsNewAndExistingMachinesWithoutLosingDiskBindingsOrOrdering() = runBlocking {
+        val store = DefaultPangguaiDeviceStore(secure, cache)
+        store.pin(LaundryDeviceSummary("4567", "saved", false, null))
+        val cold = PangguaiRepository(api, secure, cache)
+        val qr = PangguaiUiEvent.BindDeviceByQr("https://qiekj.com/goods/2345")
+        repeat(2) {
+            cold.handle(qr)
+            assertEquals(PangguaiAuthState.SignedIn, cold.authState.value)
+            assertTrue(assertNotNull(assertIs<PangguaiUiState.Content>(cold.state.value).catalog).loading)
+            cold.loadPendingCatalog()
+            val page = assertIs<PangguaiUiState.Content>(cold.state.value)
+            assertEquals(listOf("2345", "4567"), page.devices.filter { it.isSaved }.map { it.deviceId })
+            val modes = assertNotNull(page.catalog)
+            assertEquals("2345", modes.deviceId)
+            assertEquals(1, modes.options.size)
+            assertFalse(modes.loading)
+            assertNull(page.payment)
+            assertNull(modes.selected)
+        }
+        store.restore(0)
+        assertEquals(listOf("2345", "4567"), store.saved.map { it.deviceId })
+        assertEquals(2, paths.count { it == skuPath })
+        assertTrue(paths.all { it == detailsPath || it == skuPath })
+    }
+
+    @Test fun signedOutScanSurvivesRefreshAndResumesOnceAfterSmsLogin() = runBlocking {
+        repo.handle(PangguaiUiEvent.SignOut)
+        repo.handle(scan)
+        repo.handle(PangguaiUiEvent.Refresh)
+        assertNull(cache.read(StorageNamespace.PANGGUAI, "bound_devices"))
+        assertTrue(paths.isEmpty())
+        val login = PangguaiUiEvent.VerifySmsLogin("fixture-phone", "fixture-code")
+        repo.handle(login)
+        assertEquals("2345", catalog.deviceId)
+        assertTrue(content.devices.first().isSaved)
+        assertFalse(catalog.loading)
+        assertEquals(1, catalog.options.size)
+        assertNull(content.payment)
+        assertFalse(nqt in cache.read(StorageNamespace.PANGGUAI, "bound_devices").orEmpty())
+        repo.handle(login)
+        assertNull(content.catalog)
+        repo.handle(PangguaiUiEvent.SignOut)
+        repo.handle(scan)
+        repo.handle(PangguaiUiEvent.SignOut)
+        repo.handle(login)
+        assertNull(content.catalog)
+        assertEquals(1, paths.count { it == skuPath })
     }
 
     @Test fun matchedScanGivesOnlyTheScannedMachineAHandoff() = runBlocking {

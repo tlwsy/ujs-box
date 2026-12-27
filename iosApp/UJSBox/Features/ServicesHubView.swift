@@ -48,6 +48,15 @@ struct ServicesHubView: View {
             }
         }
         .background(UjsSemanticColors.surfaceGrouped)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    session.openUnifiedScanner()
+                } label: {
+                    Label("扫一扫", systemImage: "qrcode.viewfinder")
+                }
+            }
+        }
         .searchable(text: Binding(
             get: { hub?.query ?? "" },
             set: { session.campusHubViewModel.search(query: $0) }

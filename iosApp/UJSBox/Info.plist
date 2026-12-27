@@ -37,6 +37,7 @@
 		<string>alipays</string>
 		<string>alipayshare</string>
 		<string>safepay</string>
+		<string>imeituan</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描趣智饮水机、胖乖生活设备或好友分享的课表二维码。</string>

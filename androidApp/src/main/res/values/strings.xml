@@ -33,6 +33,8 @@
     <string name="cd_recenter_campus">回到江苏大学校园区域</string>
     <string name="cd_scan_qr">扫描二维码</string>
     <string name="cd_pick_qr_image">从相册选择二维码图片</string>
+    <string name="cd_flashlight_on">开启手电筒</string>
+    <string name="cd_flashlight_off">关闭手电筒</string>
     <string name="cd_toggle_timetable_view">切换课表网格与列表视图</string>
     <string name="cd_add_custom_course">添加自定义课程或日程</string>
     <string name="cd_share_timetable">课表日历导出与空课对比</string>
