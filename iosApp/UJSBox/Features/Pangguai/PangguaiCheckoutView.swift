@@ -129,7 +129,7 @@ struct PangguaiCheckoutView: View {
                     Button {
                         onEvent(PangguaiUiEventResumePayment(
                             checkout: checkout,
-                            cashier: PangguaiAlipayBridge.shared.makeCashier()
+                            cashier: PangguaiAlipayBridge.makeCashier()
                         ))
                     } label: {
                         Text("继续付款")

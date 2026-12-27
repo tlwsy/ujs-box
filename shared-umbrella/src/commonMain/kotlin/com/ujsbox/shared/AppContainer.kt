@@ -137,7 +137,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         platformDependencies.settlementPort?.let { WaterSettlementOutbox(platformDependencies.cache, it) }, diagnosticLogStore)
     private val laundryRepository = PangguaiRepository(QiekjApiClient(clients.getValue(NetworkNamespace.PANGGUAI),
         platformDependencies.laundrySigner, platformDependencies.laundryOrderAuthority,
-        platformDependencies.laundryPhoneBrand),
+        platformDependencies.laundryPhoneBrand, diagnostics = diagnosticLogStore),
         platformDependencies.secureStorage, platformDependencies.cache)
     private val busRepository = DefaultBusRepository(clients.getValue(NetworkNamespace.BUS), platformDependencies.cache, platformDependencies.busEndpoint, diagnosticLogStore)
     // Intentionally hidden from UI until a convenient sign-in flow is available; initialize lazily to avoid startup overhead.

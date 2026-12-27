@@ -1,6 +1,7 @@
 package com.ujsbox.feature.pangguai
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.core.network.IsolatedHttpClient
 import com.ujsbox.core.network.NetworkNamespace
 import com.ujsbox.core.storage.InMemorySecureStorage
@@ -137,7 +138,8 @@ class WasherOrderFlowTest {
                 val rem = postPayRemainingSeconds
                 if (rem != null && sync in calls) {
                     """{"goodsId":"2345","payment":"before","isBluetooth":0,
-                        "orgId":"1234","imei":"fixture-imei","available":false,"remainingSeconds":$rem}"""
+                        "orgId":"1234","imei":"fixture-imei","available":false,"remainingSeconds":$rem,
+                        "deviceErrorCode":5066,"deviceErrorMsg":"fixture-private"}"""
                 } else if (detailCode.isEmpty()) {
                     """{"goodsId":"2345","available":true}"""
                 } else {
@@ -199,9 +201,12 @@ class WasherOrderFlowTest {
     private val secure = InMemorySecureStorage()
     private val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also { UjsBoxCache.Schema.create(it) }
     private val cache = NamespacedCacheStore(driver)
+    private val diagnostics = DiagnosticLogStore()
+    private val events get() = diagnostics.entries.value.map { it.message }.filterNot { it.startsWith("endpoint=") }
     private fun repository(provider: WasherOrderAuthority? = authority): PangguaiRepository {
         val transport = IsolatedHttpClient(NetworkNamespace.PANGGUAI, http, ConstantCookiesStorage())
-        return PangguaiRepository(QiekjApiClient(transport, QiekjRequestSigner("fixture"), provider), secure, cache, orderPollDelayMillis = 0L)
+        return PangguaiRepository(QiekjApiClient(transport, QiekjRequestSigner("fixture"), provider, diagnostics = diagnostics),
+            secure, cache, orderPollDelayMillis = 0L)
     }
     private var repo = repository()
     private val content get() = assertIs<PangguaiUiState.Content>(repo.state.value)
@@ -447,6 +452,7 @@ class WasherOrderFlowTest {
         detailCode = "03"
         pay(option)
         assertTrue(calls.isEmpty())
+        assertEquals(listOf("quote_start", "quote_reject"), events)
         assertTrue(quoteReads.isEmpty())
         assertEquals(WasherCheckoutStage.FAILED, checkout.stage)
     }
@@ -475,6 +481,7 @@ class WasherOrderFlowTest {
             details(extra = ""","deviceErrorCode":"5023""""),
             details(extra = ""","deviceErrorMsg":"设备故障""""),
             details(extra = ""","remainingSeconds":1"""),
+            details(extra = ""","endUseTime":${System.currentTimeMillis() + MINUTE_MS}"""),
         ) + listOf("00", "01", "04", "05", "08", "11", "99", "").map { details(code = it) }) {
             val result = WasherQuote { path, _ ->
                 assertEquals("goods/normal/details", path)
@@ -606,6 +613,7 @@ class WasherOrderFlowTest {
         paid = false
         pay(open())
         assertEquals(listOf("authorize", create, prepay), calls.toList())
+        assertEquals("prepay_reject", events.last())
         assertEquals(WasherCheckoutStage.PENDING, checkout.stage)
         assertTrue(checkout.canCheck)
     }
@@ -619,6 +627,7 @@ class WasherOrderFlowTest {
         authorized = false
         pay(open())
         assertEquals(listOf("authorize"), calls.toList())
+        assertEquals(listOf("location_request", "location_missing"), events.takeLast(2))
         assertEquals(WasherCheckoutStage.FAILED, checkout.stage)
     }
 
@@ -751,6 +760,15 @@ class WasherOrderFlowTest {
         assertEquals(WasherCheckoutStage.PAID, checkout.stage)
         assertEquals(paidFlow, calls.toList())
         val device = content.devices.single { it.deviceId == "2345" }
+        assertTrue(device.canFollow && !device.hasFault)
+        assertEquals(30, device.remainingMinutes)
+        assertEquals(listOf("quote_start", "quote_ok", "location_request", "location_ok", "create_order",
+            "prepay_ok", "cashier_launch", "cashier_return", "reconcile_result status=PAID",
+            "sync_result device=true timer=true"), events)
+        val log = diagnostics.exportText()
+        for (secret in listOf("fixture", "2345", "32.198000", "119.512000", "4.00", "O1", "T1", "biz_content", "sign=")) {
+            assertFalse(secret in log)
+        }
         val reminder = assertNotNull(device.reminder)
         assertTrue(reminder.isPickup)
         assertFalse(reminder.manual)
@@ -771,6 +789,8 @@ class WasherOrderFlowTest {
 
         repo.handle(PangguaiUiEvent.CancelPayment(checkout))
         assertEquals(WasherCheckoutStage.CANCELLED, checkout.stage)
+        assertEquals("cancel_result stage=CANCELLED", events.last())
+        assertEquals(2, events.count { it == "cashier_return" })
         repo.handle(PangguaiUiEvent.DismissCheckout(checkout))
         assertNull(content.payment)
         assertNull(content.pendingPayment)

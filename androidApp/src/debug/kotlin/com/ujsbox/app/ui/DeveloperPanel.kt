@@ -169,6 +169,8 @@ internal fun DeveloperPanel.Content() {
 
             CampusSessionDiagnosticsCard(campusAuthViewModel)
 
+            CrashReportsCard(crashReporter)
+
             DiagnosticLogs(diagnosticLogStore)
         }
 

@@ -115,7 +115,7 @@ struct PangguaiCatalogView: View {
                                     session.pangguaiViewModel.onEvent(
                                         event: PangguaiUiEventPayWithAlipay(
                                             option: option,
-                                            cashier: PangguaiAlipayBridge.shared.makeCashier()
+                                            cashier: PangguaiAlipayBridge.makeCashier()
                                         )
                                     )
                                 }

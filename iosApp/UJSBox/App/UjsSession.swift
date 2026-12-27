@@ -106,6 +106,7 @@ final class UjsSession {
         self.cardViewModel = appContainer.makeCardViewModel()
 
         if !useFixtures {
+            UjsCrashReporter.shared.attachBreadcrumbSink(to: appContainer.diagnosticLogStore)
             let delegate = UjsNotificationCenterDelegate { [weak self] url in
                 self?.handleDeepLink(url)
             }

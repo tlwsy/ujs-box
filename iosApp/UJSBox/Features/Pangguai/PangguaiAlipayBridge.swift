@@ -8,24 +8,70 @@ private struct SendableBox<Value>: @unchecked Sendable {
     let value: Value
 }
 
+/// Non-isolated factory so Swift 6 does not infer `@MainActor` isolation on the
+/// Objective-C block invoked by KMP on `Dispatchers.Default`.
+private func makeUnisolatedOrderAuthority() -> any WasherOrderAuthority {
+    WasherPlatformBridge.shared.createOrderAuthority { callback in
+        let box = SendableBox(value: callback)
+        Task { @MainActor in
+            PangguaiLocationAuthorizer.shared.requestLocation(callback: box.value)
+        }
+    }
+}
+
+/// Non-isolated factory so Swift 6 does not infer `@MainActor` isolation on the
+/// Objective-C block invoked by KMP on `Dispatchers.Default`.
+private func makeUnisolatedCashier() -> any WasherCashier {
+    WasherPlatformBridge.shared.createCashier { orderInfo, callback in
+        let box = SendableBox(value: callback)
+        Task { @MainActor in
+            PangguaiAlipayBridge.shared.present(orderInfo: orderInfo, callback: box.value)
+        }
+    }
+}
+
+/// Non-isolated wrapper for AlipaySDK's Objective-C completion block so Swift 6 never injects
+/// a main-executor assertion if the SDK invokes the callback off the main thread.
+/// Must still be called synchronously from the main thread.
+private func invokeAlipayPayOrder(
+    orderInfo: String,
+    fromScheme scheme: String,
+    attemptId: UUID
+) -> Bool {
+    guard let service = AlipaySDK.defaultService() else { return false }
+    service.payOrder(orderInfo, fromScheme: scheme) { resultDic in
+        let status = resultDic?["resultStatus"] as? String
+        Task { @MainActor in
+            PangguaiAlipayBridge.shared.complete(attemptId: attemptId, resultStatus: status)
+        }
+    }
+    return true
+}
+
+/// Non-isolated wrapper for AlipaySDK's URL callback completion block.
+/// Must still be called synchronously from the main thread.
+private func invokeAlipayProcessOrder(url: URL, attemptId: UUID?) {
+    AlipaySDK.defaultService()?.processOrder(withPaymentResult: url) { resultDic in
+        let status = resultDic?["resultStatus"] as? String
+        Task { @MainActor in
+            PangguaiAlipayBridge.shared.complete(attemptId: attemptId, resultStatus: status)
+        }
+    }
+}
+
 /// Provides a fresh, user-consented coordinate fix for Pangguai order risk signing.
 /// Never accesses or stores account credentials, tokens, or payment payloads.
 @MainActor
 final class PangguaiLocationAuthorizer: NSObject, @preconcurrency CLLocationManagerDelegate {
-    private static let shared = PangguaiLocationAuthorizer()
+    fileprivate static let shared = PangguaiLocationAuthorizer()
 
     private var manager: CLLocationManager?
     private var pendingCallback: WasherLocationCallback?
     private var timeoutTask: Task<Void, Never>?
     private var waitingForFix = false
 
-    static func makeAuthority() -> any WasherOrderAuthority {
-        WasherPlatformBridge.shared.createOrderAuthority { callback in
-            let box = SendableBox(value: callback)
-            Task { @MainActor in
-                PangguaiLocationAuthorizer.shared.requestLocation(callback: box.value)
-            }
-        }
+    nonisolated static func makeAuthority() -> any WasherOrderAuthority {
+        makeUnisolatedOrderAuthority()
     }
 
     static var isDeniedOrRestricted: Bool {
@@ -33,7 +79,8 @@ final class PangguaiLocationAuthorizer: NSObject, @preconcurrency CLLocationMana
         return status == .denied || status == .restricted
     }
 
-    private func requestLocation(callback: WasherLocationCallback) {
+    fileprivate func requestLocation(callback: WasherLocationCallback) {
+        UjsCrashReporter.recordNativeBreadcrumb(tag: "PangguaiIOS", message: "location_request_start")
         finishPending(latitude: nil, longitude: nil)
         pendingCallback = callback
 
@@ -107,6 +154,7 @@ final class PangguaiLocationAuthorizer: NSObject, @preconcurrency CLLocationMana
     }
 
     private func finishPending(latitude: String?, longitude: String?) {
+        let hadCallback = pendingCallback != nil
         timeoutTask?.cancel()
         timeoutTask = nil
         manager?.delegate = nil
@@ -115,6 +163,10 @@ final class PangguaiLocationAuthorizer: NSObject, @preconcurrency CLLocationMana
         waitingForFix = false
         let callback = pendingCallback
         pendingCallback = nil
+        if hadCallback {
+            let result = (latitude != nil && longitude != nil) ? "ok" : "nil"
+            UjsCrashReporter.recordNativeBreadcrumb(tag: "PangguaiIOS", message: "location_request_done result=\(result)")
+        }
         callback?.complete(latitude: latitude, longitude: longitude)
     }
 }
@@ -125,75 +177,89 @@ final class PangguaiAlipayBridge {
     static let shared = PangguaiAlipayBridge()
     private static let appScheme = "ujsbox"
 
+    private var activeAttemptId: UUID?
     private var pendingCallback: WasherCashierCallback?
     private var launchedExternally = false
     private var resumeGraceTask: Task<Void, Never>?
 
     private init() {}
 
-    func makeCashier() -> any WasherCashier {
-        WasherPlatformBridge.shared.createCashier { orderInfo, callback in
-            let box = SendableBox(value: callback)
-            Task { @MainActor in
-                PangguaiAlipayBridge.shared.present(orderInfo: orderInfo, callback: box.value)
-            }
-        }
+    nonisolated static func makeCashier() -> any WasherCashier {
+        makeUnisolatedCashier()
     }
 
-    private func present(orderInfo: String, callback: WasherCashierCallback) {
+    nonisolated func makeCashier() -> any WasherCashier {
+        Self.makeCashier()
+    }
+
+    fileprivate func present(orderInfo: String, callback: WasherCashierCallback) {
         guard pendingCallback == nil else {
+            UjsCrashReporter.recordNativeBreadcrumb(tag: "PangguaiIOS", message: "alipay_present_skipped busy=true")
             callback.complete(resultStatus: nil)
             return
         }
-        guard let service = AlipaySDK.defaultService() else {
-            callback.complete(resultStatus: nil)
-            return
-        }
+        let attemptId = UUID()
+        activeAttemptId = attemptId
         pendingCallback = callback
         launchedExternally = true
         resumeGraceTask?.cancel()
         resumeGraceTask = nil
+        UjsCrashReporter.recordNativeBreadcrumb(tag: "PangguaiIOS", message: "alipay_pay_invoke")
 
-        service.payOrder(orderInfo, fromScheme: Self.appScheme) { resultDic in
-            let status = resultDic?["resultStatus"] as? String
-            Task { @MainActor in
-                PangguaiAlipayBridge.shared.complete(resultStatus: status)
-            }
+        guard invokeAlipayPayOrder(orderInfo: orderInfo, fromScheme: Self.appScheme, attemptId: attemptId) else {
+            UjsCrashReporter.recordNativeBreadcrumb(tag: "PangguaiIOS", message: "alipay_sdk_unavailable")
+            complete(attemptId: attemptId, resultStatus: nil)
+            return
         }
     }
 
     @discardableResult
     func handleOpenURL(_ url: URL) -> Bool {
         guard url.host?.lowercased() == "safepay" else { return false }
-        resumeGraceTask?.cancel()
-        resumeGraceTask = nil
-        AlipaySDK.defaultService()?.processOrder(withPaymentResult: url) { resultDic in
-            let status = resultDic?["resultStatus"] as? String
-            Task { @MainActor in
-                PangguaiAlipayBridge.shared.complete(resultStatus: status)
-            }
+        UjsCrashReporter.recordNativeBreadcrumb(tag: "PangguaiIOS", message: "alipay_open_url_safepay")
+        let attemptId = activeAttemptId
+        if let attemptId {
+            // Keep a bounded fallback timeout until AlipaySDK actually invokes its completion block.
+            scheduleGraceTimeout(for: attemptId, nanoseconds: 3_000_000_000)
         }
+        invokeAlipayProcessOrder(url: url, attemptId: attemptId)
         return true
     }
 
     /// If the user returns manually via app switcher without completing or cancelling in Alipay,
     /// release the waiter after a brief grace period so KMP reconciles authoritative order status.
     func handleSceneDidBecomeActive() {
-        guard pendingCallback != nil, launchedExternally else { return }
+        guard let attemptId = activeAttemptId, pendingCallback != nil, launchedExternally else { return }
+        scheduleGraceTimeout(for: attemptId, nanoseconds: 1_500_000_000)
+    }
+
+    private func scheduleGraceTimeout(for attemptId: UUID, nanoseconds: UInt64) {
         resumeGraceTask?.cancel()
         resumeGraceTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(nanoseconds: nanoseconds)
             guard !Task.isCancelled else { return }
-            self?.complete(resultStatus: nil)
+            self?.complete(attemptId: attemptId, resultStatus: nil)
         }
     }
 
-    private func complete(resultStatus: String?) {
+    fileprivate func complete(attemptId: UUID?, resultStatus: String?) {
+        guard let currentId = activeAttemptId,
+              let attemptId,
+              attemptId == currentId else {
+            return
+        }
         resumeGraceTask?.cancel()
         resumeGraceTask = nil
         launchedExternally = false
+        activeAttemptId = nil
         let callback = pendingCallback
         pendingCallback = nil
+        if callback != nil {
+            UjsCrashReporter.recordNativeBreadcrumb(
+                tag: "PangguaiIOS",
+                message: "alipay_complete hasStatus=\(resultStatus != nil)"
+            )
+        }
         callback?.complete(resultStatus: resultStatus)
     }
 }

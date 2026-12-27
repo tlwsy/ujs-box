@@ -30,8 +30,11 @@ internal class DeviceCountdowns {
 
     companion object {
         /** Only plausible future Unix timestamps; a duration or an expired deadline is not an ETA. */
-        fun untilEnd(value: String?, now: Long): Long? {
-            val stamp = value?.toLongOrNull() ?: return null
+        fun untilEnd(value: String?, now: Long, alternate: String? = null): Long? =
+            futureDuration(value, now) ?: futureDuration(alternate, now)
+
+        private fun futureDuration(value: String?, now: Long): Long? {
+            val stamp = value?.trim()?.toLongOrNull() ?: return null
             val millis = when (stamp) {
                 in 1_000_000_000L..9_999_999_999L -> stamp * 1_000
                 in 1_000_000_000_000L..9_999_999_999_999L -> stamp

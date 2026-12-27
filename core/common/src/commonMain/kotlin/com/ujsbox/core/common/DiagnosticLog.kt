@@ -6,7 +6,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.updateAndGet
-import kotlinx.coroutines.flow.update
 
 enum class DiagnosticLogLevel { INFO, WARN, ERROR }
 data class DiagnosticLogEntry(val id: Long, val timestampEpochMillis: Long, val tag: String,
@@ -22,31 +21,46 @@ fun sanitizeUrlForLog(rawUrl: String): String {
       catch (_: IllegalArgumentException) { "[INVALID_URL]" }
 }
 
-private val urlInText = Regex("""https?://[^\s]+""", RegexOption.IGNORE_CASE)
 private val querySuffix = Regex("""[?#][^\s]*""")
-private val privateNumber = Regex("""\d{9,}""")
 private val sensitiveAssignment = Regex("""\b(?:pwd|route)\s*[:=]""", RegexOption.IGNORE_CASE)
 private fun scrub(value: String): String {
     // Only single-line diagnostics are supported. Never keep part of a folded header or body.
     if (value.any(Char::isISOControl) || sensitiveAssignment.containsMatchIn(value)) return "[REDACTED]"
-    val stripped = querySuffix.replace(urlInText.replace(value) { sanitizeUrlForLog(it.value) }, "")
-    return AppLogger.redact(privateNumber.replace(stripped, "[REDACTED]"))
+    return querySuffix.replace(CrashReportSanitizer.sanitizeLine(value), "")
 }
 
-/** In-memory only. Producers supply diagnostic metadata, never response bodies or user-entered text. */
+/** Called on the recording thread. Implementations must support concurrent, bounded writes. */
+fun interface BreadcrumbSink {
+    fun onEntry(line: String)
+}
+
+/** Producers supply diagnostic metadata, never response bodies or user-entered text. */
 class DiagnosticLogStore(private val maxEntries: Int = 200) {
     init { require(maxEntries > 0) }
     private val history = MutableStateFlow(emptyList<DiagnosticLogEntry>())
     private val sequence = MutableStateFlow(0L)
+    private val breadcrumbSink = MutableStateFlow<BreadcrumbSink?>(null)
     val entries: StateFlow<List<DiagnosticLogEntry>> = history.asStateFlow()
+    fun setBreadcrumbSink(sink: BreadcrumbSink?) { breadcrumbSink.value = sink }
+
     fun record(tag: String, message: String, level: DiagnosticLogLevel = DiagnosticLogLevel.INFO) {
         val safeTag = scrub(tag).take(64)
         val safeMessage = scrub(message).take(2048)
-        history.update { previous ->
+        val entry = history.updateAndGet { previous ->
             val id = sequence.updateAndGet { it + 1 }
             previous.takeLast(maxEntries - 1) + DiagnosticLogEntry(id, Clock.System.now().toEpochMilliseconds(), safeTag, level, safeMessage)
+        }.last()
+        // StateFlow may retry its update. Deliver only the committed entry, outside that loop.
+        val sink = breadcrumbSink.value ?: return
+        try {
+            sink.onEntry(formatEntryLine(entry))
+        } catch (_: Exception) {
+            // Isolate a failing file sink from business operations and avoid recursive logging.
+            breadcrumbSink.compareAndSet(sink, null)
         }
     }
     fun clear() { history.value = emptyList() }
-    fun exportText(): String = entries.value.joinToString("\n") { "${it.timestampEpochMillis} [${it.level}] ${it.tag} ${it.message}" }
+    fun formatEntryLine(entry: DiagnosticLogEntry): String =
+        "${entry.timestampEpochMillis} [${entry.level}] ${entry.tag} ${entry.message}"
+    fun exportText(): String = entries.value.joinToString("\n", transform = ::formatEntryLine)
 }

@@ -55,6 +55,7 @@ class PangguaiRepository internal constructor(
         onInvalidateRefreshClock = { lastRefresh = 0L },
         handleFailure = ::handleFailure,
         orderPollDelayMillis = orderPollDelayMillis,
+        diagnostics = api.diagnostics,
     )
 
     private fun now() = Clock.System.now().toEpochMilliseconds()

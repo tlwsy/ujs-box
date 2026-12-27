@@ -8,6 +8,7 @@ struct RootTabView: View {
 
     @Environment(UjsSession.self) private var session
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     #if DEBUG
     @AppStorage("ujs_developer_mode_enabled") private var diagnosticsEntryEnabled = true
     #else
@@ -21,6 +22,8 @@ struct RootTabView: View {
     @State private var hubState: CampusHubState?
     @State private var showDiagnosticsSheet = false
     @State private var showAuthSheet = false
+    @State private var alertCrash: CrashReport?
+    @State private var inspectedCrash: CrashReport?
     @State private var hasObservedCacheScope = false
     @State private var previousCacheScope: String?
 
@@ -137,6 +140,49 @@ struct RootTabView: View {
         .sheet(isPresented: $showAuthSheet) {
             CampusAuthSheetView()
                 .environment(session)
+        }
+        .sheet(item: Binding(
+            get: { inspectedCrash.map(CrashReportSheetItem.init) },
+            set: { if $0 == nil { inspectedCrash = nil } }
+        )) { item in
+            CrashReportDetailSheetView(report: item.report)
+        }
+        .onChange(of: UjsCrashReporter.shared.unacknowledgedCrash?.id, initial: true) { _, _ in
+            if alertCrash == nil, inspectedCrash == nil, let pending = UjsCrashReporter.shared.unacknowledgedCrash {
+                alertCrash = pending
+            }
+        }
+        .alert(
+            "上次运行发生异常退出",
+            isPresented: Binding(
+                get: { alertCrash != nil },
+                set: { presented in
+                    if !presented, let current = alertCrash {
+                        alertCrash = nil
+                        UjsCrashReporter.shared.acknowledge(current)
+                    }
+                }
+            ),
+            presenting: alertCrash
+        ) { crash in
+            Button("查看崩溃报告") {
+                alertCrash = nil
+                UjsCrashReporter.shared.acknowledge(crash)
+                inspectedCrash = crash
+            }
+            if let issueURL = UjsCrashReporter.shared.githubIssueURL(for: crash) {
+                Button("提交 GitHub Issue") {
+                    alertCrash = nil
+                    UjsCrashReporter.shared.acknowledge(crash)
+                    openURL(issueURL)
+                }
+            }
+            Button("稍后再看", role: .cancel) {
+                alertCrash = nil
+                UjsCrashReporter.shared.acknowledge(crash)
+            }
+        } message: { crash in
+            Text("已捕获脱敏崩溃信息（\(crash.title)），不含学号、密码、Cookie 或支付串。你也可以随时在「运行诊断」中查看。")
         }
         #if DEBUG
         .sheet(isPresented: $showDiagnosticsSheet, onDismiss: {

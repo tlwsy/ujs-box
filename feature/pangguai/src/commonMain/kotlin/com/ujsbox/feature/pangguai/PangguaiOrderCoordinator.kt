@@ -1,5 +1,6 @@
 package com.ujsbox.feature.pangguai
 
+import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.core.common.DomainError
 import com.ujsbox.core.storage.SecureStorage
 import kotlinx.coroutines.CancellationException
@@ -26,6 +27,7 @@ internal class PangguaiOrderCoordinator(
     private val onInvalidateRefreshClock: () -> Unit,
     private val handleFailure: (Exception) -> Unit,
     private val orderPollDelayMillis: Long = 1_500L,
+    private val diagnostics: DiagnosticLogStore? = null,
 ) {
     private val orders = WasherOrders(
         secure = secure,
@@ -41,6 +43,7 @@ internal class PangguaiOrderCoordinator(
         },
         onOrderPaid = ::syncAfterPayment,
         pollDelayMillis = orderPollDelayMillis,
+        diagnostics = diagnostics,
     )
 
     private var simulation: SimulatedWasherOrder? = null
@@ -175,7 +178,7 @@ internal class PangguaiOrderCoordinator(
                         val page = catalog ?: return
                         if (!canOrder(page)) return
                         orders.start(account.phone, page, event, merchant, sessionActive) { mode ->
-                            api.quote(account.token, page.deviceId, mode)
+                            quote(account.token, page.deviceId, mode)
                         }
                     }
                     is PangguaiUiEvent.CheckPayment -> orders.recheck(event.checkout, merchant, sessionActive)
@@ -245,6 +248,18 @@ internal class PangguaiOrderCoordinator(
         }
     }
 
+    private suspend fun quote(token: String, deviceId: String, mode: WasherItem): QuoteResult {
+        diagnostics?.record("Pangguai", "quote_start")
+        var accepted = false
+        try {
+            val result = api.quote(token, deviceId, mode)
+            accepted = result.purchase != null
+            return result
+        } finally {
+            diagnostics?.record("Pangguai", if (accepted) "quote_ok" else "quote_reject")
+        }
+    }
+
     suspend fun checkSelectedPrice(option: LaundryServiceOption) {
         val mode = option.quoteItem ?: return
         val (page, account) = lock.withLock {
@@ -262,7 +277,7 @@ internal class PangguaiOrderCoordinator(
             pending to account
         }
         try {
-            val result = readForRefresh { api.quote(account.token, page.deviceId, mode) }
+            val result = readForRefresh { quote(account.token, page.deviceId, mode) }
             lock.withLock {
                 if (catalog !== page) return
                 val message = result.value?.message ?: when (result.error) {
@@ -298,12 +313,12 @@ internal class PangguaiOrderCoordinator(
             }
         } ?: return false
         var latest: LaundryDeviceSummary? = null
-        repeat(2) { attempt ->
+        for (attempt in 0..1) {
             val sample = readForRefresh { api.deviceDetails(account.token, deviceId) }
             val detail = sample.value
             if (detail != null) {
                 latest = detail.withCategoryFallback(latest)
-                if (detail.canFollow) return@repeat
+                if (detail.canFollow) break
             }
             if (attempt == 0 && orderPollDelayMillis > 0L) delay(orderPollDelayMillis)
         }

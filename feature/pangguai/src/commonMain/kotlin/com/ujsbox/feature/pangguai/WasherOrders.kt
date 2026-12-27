@@ -1,5 +1,6 @@
 package com.ujsbox.feature.pangguai
 
+import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.core.storage.SecureStorage
 import com.ujsbox.core.storage.StorageNamespace
 import com.ujsbox.feature.pangguai.WasherCheckoutStage.*
@@ -81,6 +82,7 @@ internal class WasherOrders(
     private val handleSessionFailure: (Exception) -> Boolean,
     private val onOrderPaid: suspend (deviceId: String, pickupMinutes: Int?) -> Boolean = { _, _ -> false },
     private val pollDelayMillis: Long = 1_500L,
+    private val diagnostics: DiagnosticLogStore? = null,
 ) {
     private val namespace = StorageNamespace.PANGGUAI
     private var current: WashAttempt? = null
@@ -138,13 +140,14 @@ internal class WasherOrders(
                 val result = quote(mode)
                 val purchase = result.purchase ?: return@execute attempt.record.view(FAILED, result.message)
                 if (!live(attempt, active)) return@execute interrupted(attempt)
-                val approval = merchant.approve(purchase)
+                val approval = merchant.requestLocation(purchase)
                     ?: return@execute attempt.record.view(FAILED, "无法获取当前位置，请开启定位服务后重试。")
                 lock.withLock {
                     if (current !== attempt || !active() || !approval.fresh()) return@execute interrupted(attempt)
                     secure.write(namespace, key, Json.encodeToString(attempt.record))
                     attempt.persisted = true
                 }
+                diagnostics?.record("Pangguai", "create_order")
                 val receipt = merchant.create(approval) ?: return@execute attempt.pending()
                 // Preserve a late receipt for the original owner, even after logout.
                 withContext(NonCancellable) {
@@ -162,18 +165,59 @@ internal class WasherOrders(
                     }
                 }
                 if (attempt.record.receipt == null || !live(attempt, active)) return@execute attempt.pending()
-                val prepared = merchant.prepare(receipt, mode.amount, again = false)
-                val request = prepared.request ?: return@execute attempt.pending(
+                val request = merchant.prepay(receipt, mode.amount, again = false) ?: return@execute attempt.pending(
                     "支付参数校验未通过，未打开支付宝，可刷新状态或取消订单。",
                     canCancel = true,
                 )
                 if (!live(attempt, active, CASHIER, "正在打开支付宝…")) {
                     return@execute attempt.pending(canResume = true, canCancel = true)
                 }
-                val hint = event.cashier.present(request)
+                val hint = event.cashier.presentWithDiagnostics(request)
                 if (!live(attempt, active, CHECKING, "正在确认付款结果…")) return@execute attempt.pending()
                 reconcileAfterCashier(attempt, merchant, receipt, hint)
             }
+        }
+    }
+
+    private suspend fun WasherMerchant.requestLocation(purchase: WasherPurchase): ApprovedWash? {
+        diagnostics?.record("Pangguai", "location_request")
+        var approval: ApprovedWash? = null
+        try {
+            approval = approve(purchase)
+            return approval
+        } finally {
+            diagnostics?.record("Pangguai", if (approval != null) "location_ok" else "location_missing")
+        }
+    }
+
+    private suspend fun WasherMerchant.prepay(
+        receipt: WasherReceipt, amount: String, again: Boolean,
+    ): WasherAlipayRequest? {
+        var request: WasherAlipayRequest? = null
+        try {
+            request = prepare(receipt, amount, again).request
+            return request
+        } finally {
+            diagnostics?.record("Pangguai", if (request != null) "prepay_ok" else "prepay_reject")
+        }
+    }
+
+    private suspend fun WasherCashier.presentWithDiagnostics(request: WasherAlipayRequest): WasherPaymentHint {
+        diagnostics?.record("Pangguai", "cashier_launch")
+        try {
+            return present(request)
+        } finally {
+            diagnostics?.record("Pangguai", "cashier_return")
+        }
+    }
+
+    private suspend fun WasherMerchant.readStatus(receipt: WasherReceipt): WasherStatus {
+        var status = WasherStatus.UNKNOWN
+        try {
+            status = query(receipt)
+            return status
+        } finally {
+            diagnostics?.record("Pangguai", "reconcile_result status=$status")
         }
     }
 
@@ -202,22 +246,21 @@ internal class WasherOrders(
         return {
             execute(attempt) {
                 if (!live(attempt, active)) return@execute attempt.pending()
-                when (merchant.query(receipt)) {
+                when (merchant.readStatus(receipt)) {
                     WasherStatus.PAID -> settlePaid(attempt, merchant, receipt)
                     WasherStatus.CLOSED -> attempt.record.view(CANCELLED, "订单已关闭。")
                     WasherStatus.REFUNDED -> attempt.record.view(CANCELLED, "订单已退款。")
                     WasherStatus.REFUNDING -> attempt.pending("订单退款中，请稍后刷新状态。")
                     WasherStatus.UNKNOWN -> attempt.pending()
                     WasherStatus.UNPAID -> {
-                        val prepared = merchant.prepare(receipt, attempt.record.amount, again = true)
-                        val request = prepared.request ?: return@execute attempt.pending(
+                        val request = merchant.prepay(receipt, attempt.record.amount, again = true) ?: return@execute attempt.pending(
                             "未能获取支付参数，请刷新状态或取消订单。",
                             canCancel = true,
                         )
                         if (!live(attempt, active, CASHIER, "正在打开支付宝…")) {
                             return@execute attempt.pending(canResume = true, canCancel = true)
                         }
-                        val hint = cashier.present(request)
+                        val hint = cashier.presentWithDiagnostics(request)
                         if (!live(attempt, active, CHECKING, "正在确认付款结果…")) return@execute attempt.pending()
                         reconcileAfterCashier(attempt, merchant, receipt, hint)
                     }
@@ -234,9 +277,9 @@ internal class WasherOrders(
         if (view !== visible || view.stage != PENDING || !view.canCancel) return null
         attempt.ui = attempt.record.view(CHECKING, "正在取消订单…")
         return {
-            execute(attempt) {
+            execute(attempt, cancelling = true) {
                 if (!live(attempt, active)) return@execute attempt.pending()
-                when (merchant.query(receipt)) {
+                when (merchant.readStatus(receipt)) {
                     WasherStatus.PAID -> settlePaid(attempt, merchant, receipt)
                     WasherStatus.CLOSED -> attempt.record.view(CANCELLED, "订单已关闭。")
                     WasherStatus.REFUNDED -> attempt.record.view(CANCELLED, "订单已退款。")
@@ -282,7 +325,7 @@ internal class WasherOrders(
         val attempts = if (hint == WasherPaymentHint.CANCELLED) 1 else 4
         var lastStatus = WasherStatus.UNKNOWN
         repeat(attempts) { index ->
-            lastStatus = merchant.query(receipt)
+            lastStatus = merchant.readStatus(receipt)
             if (lastStatus != WasherStatus.UNPAID && lastStatus != WasherStatus.UNKNOWN) {
                 return resolveStatus(attempt, merchant, receipt, lastStatus, hint)
             }
@@ -293,7 +336,7 @@ internal class WasherOrders(
 
     private suspend fun reconcile(
         attempt: WashAttempt, merchant: WasherMerchant, receipt: WasherReceipt, hint: WasherPaymentHint,
-    ): WasherCheckout = resolveStatus(attempt, merchant, receipt, merchant.query(receipt), hint)
+    ): WasherCheckout = resolveStatus(attempt, merchant, receipt, merchant.readStatus(receipt), hint)
 
     private suspend fun resolveStatus(
         attempt: WashAttempt,
@@ -335,7 +378,9 @@ internal class WasherOrders(
             if (attempt.persisted) {
                 try {
                     lock.withLock { secure.write(namespace, attempt.key, Json.encodeToString(attempt.record)) }
-                } catch (_: Exception) { /* Non-fatal; order is already paid. */ }
+                } catch (_: Exception) {
+                    diagnostics?.record("Pangguai", "sync_result journal=false")
+                }
             }
         }
         val timerSynced = try {
@@ -345,6 +390,7 @@ internal class WasherOrders(
         } catch (_: Exception) {
             false
         }
+        diagnostics?.record("Pangguai", "sync_result device=$syncOk timer=$timerSynced")
         val message = when {
             syncOk && timerSynced -> "付款成功，已通知设备启动并同步倒计时。"
             syncOk -> "付款成功，已通知设备启动，请查看设备状态。"
@@ -357,7 +403,7 @@ internal class WasherOrders(
     private fun interrupted(attempt: WashAttempt) = if (attempt.persisted) attempt.pending()
         else attempt.record.view(FAILED, "下单已中断，请稍后重试。")
 
-    private suspend fun execute(attempt: WashAttempt, work: suspend () -> WasherCheckout) {
+    private suspend fun execute(attempt: WashAttempt, cancelling: Boolean = false, work: suspend () -> WasherCheckout) {
         var outcome: WasherCheckout? = null
         var failure: Exception? = null
         try {
@@ -373,6 +419,7 @@ internal class WasherOrders(
             withContext(NonCancellable) {
                 lock.withLock {
                     val result = outcome ?: interrupted(attempt)
+                    if (cancelling) diagnostics?.record("Pangguai", "cancel_result stage=${result.stage}")
                     // A rejected create can finish after logout. Retire only the exact
                     // journaled intent, never a later login's unrelated order.
                     val detached = current !== attempt

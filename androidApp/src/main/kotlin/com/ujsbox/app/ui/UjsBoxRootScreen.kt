@@ -1,9 +1,12 @@
 package com.ujsbox.app.ui
 
 import android.content.Context
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -13,8 +16,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ujsbox.app.AndroidCrashReporter
 import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.design.UjsRadius
+import com.ujsbox.core.common.CrashReport
 import com.ujsbox.feature.academic.AcademicTab
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicUiState
@@ -38,6 +44,7 @@ private val panelVisibilityKey = if (BuildConfig.DEBUG) "developer_mode_enabled"
 @Composable
 internal fun UjsBoxRootScreen(
     models: RootModels,
+    crashReporter: AndroidCrashReporter? = null,
     initialRouteHost: String? = null,
     academicDeepLink: AcademicDeepLinkTarget? = null,
     routeNonce: Int = 0,
@@ -59,6 +66,8 @@ internal fun UjsBoxRootScreen(
     val access = observeCampusAccess(campusAuthViewModel, models.campusSessionClient)
     var showDevSheet by remember { mutableStateOf(false) }
     var showAuthSheet by remember { mutableStateOf(false) }
+    var inspectedCrash by remember { mutableStateOf<CrashReport?>(null) }
+    val pendingCrash = crashReporter?.unacknowledgedCrash?.collectAsStateWithLifecycle()?.value
     val onLogin = { showAuthSheet = true }
 
     fun setPanelVisible(enabled: Boolean) {
@@ -140,7 +149,46 @@ internal fun UjsBoxRootScreen(
                     showDevSheet = false
                     showAuthSheet = true
                 },
+                crashReporter = crashReporter,
             ).Sheet()
         }
+    }
+
+    if (crashReporter != null && pendingCrash != null && inspectedCrash == null) {
+        AlertDialog(
+            onDismissRequest = { crashReporter.acknowledge(pendingCrash.id) },
+            title = { Text("上次运行发生异常退出") },
+            text = {
+                Text("已捕获脱敏崩溃信息（${pendingCrash.title}），不含学号、密码、Cookie 或支付串。可查看详情或直接提交 GitHub Issue 协助排查。")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        crashReporter.acknowledge(pendingCrash.id)
+                        openCrashIssueUrl(context, crashReporter.githubIssueUrl(pendingCrash))
+                    },
+                ) {
+                    Text("提交 Issue")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        crashReporter.acknowledge(pendingCrash.id)
+                        inspectedCrash = pendingCrash
+                    },
+                ) {
+                    Text("查看详情")
+                }
+            },
+        )
+    }
+
+    if (crashReporter != null && inspectedCrash != null) {
+        CrashReportDetailDialog(
+            report = inspectedCrash!!,
+            crashReporter = crashReporter,
+            onDismiss = { inspectedCrash = null },
+        )
     }
 }

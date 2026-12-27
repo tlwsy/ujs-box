@@ -50,6 +50,8 @@ struct DiagnosticsLogsFormView: View {
     #endif
     @State private var logEntries: [DiagnosticLogEntry] = []
     @State private var clipboardFeedback: String?
+    @State private var selectedCrash: CrashReport?
+    private var crashReporter: UjsCrashReporter { UjsCrashReporter.shared }
 
     var body: some View {
         Form {
@@ -78,6 +80,57 @@ struct DiagnosticsLogsFormView: View {
                 }
                 .frame(minHeight: UjsTouchTarget.minimum)
                 #endif
+            }
+
+            Section {
+                if crashReporter.reports.isEmpty {
+                    Text("暂无崩溃记录。发生异常退出后，下次启动会自动保存脱敏报告并显示在这里。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(crashReporter.reports, id: \.id) { report in
+                        Button {
+                            crashReporter.acknowledge(report)
+                            selectedCrash = report
+                        } label: {
+                            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                                HStack(spacing: UjsSpacing.sm) {
+                                    Text(report.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(UjsSemanticColors.dangerTint)
+                                    Spacer()
+                                    Text(report.source)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(CrashReportDetailSheetView.formatTimestamp(report.timestampEpochMillis))
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                if !report.summary.isEmpty {
+                                    Text(report.summary)
+                                        .font(.caption)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button(role: .destructive) {
+                        crashReporter.clearAll()
+                    } label: {
+                        Text("清空崩溃记录")
+                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                    }
+                }
+            } header: {
+                Text("崩溃记录 (\(crashReporter.reports.count))")
+                    .monospacedDigit()
+            } footer: {
+                Text("仅保存在本机并自动脱敏，点击可复制、分享或提交 GitHub Issue。")
             }
 
             Section {
@@ -149,6 +202,12 @@ struct DiagnosticsLogsFormView: View {
                 guard !Task.isCancelled else { return }
                 logEntries = entries
             }
+        }
+        .sheet(item: Binding(
+            get: { selectedCrash.map(CrashReportSheetItem.init) },
+            set: { if $0 == nil { selectedCrash = nil } }
+        )) { item in
+            CrashReportDetailSheetView(report: item.report)
         }
     }
 

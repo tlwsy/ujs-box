@@ -2,6 +2,7 @@ package com.ujsbox.feature.pangguai
 
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.core.common.DomainError
 import com.ujsbox.core.network.IsolatedHttpClient
 import com.ujsbox.core.network.NetworkNamespace
@@ -78,7 +79,9 @@ class PangguaiDeviceFlowTest {
         }
     }
     private val http = HttpClient(engine)
-    private val api = QiekjApiClient(IsolatedHttpClient(NetworkNamespace.PANGGUAI, http, ConstantCookiesStorage()), null)
+    private val diagnostics = DiagnosticLogStore()
+    private val api = QiekjApiClient(IsolatedHttpClient(NetworkNamespace.PANGGUAI, http, ConstantCookiesStorage()),
+        null, diagnostics = diagnostics)
     private var repo = PangguaiRepository(api, secure, cache)
     private val devices get() = assertIs<PangguaiUiState.Content>(repo.state.value).devices
 
@@ -233,6 +236,90 @@ class PangguaiDeviceFlowTest {
         latestUsed = """[{"goodsId":"2345","available":true}]"""
         repo.handle(PangguaiUiEvent.Refresh)
         assertEquals("00", devices.single().categoryCode)
+    }
+
+    @Test fun businessCodesPreserveLiveEstimatesAndQueueAcrossRefresh() = runBlocking {
+        val end = System.currentTimeMillis() + 12 * MINUTE_MS
+        latestUsed = """[{"goodsId":"2345","deviceErrorCode":5066,"available":false,
+            "deviceErrorMsg":"fixture-private","endUseTimeValue":$end}]"""
+        signIn()
+        assertTrue(devices.single().canFollow)
+        repo.handle(PangguaiUiEvent.StartReminder("2345", true, 0))
+        assertEquals(end, repo.reminderPlan.value.alerts.last().fireAtMillis)
+        for ((field, expected) in listOf(
+            """"remainingSeconds":420""" to 7, """"remainingMinutes":"5"""" to 5,
+            """"endUseTimeValue":0,"endUseTime":${end / 1000}""" to 12, """"endUseTime":"$end"""" to 12,
+        )) {
+            latestUsed = """[{"goodsId":"2345","deviceErrorCode":"B42",$field}]"""
+            repo.handle(PangguaiUiEvent.Refresh)
+            assertTrue(devices.single().canFollow)
+            assertEquals(expected, devices.single().remainingMinutes)
+            assertEquals(2, repo.reminderPlan.value.alerts.size)
+        }
+        detail = """{"available":false,"remainTime":420,"deviceErrorCode":5066}"""
+        val raw = api.deviceDetails("fixture-session", "2345")
+        assertTrue(raw.isOccupied && raw.hasCountdown == true)
+        assertFalse(raw.hasFault || raw.canFollow)
+        assertNull(raw.remainingMinutes)
+        detail = """{"available":true,"remainingSeconds":60,"deviceErrorCode":5066}"""
+        val conflict = api.deviceDetails("fixture-session", "2345")
+        assertFalse(conflict.hasFault || conflict.available || conflict.statusKnown || conflict.canFollow)
+    }
+
+    @Test fun busyNoticesInRowsAndErrorEnvelopesDoNotInventDeadlines() = runBlocking {
+        for (message in listOf("洗涤中", "正在洗涤", "工作中", "正在工作", "忙碌", "脱水", "烘干中",
+            "吹风中", "已启动", "进行中", "已被预约", "预约中", "您正在使用", "本人使用", "订单进行中")) {
+            detail = """{"deviceErrorCode":409,"deviceErrorMsg":"该设备$message"}"""
+            detailEnvelope = null
+            val busy = api.deviceDetails("fixture-session", "2345")
+            assertTrue(busy.isOccupied && !busy.hasFault && !busy.canFollow, message)
+            detailEnvelope = """{"code":409,"message":"$message，请稍后再试"}"""
+            val notice = api.deviceDetails("fixture-session", "2345")
+            assertTrue(notice.isOccupied && !notice.hasFault && !notice.canFollow, message)
+        }
+        detailEnvelope = null
+        for (message in listOf("未被占用", "空闲", "未启动", "未被预约", "非空闲", "未处于使用中", "无设备故障")) {
+            detail = """{"deviceErrorMsg":"设备$message","available":true,"deviceErrorCode":409}"""
+            val free = api.deviceDetails("fixture-session", "2345")
+            assertFalse(free.isOccupied || free.hasFault, message)
+        }
+    }
+
+    @Test fun hardwareAndServiceRestrictionsOverrideConflictingCountdowns() = runBlocking {
+        for (code in listOf("E01", "f01", "E-03")) {
+            detail = """{"deviceErrorCode":"$code","deviceErrorMsg":"正在洗涤","remainingMinutes":7}"""
+            assertTrue(api.deviceDetails("fixture-session", "2345").hasFault)
+        }
+        for (message in listOf("故障", "异常", "离线", "断电", "损坏", "维修中", "无故障，但已离线")) {
+            detail = """{"deviceErrorCode":409,"deviceErrorMsg":"正在洗涤，设备$message","remainTime":360}"""
+            val fault = api.deviceDetails("fixture-session", "2345")
+            assertTrue(fault.hasFault && !fault.isOccupied && fault.hasCountdown == null)
+        }
+        detailEnvelope = """{"code":5023,"msg":"休息中"}"""
+        assertTrue(api.deviceDetails("fixture-session", "2345").isResting)
+        detailEnvelope = """{"code":409,"msg":"设备忙碌","message":"设备断电"}"""
+        assertTrue(api.deviceDetails("fixture-session", "2345").hasFault)
+    }
+
+    @Test fun onlyAllowlistedStatusMetadataReachesDiagnostics() = runBlocking {
+        latestUsed = """[{"goodsId":"2345","goodsName":"fixture-name","location":"fixture-location",
+            "deviceErrorCode":5066,"deviceErrorMsg":"洗涤中 fixture-private","remainingSeconds":420,
+            "workStatus":10,"soldState":1,"phone":"fixture-phone","imei":"fixture-imei"}]"""
+        signIn()
+        detail = """{"deviceErrorCode":"invalid=fixture-private","soldState":"fixture-private","workStatus":123456789}"""
+        scan(shortQr, ScanResult.MATCH)
+        val messages = diagnostics.entries.value.map { assertEquals("Pangguai", it.tag); it.message }
+        assertEquals(3, messages.size)
+        assertEquals("endpoint=goods/latestUsed code=5066 signal=OCCUPIED message=occupied available=null " +
+            "endUseTimeValue=false remainTime=false remainingSeconds=true remainingMinutes=false workStatus=10 soldState=1",
+            messages.first())
+        assertContains(messages[1], "endpoint=goods/scan/v2")
+        assertContains(messages.last(), "endpoint=goods/normal/details code=none")
+        val log = messages.joinToString()
+        assertNoRawQr(log)
+        for (secret in listOf("fixture", "2345", "123456789", "洗涤中", "420", "imei", "phone", "NQT")) {
+            assertFalse(secret in log)
+        }
     }
 
     @Test fun scanReportsFaultBeforeAvailabilityOrTimingAndRecoversOnRefresh() = runBlocking {

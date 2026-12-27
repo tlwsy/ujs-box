@@ -19,6 +19,7 @@ class UjsBoxApplication : Application() {
     internal val pangguaiAlarms by lazy { PangguaiAlarms(this) }
     internal val academicAlarms by lazy { AcademicAlarms(this) }
     internal val parcelAlarms by lazy { ParcelAlarms(this) }
+    internal val crashReporter by lazy { AndroidCrashReporter.create(this) }
 
     val container: AppContainer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         AppContainer(
@@ -29,11 +30,14 @@ class UjsBoxApplication : Application() {
                 laundryOrderAuthority = AndroidWasherOrderAuthority(applicationContext),
                 laundryPhoneBrand = Build.MANUFACTURER.orEmpty().ifBlank { "Android" },
             )
-        )
+        ).also { appContainer ->
+            crashReporter.attachBreadcrumbSink(appContainer.diagnosticLogStore)
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
+        crashReporter.install()
         // Delete any leftover ephemeral card WebView profiles from prior runs before any are loaded in memory.
         AndroidXProfileWebIsolationEngine.sweepStaleProfiles()
         MapLibre.getInstance(this)

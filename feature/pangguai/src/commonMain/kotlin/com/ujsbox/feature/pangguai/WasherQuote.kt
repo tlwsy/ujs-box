@@ -88,7 +88,8 @@ internal class WasherQuote(
         }
         if (!device.optional("deviceErrorCode", "", "0", "0000") || !device.optional("deviceErrorMsg", "") ||
             !device.optional("available", "true", "1") ||
-            DeviceCountdowns.untilEnd(device.field("endUseTimeValue"), Clock.System.now().toEpochMilliseconds()) != null ||
+            DeviceCountdowns.untilEnd(device.field("endUseTimeValue"), Clock.System.now().toEpochMilliseconds(),
+                device.field("endUseTime")) != null ||
             listOf("remainTime", "remainingSeconds", "remainingMinutes").any { !device.optional(it, "0") }) {
             return QuoteResult("设备当前不可用，请刷新状态后再试。")
         }

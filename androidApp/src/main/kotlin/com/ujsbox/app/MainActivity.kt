@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
             UjsBoxTheme {
                 UjsBoxRootScreen(
                     models = models,
+                    crashReporter = app.crashReporter,
                     initialRouteHost = deepLinkHost,
                     academicDeepLink = deepLinkAcademic,
                     routeNonce = deepLinkNonce,

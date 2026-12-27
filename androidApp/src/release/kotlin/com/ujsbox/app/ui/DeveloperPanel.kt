@@ -12,6 +12,7 @@ internal fun DeveloperPanel.Content() {
     PanelVisibilitySwitch(developerModeEnabled, onToggleDeveloperMode)
     CampusSessionDiagnosticsCard(campusAuthViewModel)
     CheckSessionButton(campusAuthViewModel)
+    CrashReportsCard(crashReporter)
     Text("脱敏运行日志", style = MaterialTheme.typography.titleSmall)
     DiagnosticLogs(models.diagnosticLogStore)
 }

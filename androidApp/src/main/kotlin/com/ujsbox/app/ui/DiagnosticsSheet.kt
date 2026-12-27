@@ -3,18 +3,23 @@ package com.ujsbox.app.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -22,6 +27,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,7 +40,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ujsbox.app.AndroidCrashReporter
 import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.R
 import com.ujsbox.app.design.LocalUjsSemanticColors
@@ -42,6 +50,7 @@ import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
+import com.ujsbox.core.common.CrashReport
 import com.ujsbox.core.common.DiagnosticLogLevel
 import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.schoolauth.CampusAuthUiEvent
@@ -60,6 +69,7 @@ internal class DeveloperPanel(
     val onToggleDeveloperMode: (Boolean) -> Unit,
     val models: RootModels,
     val onOpenAuthSheet: () -> Unit,
+    val crashReporter: AndroidCrashReporter? = null,
 ) {
     @Composable
     fun Sheet() {
@@ -339,4 +349,246 @@ private fun formatLogTimestamp(epochMillis: Long): String = runCatching {
 internal fun copyPlainText(context: Context, label: String, text: String) {
     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     manager.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+internal fun shareCrashReportText(context: Context, markdown: String) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "UJS Box 脱敏崩溃报告")
+        putExtra(Intent.EXTRA_TEXT, markdown)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "分享脱敏崩溃报告"))
+    }
+}
+
+internal fun openCrashIssueUrl(context: Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    runCatching {
+        context.startActivity(intent)
+    }
+}
+
+@Composable
+internal fun CrashReportsCard(crashReporter: AndroidCrashReporter?) {
+    if (crashReporter == null) return
+    val reports by crashReporter.reports.collectAsStateWithLifecycle()
+    var selected by remember { mutableStateOf<CrashReport?>(null) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = UjsRadius.cardShape,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(UjsSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "崩溃记录 (${reports.size})",
+                    style = MaterialTheme.typography.titleSmall.tabularNumbers(),
+                )
+                if (reports.isNotEmpty()) {
+                    TextButton(
+                        onClick = { crashReporter.clearAll() },
+                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Text("清空")
+                    }
+                }
+            }
+            if (reports.isEmpty()) {
+                Text(
+                    text = "暂无崩溃记录。发生异常退出后，下次启动会自动保存脱敏报告并显示在这里。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                reports.forEach { report ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = UjsRadius.cardShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                crashReporter.acknowledge(report.id)
+                                selected = report
+                            },
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = UjsTouchTarget.minimum)
+                                .padding(UjsSpacing.md),
+                            verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = report.title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = report.source,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                text = formatSessionTimestamp(report.timestampEpochMillis),
+                                style = MaterialTheme.typography.labelSmall.tabularNumbers(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (report.summary.isNotBlank()) {
+                                Text(
+                                    text = report.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    selected?.let { report ->
+        CrashReportDetailDialog(
+            report = report,
+            crashReporter = crashReporter,
+            onDismiss = { selected = null },
+        )
+    }
+}
+
+@Composable
+internal fun CrashReportDetailDialog(
+    report: CrashReport,
+    crashReporter: AndroidCrashReporter,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val markdown = remember(report) { crashReporter.markdown(report) }
+    val issueUrl = remember(report) { crashReporter.githubIssueUrl(report) }
+    var feedback by remember(report) { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("崩溃报告 · ${report.title}") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = UjsSpacing.xxxl * 11)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+            ) {
+                Text(
+                    text = "${report.platform} ${report.osVersion} · ${report.appVersion} · ${formatSessionTimestamp(report.timestampEpochMillis)}",
+                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "报告已自动过滤学号、手机号、密码、Cookie、Token 与支付订单串。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (report.summary.isNotBlank()) {
+                    Text(text = report.summary, style = MaterialTheme.typography.bodySmall)
+                }
+                Text("调用栈（已脱敏）", style = MaterialTheme.typography.labelMedium)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = UjsRadius.smallShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = report.stackTrace.ifBlank { "无可用调用栈" },
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.padding(UjsSpacing.sm),
+                    )
+                }
+                Text("崩溃前日志（已脱敏）", style = MaterialTheme.typography.labelMedium)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = UjsRadius.smallShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = report.breadcrumbs.ifBlank { "无最近日志" },
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.padding(UjsSpacing.sm),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            copyPlainText(context, "UJSBoxCrashReport", markdown)
+                            feedback = "已复制完整脱敏报告"
+                        },
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Text("复制")
+                    }
+                    OutlinedButton(
+                        onClick = { shareCrashReportText(context, markdown) },
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Text("分享")
+                    }
+                }
+                feedback?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            FilledTonalButton(
+                onClick = {
+                    openCrashIssueUrl(context, issueUrl)
+                    onDismiss()
+                },
+                shape = UjsRadius.capsuleShape,
+                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text("提交 Issue")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+            ) {
+                Text("关闭")
+            }
+        },
+    )
 }

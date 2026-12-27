@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct UJSBoxApp: App {
+    @UIApplicationDelegateAdaptor(UjsAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var session: UjsSession?
 
@@ -17,6 +18,7 @@ struct UJSBoxApp: App {
             return
         }
         #endif
+        UjsCrashReporter.shared.install()
         let created = UjsSession()
         _session = State(initialValue: created)
         GradeWatchBridge.registerBackgroundTask { [weak created] in
