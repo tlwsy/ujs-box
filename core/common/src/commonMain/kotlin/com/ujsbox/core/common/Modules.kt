@@ -14,7 +14,8 @@ enum class ModuleId(val key: String, val displayName: String, val category: Modu
     BATH("bath", "洗浴热水", ModuleCategory.THIRD_PARTY),
     BUS("bus", "实时公交", ModuleCategory.THIRD_PARTY),
     LIBRARY("library", "图书馆座位", ModuleCategory.THIRD_PARTY),
-    PARCEL("parcel", "驿站取件", ModuleCategory.THIRD_PARTY)
+    PARCEL("parcel", "驿站取件", ModuleCategory.THIRD_PARTY),
+    FEEDBACK("feedback", "意见反馈", ModuleCategory.THIRD_PARTY)
 }
 data class MaintenanceNotice(val title: String, val message: String, val originalServiceUrl: String?)
 sealed interface ModuleAvailability {

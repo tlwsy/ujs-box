@@ -23,6 +23,9 @@ struct RootTabStack: View {
                 if previous.contains(.bath) && !next.contains(.bath) {
                     session.bathViewModel.onEvent(event: BathUiEventCancelDryerCode.shared)
                 }
+                if previous.contains(.feedback) && !next.contains(.feedback) {
+                    session.feedbackViewModel.onEvent(event: FeedbackUiEventCloseDetail.shared)
+                }
                 session.paths[tab] = next
             }
         )) {
@@ -73,6 +76,8 @@ struct RootTabStack: View {
         case .parcel:
             ParcelView(model: session.parcelViewModel)
                 .toolbar { diagnosticsToolbarItem }
+        case .feedback:
+            FeedbackView(model: session.feedbackViewModel)
         }
     }
 

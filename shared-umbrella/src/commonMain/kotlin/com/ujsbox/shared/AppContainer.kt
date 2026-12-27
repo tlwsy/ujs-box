@@ -15,6 +15,7 @@ import com.ujsbox.feature.quzhi.*
 import com.ujsbox.feature.bus.*
 import com.ujsbox.feature.library.*
 import com.ujsbox.feature.parcel.*
+import com.ujsbox.feature.feedback.*
 import com.ujsbox.schoolauth.*
 import kotlinx.coroutines.*
 
@@ -29,7 +30,15 @@ class PlatformDependencies(
     val settlementPort: WaterSettlementPort? = null,
     val laundryOrderAuthority: WasherOrderAuthority? = null,
     val laundryPhoneBrand: String = "Android",
+    val feedbackRelayEndpoint: FeedbackRelayEndpointConfig? = null,
 ) {
+    constructor(cache: NamespacedCacheStore, secureStorage: SecureStorage, networkSignalProvider: PlatformNetworkSignalProvider,
+        bleClient: BleClient, waterGateway: WaterGateway?, busEndpoint: BusRealtimeEndpointConfig?,
+        laundrySigner: QiekjRequestSigner?, settlementPort: WaterSettlementPort?,
+        laundryOrderAuthority: WasherOrderAuthority?, laundryPhoneBrand: String) :
+        this(cache, secureStorage, networkSignalProvider, bleClient, waterGateway, busEndpoint, laundrySigner,
+            settlementPort, laundryOrderAuthority, laundryPhoneBrand, null)
+
     constructor(cache: NamespacedCacheStore, secureStorage: SecureStorage, networkSignalProvider: PlatformNetworkSignalProvider,
         bleClient: BleClient, waterGateway: WaterGateway?) : this(cache, secureStorage, networkSignalProvider, bleClient,
         waterGateway, null, null, null)
@@ -40,11 +49,17 @@ class PlatformDependencies(
 
     constructor(database: DatabaseDriverFactory, network: NetworkPlatformContext,
         laundrySigner: QiekjRequestSigner?, laundryOrderAuthority: WasherOrderAuthority?,
-        laundryPhoneBrand: String = "Android") : this(
+        laundryPhoneBrand: String = "Android") :
+        this(database, network, laundrySigner, laundryOrderAuthority, laundryPhoneBrand, null)
+
+    constructor(database: DatabaseDriverFactory, network: NetworkPlatformContext,
+        laundrySigner: QiekjRequestSigner?, laundryOrderAuthority: WasherOrderAuthority?,
+        laundryPhoneBrand: String, feedbackRelayEndpoint: FeedbackRelayEndpointConfig?) : this(
         NamespacedCacheStore(database.createDriver()), database.createSecureStorage(),
         createNetworkSignalProvider(network), createPlatformBleClient(network), null,
         laundrySigner = laundrySigner, laundryOrderAuthority = laundryOrderAuthority,
         laundryPhoneBrand = laundryPhoneBrand,
+        feedbackRelayEndpoint = feedbackRelayEndpoint,
     )
 }
 internal expect fun createPlatformBleClient(network: NetworkPlatformContext): BleClient
@@ -120,6 +135,10 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val bus = BusModuleEntry(remoteConfigStore)
     private val library = LibraryModuleEntry(remoteConfigStore)
     private val parcel = ParcelModuleEntry(remoteConfigStore)
+    private val feedback = FeedbackModuleEntry(remoteConfigStore)
+    val feedbackReplyMonitor = FeedbackReplyMonitor(feedback, platformDependencies.cache, secureStorage,
+        clients.getValue(NetworkNamespace.FEEDBACK), platformDependencies.feedbackRelayEndpoint ?: FeedbackRelayEndpointConfig(null), scope)
+    fun makeFeedbackViewModel() = FeedbackViewModel(feedbackReplyMonitor)
     private val parcelRepository = ParcelRepository(platformDependencies.cache)
     private val parcelNativeGateway: ParcelNativeGateway = DefaultParcelMtopClient(clients.getValue(NetworkNamespace.PARCEL), parcelCookies)
     private fun campusEntry(module: ModuleId): CampusModuleEntry = object : CampusModuleEntry {
@@ -127,7 +146,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         override val availability = remoteConfigStore.availabilityFor(module)
     }
     val moduleEntries: List<CampusModuleEntry> = listOf(
-        academic, portal, laundry, water, bath, bus, library, parcel,
+        academic, portal, laundry, water, bath, bus, library, parcel, feedback,
         campusEntry(ModuleId.VOLUNTEER), campusEntry(ModuleId.MAIL), campusEntry(ModuleId.CARD),
     )
     private val quzhiCloud = QzxyCloudClient(clients.getValue(NetworkNamespace.QUZHI))

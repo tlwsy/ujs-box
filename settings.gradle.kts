@@ -42,6 +42,7 @@ include(
     ":feature:bus",
     ":feature:library",
     ":feature:parcel",
+    ":feature:feedback",
     ":shared-umbrella",
     ":androidApp",
 )

@@ -18,6 +18,7 @@ import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.card.CardViewModel
+import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
@@ -125,6 +126,7 @@ internal val rootTabs = listOf(
             mail = viewModel<MailViewModel>(),
             water = viewModel<QuzhiViewModel>(),
             laundry = viewModel<PangguaiViewModel>(),
+            feedback = viewModel<FeedbackViewModel>(),
             onLogin = onLogin,
             onGrades = { navigation.openAcademic(AcademicTab.GRADES) },
             onNative = navigation::openNative,

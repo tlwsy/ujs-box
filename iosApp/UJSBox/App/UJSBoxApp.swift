@@ -24,6 +24,9 @@ struct UJSBoxApp: App {
         GradeWatchBridge.registerBackgroundTask { [weak created] in
             created?.container
         }
+        FeedbackWatchBridge.registerBackgroundTask { [weak created] in
+            created?.container
+        }
     }
 
     var body: some Scene {

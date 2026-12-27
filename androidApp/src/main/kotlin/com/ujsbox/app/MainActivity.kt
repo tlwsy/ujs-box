@@ -22,6 +22,8 @@ import com.ujsbox.app.widget.TimetableWidgetStore
 import com.ujsbox.feature.academic.AcademicTab
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.feedback.FeedbackUiEvent
+import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelTab
 import com.ujsbox.feature.parcel.ParcelUiEvent
@@ -33,8 +35,10 @@ class MainActivity : ComponentActivity() {
     private var deepLinkHost by mutableStateOf<String?>(null)
     private var deepLinkParcelTab by mutableStateOf<ParcelTab?>(null)
     private var deepLinkAcademic by mutableStateOf<AcademicDeepLinkTarget?>(null)
+    private var deepLinkFeedbackId by mutableStateOf<String?>(null)
     private var deepLinkNonce by mutableIntStateOf(0)
     private var parcelViewModelRef: ParcelViewModel? = null
+    private var unregisterFeedbackNetworkCallback: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,6 +52,7 @@ class MainActivity : ComponentActivity() {
         val academicViewModel = models.viewModel<AcademicViewModel>()
         val pangguaiViewModel = models.viewModel<PangguaiViewModel>()
         val parcelViewModel = models.viewModel<ParcelViewModel>()
+        val feedbackViewModel = models.viewModel<FeedbackViewModel>()
         parcelViewModelRef = parcelViewModel
         deepLinkParcelTab?.let { tab ->
             parcelViewModel.onEvent(ParcelUiEvent.SelectTab(tab))
@@ -84,6 +89,11 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
+            app.container.feedbackReplyMonitor.state.collect { watchState ->
+                FeedbackWatchBridge.reconcileSchedule(app, watchState)
+            }
+        }
+        lifecycleScope.launch {
             var observedScope = false
             var lastScope: String? = null
             app.container.campusSessionClient.cacheScope.collect { scope ->
@@ -102,6 +112,18 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                unregisterFeedbackNetworkCallback?.invoke()
+                unregisterFeedbackNetworkCallback = FeedbackWatchBridge.registerNetworkRestoreCallback(app) {
+                    feedbackViewModel.onEvent(FeedbackUiEvent.NetworkRestored)
+                }
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                unregisterFeedbackNetworkCallback?.invoke()
+                unregisterFeedbackNetworkCallback = null
+            }
+
             override fun onResume(owner: LifecycleOwner) {
                 // Alarm access is a Settings toggle, not a runtime permission with a result callback.
                 val plan = pangguaiViewModel.reminderPlan.value
@@ -109,6 +131,7 @@ class MainActivity : ComponentActivity() {
                 academicViewModel.onEvent(AcademicUiEvent.RefreshTimeOutputs)
                 academicViewModel.onEvent(AcademicUiEvent.SyncGradeWatchOnForeground)
                 parcelViewModel.onEvent(ParcelUiEvent.Refresh)
+                feedbackViewModel.onEvent(FeedbackUiEvent.LoadInitial)
                 val academicPlan = academicViewModel.reminderPlan.value
                 if (academicPlan.ready && academicPlan.alerts.isNotEmpty()) {
                     app.academicAlarms.reconcile(academicPlan)
@@ -127,10 +150,17 @@ class MainActivity : ComponentActivity() {
                     crashReporter = app.crashReporter,
                     initialRouteHost = deepLinkHost,
                     academicDeepLink = deepLinkAcademic,
+                    feedbackDeepLinkId = deepLinkFeedbackId,
                     routeNonce = deepLinkNonce,
                 )
             }
         }
+    }
+
+    override fun onDestroy() {
+        unregisterFeedbackNetworkCallback?.invoke()
+        unregisterFeedbackNetworkCallback = null
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -175,6 +205,11 @@ class MainActivity : ComponentActivity() {
             )
         } else {
             deepLinkAcademic = null
+        }
+        deepLinkFeedbackId = if (host == "feedback") {
+            data.getQueryParameter("id")?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
         }
         deepLinkHost = host
         deepLinkNonce += 1

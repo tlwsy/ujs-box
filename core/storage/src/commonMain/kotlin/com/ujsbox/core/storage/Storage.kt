@@ -5,7 +5,7 @@ import com.ujsbox.core.storage.db.UjsBoxCache
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 
-enum class StorageNamespace { SCHOOL_AUTH, ACADEMIC, PORTAL, VOLUNTEER, MAIL, CARD, PANGGUAI, QUZHI, BUS, REMOTE_CONFIG, LIBRARY, PARCEL, QUZHI_LOGISTICS }
+enum class StorageNamespace { SCHOOL_AUTH, ACADEMIC, PORTAL, VOLUNTEER, MAIL, CARD, PANGGUAI, QUZHI, BUS, REMOTE_CONFIG, LIBRARY, PARCEL, QUZHI_LOGISTICS, FEEDBACK }
 interface SecureStorage {
     fun read(namespace: StorageNamespace, key: String): String?
     fun write(namespace: StorageNamespace, key: String, value: String)
@@ -37,4 +37,6 @@ class NamespacedCacheStore(private val driver: SqlDriver) {
     fun read(namespace: StorageNamespace, key: String): String? = queries.selectByKey(namespace.name, key).executeAsOneOrNull()
     fun write(namespace: StorageNamespace, key: String, value: String) = queries.upsertEntry(namespace.name, key, value)
     fun clear(namespace: StorageNamespace) = queries.deleteByNamespace(namespace.name)
+    fun delete(namespace: StorageNamespace, key: String) = queries.deleteByKey(namespace.name, key)
+    fun transaction(block: () -> Unit) = queries.transaction { block() }
 }

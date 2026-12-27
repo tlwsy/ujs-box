@@ -60,6 +60,7 @@ import com.ujsbox.feature.bus.BusPreset
 import com.ujsbox.feature.bus.BusUiEvent
 import com.ujsbox.feature.bus.BusUiState
 import com.ujsbox.feature.bus.BusViewModel
+import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.feature.mail.MailPreset
 import com.ujsbox.feature.mail.MailPreview
 import com.ujsbox.feature.pangguai.PangguaiPreset
@@ -93,6 +94,7 @@ internal fun DeveloperPanel.Content() {
     val pangguaiViewModel = models.viewModel<PangguaiViewModel>()
     val quzhiViewModel = models.viewModel<QuzhiViewModel>()
     val busViewModel = models.viewModel<BusViewModel>()
+    val feedbackViewModel = models.viewModel<FeedbackViewModel>()
 
     DisposableEffect(busViewModel) {
         onDispose { busViewModel.onEvent(BusUiEvent.ClearCatalogFeedback) }
@@ -336,13 +338,15 @@ internal fun DeveloperPanel.Content() {
                 busViewModel.onEvent(BusUiEvent.DebugSetState(BusPreset.valueOf(name)))
             }
 
+            FeedbackRelayDebugCard(feedbackViewModel)
+
             Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm)) {
                 Text(
                     text = "远程熔断 Maintenance 切换",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                listOf(ModuleId.QUZHI, ModuleId.PANGGUAI, ModuleId.BUS).forEach { moduleId ->
+                listOf(ModuleId.QUZHI, ModuleId.PANGGUAI, ModuleId.BUS, ModuleId.FEEDBACK).forEach { moduleId ->
                     val isMaintenance = snapshot.modules
                         .firstOrNull { it.moduleId == moduleId }
                         ?.availability is ModuleAvailability.Maintenance
@@ -557,4 +561,63 @@ private fun readClipboardPlainText(context: Context): String? {
     val clip = manager.primaryClip ?: return null
     if (clip.itemCount == 0) return null
     return clip.getItemAt(0).coerceToText(context)?.toString()
+}
+
+@Composable
+private fun FeedbackRelayDebugCard(feedbackViewModel: FeedbackViewModel) {
+    val settings by feedbackViewModel.relaySettings.collectAsStateWithLifecycle()
+    var input by rememberSaveable(settings.debugOverrideUrl) {
+        mutableStateOf(settings.debugOverrideUrl.orEmpty())
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = UjsRadius.cardShape,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(UjsSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+        ) {
+            Text("意见反馈中继调试覆盖", style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = "当前生效：${settings.effectiveBaseUrl ?: "未配置"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                label = { Text("调试中继地址") },
+                placeholder = { Text("http://10.0.2.2:8787 或 https://...") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+            ) {
+                Button(
+                    onClick = { feedbackViewModel.setDebugRelayBaseUrl(input.trim().ifBlank { null }) },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("应用地址")
+                }
+                OutlinedButton(
+                    onClick = {
+                        input = ""
+                        feedbackViewModel.setDebugRelayBaseUrl(null)
+                    },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text("清除覆盖")
+                }
+            }
+        }
+    }
 }

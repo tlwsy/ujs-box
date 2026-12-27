@@ -10,6 +10,7 @@ import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.card.CardViewModel
+import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
@@ -57,6 +58,7 @@ internal class RootModels private constructor(
             BusViewModel::class.java to { it.makeBusViewModel() },
             ParcelViewModel::class.java to { it.makeParcelViewModel() },
             CardViewModel::class.java to { it.makeCardViewModel() },
+            FeedbackViewModel::class.java to { it.makeFeedbackViewModel() },
             CardLaunchGuardViewModel::class.java to { CardLaunchGuardViewModel() },
             CampusAuthViewModel::class.java to { it.makeCampusAuthViewModel() },
         )

@@ -59,6 +59,12 @@ struct SystemActivitySubscriptions: ViewModifier {
                 }
             }
             .task {
+                for await watchState in session.container.feedbackReplyMonitor.state {
+                    guard !Task.isCancelled else { return }
+                    FeedbackWatchBridge.reconcileBackgroundRefresh(state: watchState)
+                }
+            }
+            .task {
                 for await plan in session.parcelViewModel.reminderPlan {
                     guard !Task.isCancelled else { return }
                     session.parcelNotifications.receive(plan)
@@ -96,13 +102,15 @@ struct SystemActivitySubscriptions: ViewModifier {
                     )
                 }
             }
-            .onChange(of: scenePhase) { _, phase in
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                session.setFeedbackForegroundActive(phase == .active)
                 if phase == .active {
                     session.pangguaiNotifications.retry()
                     session.academicNotifications.retry()
                     session.parcelNotifications.retry()
                     session.academicViewModel.onEvent(event: AcademicUiEventRefreshTimeOutputs.shared)
                     session.academicViewModel.onEvent(event: AcademicUiEventSyncGradeWatchOnForeground.shared)
+                    session.feedbackViewModel.onEvent(event: FeedbackUiEventLoadInitial.shared)
                     session.liveActivities.refreshTrackedIdsFromSystem()
                     if autoSyncCourseLiveActivity {
                         session.liveActivities.autoSyncTodayCourse(

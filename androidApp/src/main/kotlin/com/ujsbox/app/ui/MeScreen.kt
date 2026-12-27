@@ -27,6 +27,7 @@ import com.ujsbox.app.ui.academic.grades.formatGradeCredits
 import com.ujsbox.app.ui.dashboard.DashboardCustomizationSheet
 import com.ujsbox.feature.academic.AcademicUiState
 import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiAuthState
 import com.ujsbox.feature.pangguai.PangguaiViewModel
@@ -47,6 +48,7 @@ internal fun MeScreen(
     mail: MailViewModel,
     water: QuzhiViewModel,
     laundry: PangguaiViewModel,
+    feedback: FeedbackViewModel,
     onLogin: () -> Unit,
     onGrades: () -> Unit,
     onNative: (String) -> Unit,
@@ -57,6 +59,7 @@ internal fun MeScreen(
     val classes by academic.state.collectAsStateWithLifecycle()
     val waterAccount by water.accountState.collectAsStateWithLifecycle()
     val laundryAccount by laundry.authState.collectAsStateWithLifecycle()
+    val feedbackSummary by feedback.summaryState.collectAsStateWithLifecycle()
     val summary = hours.summary.takeIf { signedIn || offline }
     val grades = (classes as? AcademicUiState.Content)?.gradesState
     val metrics = grades?.autoSummary?.allCourses
@@ -160,6 +163,15 @@ internal fun MeScreen(
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }
+        SettingsGroup("支持与反馈") {
+            val feedbackDetail = when {
+                feedbackSummary.unreadCount > 0 -> "${feedbackSummary.unreadCount} 条新回复"
+                feedbackSummary.pendingOutboxCount > 0 -> "${feedbackSummary.pendingOutboxCount} 条待同步"
+                feedbackSummary.activeTicketCount > 0 -> "${feedbackSummary.activeTicketCount} 条处理中"
+                else -> ""
+            }
+            SettingsRow(R.drawable.ic_edit, "意见反馈", feedbackDetail) { onNative("feedback") }
+        }
         if (onDiagnostics != null) {
             SettingsGroup("系统与诊断") {
                 SettingsRow(R.drawable.ic_tune, if (BuildConfig.DEBUG) "开发者面板" else "运行诊断",
@@ -210,7 +222,9 @@ private fun SettingsRow(icon: Int, title: String, detail: String, onOpen: () -> 
         Icon(painterResource(icon), null, tint = MaterialTheme.colorScheme.primary)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(detail, style = MaterialTheme.typography.bodySmall.tabularNumbers(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (detail.isNotBlank()) {
+                Text(detail, style = MaterialTheme.typography.bodySmall.tabularNumbers(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         Icon(painterResource(R.drawable.ic_chevron_right), null)
     }

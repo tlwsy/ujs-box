@@ -46,6 +46,10 @@
             android:name=".GradeWatchJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service
+            android:name=".FeedbackWatchJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <receiver
             android:name=".PangguaiAlarmReceiver"
             android:exported="false" />
@@ -144,6 +148,7 @@
                 <data android:scheme="ujsbox" android:host="bus" />
                 <data android:scheme="ujsbox" android:host="study" />
                 <data android:scheme="ujsbox" android:host="scan" />
+                <data android:scheme="ujsbox" android:host="feedback" />
                 <data android:scheme="ujsbox" android:host="me" />
             </intent-filter>
         </activity>

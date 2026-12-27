@@ -88,9 +88,12 @@
 	</array>
 	<key>UJSBoxAppGroupID</key>
 	<string>group.com.ujsbox.app</string>
+	<key>UJSBoxFeedbackRelayURL</key>
+	<string>$(FEEDBACK_RELAY_URL)</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.ujsbox.app.grade-watch</string>
+		<string>com.ujsbox.app.feedback-watch</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>

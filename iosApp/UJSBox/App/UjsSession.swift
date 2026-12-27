@@ -16,7 +16,7 @@ final class UjsSession {
     }
 
     enum ServiceRoute: String, Hashable {
-        case mail, volunteer, water, bath, laundry, parcel, card, bus, study
+        case mail, volunteer, water, bath, laundry, parcel, card, bus, study, feedback
     }
 
     var selectedTab: AppTab = .today
@@ -55,6 +55,8 @@ final class UjsSession {
     let busViewModel: BusViewModel
     let parcelViewModel: ParcelViewModel
     let cardViewModel: CardViewModel
+    let feedbackViewModel: FeedbackViewModel
+    @ObservationIgnored private var feedbackNetworkMonitor: FeedbackNetworkMonitor?
     @ObservationIgnored private var cardAuthStates: [ObjectIdentifier: CardAuthRuntimeState] = [:]
     @ObservationIgnored private var cardRechargeStates: [ObjectIdentifier: CardRechargeRuntimeState] = [:]
     @ObservationIgnored private var notificationDelegate: UjsNotificationCenterDelegate?
@@ -73,12 +75,23 @@ final class UjsSession {
     }
 
     convenience init(tabs: [RootTabRegistration] = RootTabRegistration.all) {
+        #if DEBUG
+        let allowDebugLocalHttp = true
+        #else
+        let allowDebugLocalHttp = false
+        #endif
+        let feedbackConfig = FeedbackRelayEndpointConfig(
+            baseUrl: FeedbackPresentation.relayBaseUrlFromInfoPlist(),
+            fallbackGitHubIssuesUrl: FeedbackPresentation.fallbackGitHubIssuesUrl,
+            allowDebugLocalHttp: allowDebugLocalHttp
+        )
         self.init(dependencies: PlatformDependencies(
             database: DatabaseDriverFactory(),
             network: NetworkPlatformContext(),
             laundrySigner: QiekjRequestSigner.companion.defaultClient(),
             laundryOrderAuthority: PangguaiLocationAuthorizer.makeAuthority(),
-            laundryPhoneBrand: "Apple"
+            laundryPhoneBrand: "Apple",
+            feedbackRelayEndpoint: feedbackConfig
         ), tabs: tabs)
     }
 
@@ -106,6 +119,7 @@ final class UjsSession {
         self.busViewModel = appContainer.makeBusViewModel()
         self.parcelViewModel = appContainer.makeParcelViewModel()
         self.cardViewModel = appContainer.makeCardViewModel()
+        self.feedbackViewModel = appContainer.makeFeedbackViewModel()
 
         if !useFixtures {
             UjsCrashReporter.shared.attachBreadcrumbSink(to: appContainer.diagnosticLogStore)
@@ -114,6 +128,9 @@ final class UjsSession {
             }
             self.notificationDelegate = delegate
             UNUserNotificationCenter.current().delegate = delegate
+            self.feedbackNetworkMonitor = FeedbackNetworkMonitor { [weak self] in
+                self?.feedbackViewModel.onEvent(event: FeedbackUiEventNetworkRestored.shared)
+            }
         }
     }
 
@@ -128,6 +145,21 @@ final class UjsSession {
             requestedScanner = nil
             pendingLoginPromptService = nil
             showUnifiedScanner = true
+            return
+        }
+        if host == "feedback" {
+            let targetTab: AppTab = activeTabs.contains(where: { $0.id == .me }) ? .me : (activeTabs.first?.id ?? .me)
+            open(targetTab, route: .feedback, in: activeTabs)
+            let idParam = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?
+                .first(where: { $0.name == "id" })?
+                .value?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let idParam, !idParam.isEmpty {
+                feedbackViewModel.onEvent(event: FeedbackUiEventOpenDetail(id: idParam))
+            } else {
+                feedbackViewModel.onEvent(event: FeedbackUiEventCloseDetail.shared)
+            }
             return
         }
         if let tab = RootTabRegistration.resolve(host: host, in: activeTabs) {
@@ -201,6 +233,10 @@ final class UjsSession {
         }
         if leavingBath {
             bathViewModel.onEvent(event: BathUiEventCancelDryerCode.shared)
+        }
+        let leavingFeedback = (paths[tab]?.contains(.feedback) == true || visibleService == .feedback) && route != .feedback
+        if leavingFeedback {
+            feedbackViewModel.onEvent(event: FeedbackUiEventCloseDetail.shared)
         }
     }
 
@@ -297,9 +333,15 @@ final class UjsSession {
         }
     }
 
+    func setFeedbackForegroundActive(_ active: Bool) {
+        feedbackNetworkMonitor?.setForegroundActive(active)
+    }
+
     func shutdown() {
         pendingHighlightTask?.cancel()
         pendingHighlightTask = nil
+        feedbackNetworkMonitor?.stop()
+        feedbackNetworkMonitor = nil
         container.close()
     }
 

@@ -11,6 +11,7 @@ import com.ujsbox.feature.academic.EmptyClassroomUiState
 import com.ujsbox.feature.library.LibraryUiEvent
 import com.ujsbox.feature.library.LibraryUiState
 import com.ujsbox.feature.parcel.ParcelModuleEntry
+import com.ujsbox.feature.feedback.*
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.DashboardCardDensity
 import io.ktor.client.plugins.cookies.ConstantCookiesStorage
@@ -84,6 +85,27 @@ class ContainerSmokeTest {
             assertIs<DomainError.AuthExpired>((signedOut as EmptyClassroomUiState.Error).error)
             assertFalse(classrooms.headline.value.available)
             assertEquals(ModuleId.entries.toSet(), container.moduleEntries.map { it.id }.toSet())
+            val feedback = container.makeFeedbackViewModel()
+            assertIs<ConstantCookiesStorage>(container.clients.getValue(NetworkNamespace.FEEDBACK).cookies)
+            assertSame(container.feedbackReplyMonitor.state, feedback.summaryState)
+            assertFalse(feedback.relaySettings.value.relayConfigured)
+            withTimeout(5000) { feedback.listState.first { it is FeedbackListUiState.Empty } }
+            feedback.onEvent(FeedbackUiEvent.SetTitle("反馈标题"))
+            feedback.onEvent(FeedbackUiEvent.SetDescription("反馈正文"))
+            feedback.onEvent(FeedbackUiEvent.SetDeviceInfo(FeedbackDeviceInfo("1.0", "Android", "Model")))
+            feedback.onEvent(FeedbackUiEvent.Submit)
+            val localId = withTimeout(5000) { feedback.composerState.first { it.lastEnqueuedLocalId != null } }.lastEnqueuedLocalId!!
+            feedback.onEvent(FeedbackUiEvent.OpenDetail(localId))
+            feedback.onEvent(FeedbackUiEvent.SetFollowUpText("补充信息"))
+            feedback.onEvent(FeedbackUiEvent.SendFollowUpComment)
+            val offlineTicket = withTimeout(5000) { feedback.detailState.first { it?.ticket?.pendingComments?.size == 1 } }!!.ticket!!
+            assertEquals(FeedbackOutboxState.PENDING, offlineTicket.outboxState)
+            assertEquals("Model", offlineTicket.deviceInfo?.deviceModel)
+            assertFalse(withTimeout(5000) { feedback.summaryState.first { it.pendingOutboxCount == 2 } }.shouldRunBackgroundChecks)
+            assertNull(container.remoteConfigStore.applyJson("""{"modules":[{"key":"feedback","active":false}]}"""))
+            withTimeout(5000) { feedback.listState.first { it is FeedbackListUiState.Maintenance } }
+            assertEquals(FeedbackError.MAINTENANCE, container.feedbackReplyMonitor.checkAndSync(FeedbackSyncSource.MANUAL).error)
+            assertNull(container.remoteConfigStore.applyJson("""{"modules":[]}"""))
             val parcel = assertIs<ParcelModuleEntry>(container.moduleEntries.single { it.id == ModuleId.PARCEL })
             assertNull(container.remoteConfigStore.applyJson("""{"modules":[{"key":"parcel","active":false}]}"""))
             assertIs<ModuleAvailability.Maintenance>(parcel.availability.value)

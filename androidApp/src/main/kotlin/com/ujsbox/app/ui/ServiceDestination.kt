@@ -11,6 +11,7 @@ import com.ujsbox.app.ui.bath.BathScreen
 import com.ujsbox.app.ui.bus.BusScreen
 import com.ujsbox.app.ui.card.CardLaunchGuardViewModel
 import com.ujsbox.app.ui.card.CardScreen
+import com.ujsbox.app.ui.feedback.FeedbackScreen
 import com.ujsbox.app.ui.mail.MailScreen
 import com.ujsbox.app.ui.pangguai.PangguaiLaundryPane
 import com.ujsbox.app.ui.parcel.ParcelScreen
@@ -21,6 +22,7 @@ import com.ujsbox.feature.academic.AcademicTab
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
 import com.ujsbox.feature.bus.BusViewModel
 import com.ujsbox.feature.card.CardViewModel
+import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
@@ -79,6 +81,7 @@ internal fun ServiceDestination(
             onLogin = onLogin,
             launchGuard = models.viewModel<CardLaunchGuardViewModel>(),
         )
+        ServicePage.FEEDBACK -> FeedbackScreen(models.viewModel<FeedbackViewModel>())
         ServicePage.PORTAL, ServicePage.WEB -> PortalScreen(
             viewModel = models.viewModel<PortalViewModel>(),
             campusSessionClient = models.campusSessionClient,

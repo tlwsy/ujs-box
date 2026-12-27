@@ -11,6 +11,8 @@ import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.card.CardUiEvent
 import com.ujsbox.feature.card.CardViewModel
+import com.ujsbox.feature.feedback.FeedbackUiEvent
+import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.CampusService
@@ -30,6 +32,7 @@ internal enum class ServicePage(val titleRes: Int, val key: String? = null) {
     CARD(R.string.service_card, "card"),
     BUS(R.string.tab_bus, "bus"),
     STUDY(R.string.service_study, "study"),
+    FEEDBACK(R.string.service_feedback, "feedback"),
     PORTAL(R.string.tab_portal),
     WEB(R.string.tab_portal);
 
@@ -43,7 +46,9 @@ internal data class RootRoute(val tab: RootTab, val page: ServicePage? = null)
 internal fun resolveRootRoute(host: String, tabs: List<RootTab> = rootTabs): RootRoute? {
     tabs.firstOrNull { it.id == host || host in it.aliases }?.let { return RootRoute(it) }
     val page = ServicePage.fromKey(if (host == "life") "water" else host) ?: return null
-    return tabs.firstOrNull { it.id == SERVICES_TAB_ID }?.let { RootRoute(it, page) }
+    val targetTabId = if (page == ServicePage.FEEDBACK) ME_TAB_ID else SERVICES_TAB_ID
+    return tabs.firstOrNull { it.id == targetTabId }?.let { RootRoute(it, page) }
+        ?: tabs.firstOrNull { it.id == SERVICES_TAB_ID }?.let { RootRoute(it, page) }
 }
 
 internal class RootNavigation(
@@ -131,6 +136,9 @@ internal class RootNavigation(
         if (page == ServicePage.BATH) {
             models.viewModel<BathViewModel>().onEvent(BathUiEvent.CancelDryerCode)
         }
+        if (page == ServicePage.FEEDBACK) {
+            models.viewModel<FeedbackViewModel>().onEvent(FeedbackUiEvent.CloseDetail)
+        }
         if (page == ServicePage.CARD) {
             val card = models.viewModel<CardViewModel>()
             val cardLaunchGuard = models.viewModel<CardLaunchGuardViewModel>()
@@ -149,6 +157,13 @@ internal class RootNavigation(
     }
 
     fun navigateUp(canViewRecords: Boolean) {
+        if (page == ServicePage.FEEDBACK) {
+            val feedback = models.viewModel<FeedbackViewModel>()
+            if (feedback.detailState.value != null) {
+                feedback.onEvent(FeedbackUiEvent.CloseDetail)
+                return
+            }
+        }
         if (page == ServicePage.MAIL) {
             val mail = models.viewModel<MailViewModel>()
             val inbox = mail.state.value

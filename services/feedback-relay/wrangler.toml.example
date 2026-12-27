@@ -1,0 +1,17 @@
+name = "ujsbox-feedback"
+main = "src/index.ts"
+compatibility_date = "2026-06-01"
+
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ujsbox-feedback"
+database_id = "replace-with-d1-id"
+migrations_dir = "migrations"
+
+# Optional
+# [[r2_buckets]]
+# binding = "ATTACHMENTS_BUCKET"
+# bucket_name = "ujsbox-feedback-images"

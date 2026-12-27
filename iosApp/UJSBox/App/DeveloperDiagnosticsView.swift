@@ -227,6 +227,8 @@ private struct DeveloperPresetsFormView: View {
     @Binding var sample: DeveloperSample?
     @Binding var maintenanceStates: [ModuleId: Bool]
     let onOpenAuthSheet: () -> Void
+    @State private var feedbackRelayInput = ""
+    @State private var feedbackRelayEffective: String?
 
     var body: some View {
         Form {
@@ -324,10 +326,43 @@ private struct DeveloperPresetsFormView: View {
                 ])
             }
 
+            Section("意见反馈中继调试") {
+                LabeledContent("当前生效", value: feedbackRelayEffective ?? "未配置")
+                TextField("http://127.0.0.1:8787 或 https://...", text: $feedbackRelayInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .frame(minHeight: UjsTouchTarget.minimum)
+                HStack(spacing: UjsSpacing.sm) {
+                    Button("应用地址") {
+                        let trimmed = feedbackRelayInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        session.feedbackViewModel.setDebugRelayBaseUrl(url: trimmed.isEmpty ? nil : trimmed)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                    .buttonStyle(.borderedProminent)
+
+                    Button("清除覆盖") {
+                        feedbackRelayInput = ""
+                        session.feedbackViewModel.setDebugRelayBaseUrl(url: nil)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                    .buttonStyle(.bordered)
+                }
+            }
+            .task {
+                for await settings in session.feedbackViewModel.relaySettings {
+                    guard !Task.isCancelled else { return }
+                    feedbackRelayEffective = settings.effectiveBaseUrl
+                    if feedbackRelayInput.isEmpty, let override = settings.debugOverrideUrl {
+                        feedbackRelayInput = override
+                    }
+                }
+            }
+
             Section("远程熔断 Maintenance 切换") {
                 maintenanceToggle(moduleId: .quzhi, label: "趣智饮水维护态")
                 maintenanceToggle(moduleId: .pangguai, label: "胖乖生活维护态")
                 maintenanceToggle(moduleId: .bus, label: "实时公交维护态")
+                maintenanceToggle(moduleId: .feedback, label: "意见反馈维护态")
             }
         }
     }

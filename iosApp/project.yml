@@ -53,6 +53,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ujsbox.app
         PRODUCT_NAME: UJSBox
+        FEEDBACK_RELAY_URL: ""
         INFOPLIST_FILE: UJSBox/Info.plist
         CODE_SIGN_ENTITLEMENTS: UJSBox/UJSBox.entitlements
         GENERATE_INFOPLIST_FILE: NO

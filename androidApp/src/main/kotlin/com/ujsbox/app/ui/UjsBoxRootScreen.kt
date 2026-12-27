@@ -29,6 +29,8 @@ import com.ujsbox.feature.academic.AcademicTab
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicUiState
 import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.feedback.FeedbackUiEvent
+import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.schoolauth.CampusAuthViewModel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -51,6 +53,7 @@ internal fun UjsBoxRootScreen(
     crashReporter: AndroidCrashReporter? = null,
     initialRouteHost: String? = null,
     academicDeepLink: AcademicDeepLinkTarget? = null,
+    feedbackDeepLinkId: String? = null,
     routeNonce: Int = 0,
     tabs: List<RootTab> = rootTabs,
 ) {
@@ -97,7 +100,7 @@ internal fun UjsBoxRootScreen(
         showDevSheet = enabled
     }
 
-    LaunchedEffect(initialRouteHost, academicDeepLink, routeNonce) {
+    LaunchedEffect(initialRouteHost, academicDeepLink, feedbackDeepLinkId, routeNonce) {
         if (initialRouteHost == "scan") {
             showDevSheet = false
             showAuthSheet = false
@@ -108,7 +111,16 @@ internal fun UjsBoxRootScreen(
         val route = initialRouteHost?.let { resolveRootRoute(it, tabs) } ?: return@LaunchedEffect
         navigation.openRoute(route, access.canViewRecords)
         showDevSheet = false
-        if (route.tab.id == ACADEMIC_TAB_ID && academicDeepLink != null) {
+        if (route.page == ServicePage.FEEDBACK) {
+            showAuthSheet = false
+            val feedbackVm = models.viewModel<FeedbackViewModel>()
+            val targetId = feedbackDeepLinkId
+            if (!targetId.isNullOrBlank()) {
+                feedbackVm.onEvent(FeedbackUiEvent.OpenDetail(targetId))
+            } else {
+                feedbackVm.onEvent(FeedbackUiEvent.CloseDetail)
+            }
+        } else if (route.tab.id == ACADEMIC_TAB_ID && academicDeepLink != null) {
             navigation.openAcademic(academicDeepLink.tab)
             showAuthSheet = academicDeepLink.openReauth
             if (academicDeepLink.tab == AcademicTab.GRADES && academicDeepLink.focusHighlight) {

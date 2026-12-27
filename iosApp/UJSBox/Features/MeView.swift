@@ -43,6 +43,18 @@ struct MeView: View {
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
             }
+            Section("支持与反馈") {
+                NavigationLink(value: UjsSession.ServiceRoute.feedback) {
+                    LabeledContent {
+                        if !feedbackStatus.isEmpty {
+                            Text(feedbackStatus).font(.subheadline).monospacedDigit()
+                        }
+                    } label: {
+                        Label("意见反馈", systemImage: "square.and.pencil")
+                    }
+                    .frame(minHeight: UjsTouchTarget.minimum)
+                }
+            }
             if let onDiagnostics {
                 Section("系统与诊断") {
                     Button(action: onDiagnostics) {
@@ -200,5 +212,13 @@ struct MeView: View {
         case .codeSent: return "待验证"
         case .error: return "账号异常 · 去检查"
         }
+    }
+
+    private var feedbackStatus: String {
+        guard let watch = dashboard.feedbackWatch else { return "" }
+        if watch.unreadCount > 0 { return "\(watch.unreadCount) 条新回复" }
+        if watch.pendingOutboxCount > 0 { return "\(watch.pendingOutboxCount) 条待同步" }
+        if watch.activeTicketCount > 0 { return "\(watch.activeTicketCount) 条处理中" }
+        return ""
     }
 }

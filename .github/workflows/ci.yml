@@ -65,6 +65,8 @@ jobs:
           fi
 
       - name: Verify boundaries, run shared & Android UI tests, and assemble Android Debug APK
+        env:
+          FEEDBACK_RELAY_URL: ${{ vars.FEEDBACK_RELAY_URL }}
         run: ./gradlew verifyModuleBoundaries testAndroidHostTest :androidApp:testDebugUnitTest :androidApp:assembleDebug --build-cache --stacktrace
 
       - name: Upload test failure reports and UI screenshots
@@ -143,6 +145,8 @@ jobs:
           echo "org.gradle.caching=true" >> "$HOME/.gradle/gradle.properties"
 
       - name: Build unsigned iOS Device app (arm64, KMP/SKIE + WidgetKit + Live Activities)
+        env:
+          FEEDBACK_RELAY_URL: ${{ vars.FEEDBACK_RELAY_URL }}
         run: |
           set -o pipefail
           xcodebuild \
@@ -153,6 +157,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/ios-device" \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
+            FEEDBACK_RELAY_URL="${FEEDBACK_RELAY_URL:-}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \

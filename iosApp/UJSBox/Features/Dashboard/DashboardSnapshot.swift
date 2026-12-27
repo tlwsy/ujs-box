@@ -39,6 +39,7 @@ final class DashboardSnapshot {
     var bath: BathHeadlineSnapshot?
     var card: CardHeadlineSnapshot?
     var cardState: CardUiState?
+    var feedbackWatch: FeedbackWatchUiState?
 
     func setCampusScope(_ scope: String?, offline: Bool) {
         self.offline = scope != nil && offline
@@ -380,6 +381,12 @@ struct DashboardSubscriptions: ViewModifier {
                 for await value in session.bathViewModel.headline {
                     guard !Task.isCancelled else { return }
                     dashboard.bath = value
+                }
+            }
+            .task {
+                for await value in session.container.feedbackReplyMonitor.state {
+                    guard !Task.isCancelled else { return }
+                    dashboard.feedbackWatch = value
                 }
             }
     }

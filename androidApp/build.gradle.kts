@@ -13,6 +13,13 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.4.0"
+        val feedbackRelayUrl = (project.findProperty("FEEDBACK_RELAY_URL") as? String)
+            ?: System.getenv("FEEDBACK_RELAY_URL")
+            ?: ""
+        val escapedRelayUrl = feedbackRelayUrl
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "FEEDBACK_RELAY_URL", "\"$escapedRelayUrl\"")
     }
 
     compileOptions {
