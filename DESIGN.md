@@ -30,6 +30,10 @@
      - Android 强制使用 **Material Symbols**（按需导出 Vector Drawable XML 放入 `res/drawable` 并通过 `painterResource` 加载；**严禁引入已废弃的 `material-icons-core` / `material-icons-extended` 全量图标库**）。
    - 所有界面必须原生支持**浅色模式与深色模式**，禁止写死纯白背景或纯黑文字。
    - 所有可点击控件必须满足平台无障碍最小热区（iOS ≥ `44pt` / Android ≥ `48dp`），特殊防误触场景按第 5 节上调。
+5. **界面自解释与文案极简（让界面和图标自己说话）**
+   - 凡是 UI 布局、组件形态、图标或数据本身已经表达清楚的地方，**严禁额外添加解释性文字、引导语或冗余副标题**，让界面和图标自己说话。
+   - 禁止在页面顶部、分组标题、卡片或控件下方堆砌“介绍该功能是什么 / 怎么用”的凑字数文案（例如标题已明确为“我的快递”或“成绩查询”时，不再附加重复语义的副标题或操作指引）。
+   - 仅在存在**不可见业务约束、高风险交易提示、空态或可恢复异常**（如控水未结算订单核对、VPN 冲突排查、删除/扣费二次确认）时保留简短克制的必要说明；常规信息与状态优先依靠清晰层级、系统图标与原生控件语义直接传达。
 
 ---
 
@@ -119,10 +123,11 @@
 
 ## 6. 状态接入与代码审查清单（Agent Self-Check）
 
-在提交任何 UI 代码或由 Hydrogen 执行合规快检时，必须逐项核对以下 6 项：
+在提交任何 UI 代码或由 Hydrogen 执行合规快检时，必须逐项核对以下 7 项：
 1. **单向数据流与契约边界**：View 层是否仅订阅 KMP 共享层暴露的不可变 `StateFlow`（Android 使用 `collectAsStateWithLifecycle()`；iOS 通过 SKIE `AsyncSequence` 在 `.task` 中订阅）并派发 `UiEvent`？未在 UI 层私自写网络请求、协议解析或蓝牙状态机，且未擅自改动共享层契约？
 2. **状态覆盖完备**：是否完整实现核心四态（`Loading` / `Empty` / `Error` / `Content`），以及对应模块要求的 `VpnConflict`（含重试与忽略入口）、`Maintenance`（含原版兜底入口），或控水场景下的弱网 BLE 按需权限引导 / 停水结算确认 / 异常断连订单核对态？
 3. **令牌与资源合规**：是否清除了所有硬编码色值、魔法间距、自定义常规 SVG 图标以及 Android 已废弃的 `material-icons-*` 依赖？高频变动数字是否启用等宽数字？
 4. **iOS 规范合规**：所有 iOS 26 Liquid Glass API 是否均通过统一封装层调用（业务视图无裸写）？相邻自定义玻璃是否置于 `GlassEffectContainer` 且交互使用 `.glassEffect(.regular.interactive())`？是否完备覆盖低版本降级与 `accessibilityReduceTransparency`？
 5. **Android 规范合规**：是否使用 `surfaceContainer*` 色阶表达层级、正确处理 Edge-to-Edge `WindowInsets` 避让，并完整支持浅色/深色模式与 Dynamic Color 回退？
 6. **无障碍与防误触**：普通控件热区是否满足 iOS `44pt` / Android `48dp`，控水核心按钮是否满足 `56pt/dp` 及防连点/确认保护？
+7. **界面自解释与文案去冗余**：是否清除了 UI、布局或图标已足够表达的解释性文字、引导语与冗余副标题，仅在不可见约束、高风险提示、空态或异常态保留必要文案？
