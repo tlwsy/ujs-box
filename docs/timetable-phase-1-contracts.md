@@ -162,7 +162,7 @@ func weekDaysFor(config: TermCalendarConfig, week: Int32, todayDate: LocalDate) 
 
 ## 错峰与今日摘要
 
-`CourseClockSlot`、`CourseLiveWindow` 与原有 `UjsClassSchedule` 方法见 `phase-4-contracts.md`，签名不变。新增：
+`CourseClockSlot`、`CourseLiveWindow` 与原有 `UjsClassSchedule` 方法见 [archive/phase-4-contracts.md](archive/phase-4-contracts.md)，签名不变。新增：
 
 ```kotlin
 data class CourseTransitionHint(

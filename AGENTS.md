@@ -18,10 +18,10 @@
 项目采用严格的单向分层依赖架构，**绝对禁止业务模块之间横向引用**：
 
 - **双端原生壳工程（Android / iOS）**：仅负责导航路由、依赖注入装配、原生 UI 渲染与系统能力桥接（桌面微件 / Live Activities 等）。禁止在壳工程内编写网络爬虫、协议解析或蓝牙状态机。
-- **校内业务模块（如教务、校园门户等）**：仅可依赖**校内鉴权域**与**基础设施层**。
-- **第三方接入业务模块（如洗衣、饮水/控水、出行等外部接入业务）**：仅可依赖**基础设施层**。**严禁依赖校内鉴权域**，严禁彼此互相依赖。
-- **校内鉴权域**：仅可依赖网络与存储等基础设施能力。负责统一身份认证（CAS）、WebVPN 路径重写、校内会话 Cookie 托管及校园网/VPN 冲突探测。
-- **基础设施层（网络、安全存储、BLE 通信、通用基础能力等）**：零业务依赖。
+- **校内业务模块（`academic`、`portal`、`volunteer`、`mail`、`card`）**：仅可依赖**校内鉴权域（`:school-auth`）**与非 BLE 基础设施层（`common` / `network` / `storage`），严禁依赖 `:core:ble` 或其他业务模块。
+- **第三方 / 独立业务模块（`pangguai`、`quzhi`、`bus`、`library`、`parcel`）**：仅可依赖**基础设施层**；其中 `:core:ble` 仅允许 `:feature:quzhi` 依赖。**严禁依赖校内鉴权域**，严禁彼此互相依赖。
+- **校内鉴权域（`:school-auth`）**：仅可依赖非 BLE 基础设施层（`common` / `network` / `storage`）。负责统一身份认证（CAS）、WebVPN 路径重写、校内会话 Cookie 托管及校园网/VPN 冲突探测。
+- **基础设施层（`:core:common`、`:core:network`、`:core:storage`、`:core:ble`）**：零业务依赖。上述分层边界与禁用库清单（禁止 `androidx.security:security-crypto`、`material-icons-core`、`material-icons-extended`，且仅 `:shared-umbrella` 允许配置 SKIE）由根工程 `verifyModuleBoundaries` 任务强制校验。
 
 ### 关键隔离要求
 1. **HTTP 客户端与 Cookie 强隔离**：禁止使用全局共享的 `HttpClient` 单例。每个业务模块必须通过网络基础设施层提供的工厂方法派生独立客户端与独立 Cookie 存储；在 iOS Darwin 引擎下，必须显式关闭底层 `NSURLSession` 的全局自动 Cookie 托管（防止经由系统共享容器跨模块串用或重复发送 Cookie），统一由共享层按模块托管。
@@ -63,8 +63,8 @@
   - 在 Windows 环境下，**不要尝试执行 `xcodebuild` 或调用 iOS 模拟器**。
   - 执行 Gradle 命令时须适配当前终端环境（如 Windows PowerShell 使用 `.\gradlew.bat`，POSIX Shell 使用 `./gradlew`），具体模块名与任务名以仓库实际 Gradle 配置为准。
 - **共享层与 Android 验证**：修改 KMP 共享层或 Android 代码后，必须运行 Gradle 校验：
-  - 受影响共享模块的宿主/单元测试（按当前插件配置执行对应的宿主测试任务，如 Android KMP 库插件的 `testAndroidHostTest` 或已启用 JVM 目标的 `jvmTest`）。
-  - Android 原生壳工程调试构建（Debug 组装检查）。
+  - 模块依赖边界检查（`verifyModuleBoundaries`）与受影响共享模块的 Android 宿主测试（`testAndroidHostTest`）。
+  - Android 原生壳工程单元测试与调试构建（`:androidApp:testDebugUnitTest`、`:androidApp:assembleDebug`）。
 - **iOS 验证**：修改 iOS 原生端（SwiftUI）代码时，需确保语法严格符合 Swift 6 与目标 iOS SDK 规范（含版本可用性保护），并提醒用户在 macOS 环境或 CI（如 GitHub Actions）中触发编译验证。
 
 ---
@@ -74,6 +74,7 @@
 1. **先读后改**：修改任意模块前，先检查该模块的构建配置（如 `build.gradle.kts`）确认允许的依赖范围，禁止擅自引入未经确认的第三方库或破坏模块单向依赖。
 2. **最小改动原则**：单次任务只聚焦当前目标模块，顺手重构无关文件前必须先征求确认。
 3. **异常处理显性化**：严禁编写空的 `catch` 吞掉异常。网络超时、协议/页面解析失败、VPN 冲突、蓝牙权限缺失与断连等场景，必须映射为明确的领域错误类型透传给状态层与 UI。
+4. **文档与契约归档维护**：现行有效的跨端共享契约统一维护于 `docs/`，新增或更名时须同步更新 `README.md` 契约索引；早期阶段交接、一次性重构基线或已被替代的历史文档归档至 `docs/archive/`，同步更新 `docs/archive/README.md` 与受影响的相对链接引用，确保全仓无失效链接。
 
 ---
 
@@ -115,7 +116,7 @@
 - **按业务域建子目录**：
   - Android：`androidApp/src/main/kotlin/com/ujsbox/app/ui/<feature>/`（全小写，对齐现有 `ui/academic/`）。文件移入子目录后，Kotlin `package` 必须同步改为 `com.ujsbox.app.ui.<feature>`（禁止目录与包名不一致），并同步更新导航路由与 `androidApp/src/test` 中的引用。
   - iOS：`iosApp/UJSBox/Features/<Feature>/`（大驼峰，对齐现有 `Features/Academic/`；`iosApp/project.yml` 已整目录扫描 `UJSBox`，CI 会自动执行 `xcodegen generate`，新增子目录无需手工修改 `project.yml`；macOS 本地使用 Xcode 时需重新运行 `xcodegen generate` 刷新 `.xcodeproj`）。
-- **根目录只留公共壳层**：`ui/` 与 `Features/` 根目录仅允许存放全局导航、壳工程入口与跨模块公共弹窗（如 `Root*`、`ServicesHubScreen`、`CampusAuthSheet`、`DiagnosticsSheet` 等；首页仪表盘单文件时可留根目录，一旦拆分为多文件统一收进 `dashboard/` / `Dashboard/`）。新功能及重构后的业务页一律收进各自子目录（如 `study/`、`card/`、`parcel/`、`bus/`、`quzhi/`、`pangguai/`、`mail/`）。
+- **根目录只留公共壳层**：`ui/` 与 `Features/` 根目录仅允许存放全局导航、壳工程入口与跨模块公共弹窗（如 `Root*`、`ServicesHubScreen`、`CampusAuthSheet`、`DiagnosticsSheet` 等；首页仪表盘已拆分为多文件并收进 `dashboard/` / `Dashboard/`）。新功能及重构后的业务页一律收进各自子目录（如 `study/`、`card/`、`parcel/`、`bus/`、`quzhi/`、`bath/`、`pangguai/`、`mail/`、`scan/`、`dashboard/`）。
 - **克制嵌套深度**：单个业务子目录下文件数不超过 8 个时直接平铺，禁止为 2–3 个文件继续建二级目录；仅在子业务明显独立（如 `academic/` 含课表、成绩、提醒、分享）时允许二级目录。
 
 ### 8.2 拆分触发信号与职责边界
