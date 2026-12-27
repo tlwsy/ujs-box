@@ -21,3 +21,8 @@
 
 ## 工程与视觉约定
 详见 [AGENTS.md](AGENTS.md) 与 [DESIGN.md](DESIGN.md)。
+
+## 许可证与贡献者许可协议（CLA）
+- **项目许可证**：本项目以 **GNU General Public License v3.0**（[LICENSE](LICENSE)）发布，并附带 [LICENSE-EXCEPTIONS.md](LICENSE-EXCEPTIONS.md) 中的两项 GPL-3.0 第 7 条附加许可例外（**支付宝 SDK 链接例外**与 **Apple App Store 分发例外**），版权署名为 `The ujs-box Maintainer (@tlwsy)`。
+- **签署 CLA（必检项）**：提交 Pull Request 时，**CLA Assistant** 会自动运行 `license/cla` 检查。首次贡献请点击 PR 评论中的链接，阅读并用 GitHub 账号电子签署 [CLA.md](CLA.md)（授予维护者及其继任者/受让人重新许可等权利，同时贡献者保留自身贡献的著作权）；未签署的 PR 会被 `license/cla` 检查拦截，签署后自动放行。
+- **第三方组件合规**：各第三方依赖保留其既有许可证（Kotlin / Jetpack / Ktor / OkHttp / SQLDelight / Kable / SKIE / Tink / ZXing 为 Apache-2.0，MapLibre Native Android 为 BSD-2-Clause，支付宝客户端 SDK 为蚂蚁集团专有许可并受链接例外约束，JUnit 4 / Robolectric 等仅限测试依赖；详见 [README.md](README.md#第三方组件许可证说明)）。引入新依赖前须先确认模块边界（`verifyModuleBoundaries`）及与 GPL-3.0 的许可证兼容性，严禁擅自引入未经确认的不兼容闭源库。
