@@ -15,10 +15,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import kotlin.time.Clock
 
@@ -62,6 +65,8 @@ class ParcelViewModel internal constructor(
     )
 
     private var nextDeadline: Job? = null
+    private val sessionMutex = Mutex()
+    private var clearSessionJob: Job? = null
     private var cookieImportJob: Job? = null
     private var bootstrapJob: Job? = null
 
@@ -119,7 +124,7 @@ class ParcelViewModel internal constructor(
                 inlineError = deferredLogoutError,
             )
             render(content, checkNotNull(repository.snapshot.value))
-            deferredLogoutError = null
+            if (pendingLogoutToken == null) deferredLogoutError = null
             bootstrapNativeSessionIfNeeded()
         } catch (e: CancellationException) {
             throw e
@@ -139,8 +144,17 @@ class ParcelViewModel internal constructor(
         bootstrappedNativeSession = true
         bootstrapJob?.cancel()
         bootstrapJob = scope.launch {
-            val hasSession = runCatching { nativeGateway.hasSession() }.getOrDefault(false)
+            clearSessionJob?.join()
+            val hasSession = try {
+                sessionMutex.withLock { nativeGateway.hasSession() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            ensureActive()
             val current = screen.value as? Content ?: return@launch
+            if (current.isLoggingOutOfficialSession) return@launch
             if (!hasSession) {
                 screen.value = current.copy(
                     hasNativeSession = false,
@@ -398,6 +412,8 @@ class ParcelViewModel internal constructor(
                     officialSync.invalidateSilentResult()
                     waybillSearch.invalidateSilentResult(clearQuery = true)
                     pendingLogoutToken = ++logoutToken
+                    // A collector can complete web logout and reauthorize as soon as we publish.
+                    clearNativeSession(logoutToken)
                     screen.value = current.withoutIdentity().copy(
                         logoutRequestToken = logoutToken,
                         isLoggingOutOfficialSession = true,
@@ -417,7 +433,6 @@ class ParcelViewModel internal constructor(
                         inlineNotice = null,
                         inlineError = null,
                     )
-                    scope.launch { runCatching { nativeGateway.clearSession() } }
                 }
                 ParcelUiEvent.DismissNotice -> feedback()
                 is ParcelUiEvent.SetOverdueReminderEnabled -> {
@@ -437,11 +452,42 @@ class ParcelViewModel internal constructor(
         }
     }
 
+    private fun clearNativeSession(token: Long) {
+        // Web logout can finish before this coroutine even acquires the session lock.
+        // Keep repeated logouts ordered, and let subsequent imports wait for the last clear.
+        val previousClear = clearSessionJob
+        clearSessionJob = scope.launch {
+            previousClear?.join()
+            try {
+                sessionMutex.withLock { nativeGateway.clearSession() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ensureActive()
+                if (token != logoutToken) return@launch
+                val error = "本地登录会话清理失败，请重试"
+                if (pendingLogoutToken == token || screen.value !is Content) {
+                    deferredLogoutError = error
+                } else {
+                    feedback(error = error)
+                }
+            }
+        }
+    }
+
     private fun handleCookieSync(cookies: List<ParcelSessionCookie>) {
         if (nativeGateway === NoOpParcelNativeGateway || cookies.isEmpty()) return
         cookieImportJob?.cancel()
         cookieImportJob = scope.launch {
-            val imported = runCatching { nativeGateway.importSessionCookies(cookies) }.getOrDefault(false)
+            clearSessionJob?.join()
+            val imported = try {
+                sessionMutex.withLock { nativeGateway.importSessionCookies(cookies) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            ensureActive()
             val current = screen.value as? Content ?: return@launch
             if (!imported || current.isLoggingOutOfficialSession) return@launch
             screen.value = current.copy(
@@ -498,7 +544,7 @@ class ParcelViewModel internal constructor(
         } else try {
             repository.setHint(false)
             repository.clearOfficialParcels()
-            null
+            deferredLogoutError
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -508,6 +554,7 @@ class ParcelViewModel internal constructor(
         if (content == null) {
             deferredLogoutError = failure
         } else {
+            deferredLogoutError = null
             screen.value = content.copy(
                 isLoggingOutOfficialSession = false,
                 hasOfficialSessionHint = !event.success && content.hasOfficialSessionHint,
@@ -539,6 +586,7 @@ class ParcelViewModel internal constructor(
         officialSync.cancelSync()
         waybillSearch.cancelSearch()
         cookieImportJob?.cancel()
+        clearSessionJob?.cancel()
         bootstrapJob?.cancel()
         nextDeadline?.cancel()
         super.onCleared()

@@ -4,6 +4,7 @@ import com.ujsbox.feature.parcel.ParcelUiState.Content
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -15,12 +16,14 @@ internal class ParcelOfficialSyncCoordinator(
     private val nowEpochMillis: () -> Long,
 ) {
     private var officialSyncJob: Job? = null
+    private var inTransitRefreshJob: Job? = null
     private var silentParcelsToken = 0L
     private var pendingSilentParcelsToken: Long? = null
     private var pendingSilentParcelsIsManual = false
 
     internal fun cancelSync() {
         officialSyncJob?.cancel()
+        inTransitRefreshJob?.cancel()
     }
 
     internal fun invalidateSilentResult() {
@@ -31,7 +34,7 @@ internal class ParcelOfficialSyncCoordinator(
         if (nativeGateway === NoOpParcelNativeGateway) return
         val before = screen.value as? Content ?: return
         if (before.isLoggingOutOfficialSession) return
-        officialSyncJob?.cancel()
+        cancelSync()
         pendingSilentParcelsToken = null
         pendingSilentParcelsIsManual = !silent
         screen.value = before.copy(
@@ -46,6 +49,7 @@ internal class ParcelOfficialSyncCoordinator(
             } catch (_: Exception) {
                 ParcelMtopResult.TransientFailure("同步官方包裹失败，正在通过隔离会话重试…")
             }
+            ensureActive()
             val latest = screen.value as? Content ?: return@launch
             if (latest.isLoggingOutOfficialSession) return@launch
             when (result) {
@@ -150,13 +154,27 @@ internal class ParcelOfficialSyncCoordinator(
     }
 
     private fun refreshInTransitWaybillsAsync(waybills: List<String>) {
+        inTransitRefreshJob?.cancel()
         val unique = waybills.filter { it.isNotBlank() }.distinct().take(6)
         if (unique.isEmpty()) return
-        scope.launch {
+        inTransitRefreshJob = scope.launch {
             for (wb in unique) {
-                val res = runCatching { nativeGateway.searchWaybill(wb) }.getOrNull()
-                if (res is ParcelMtopResult.Success && res.value != null) {
-                    runCatching { repository.upsertFromWaybillSearch(res.value, nowEpochMillis()) }
+                ensureActive()
+                val current = screen.value as? Content ?: return@launch
+                if (current.isLoggingOutOfficialSession) return@launch
+                try {
+                    val res = nativeGateway.searchWaybill(wb)
+                    if (res !is ParcelMtopResult.Success || res.value == null) continue
+                    // A gateway may finish a request even after logout or a newer sync cancelled us.
+                    ensureActive()
+                    val latest = screen.value as? Content ?: return@launch
+                    if (latest.isLoggingOutOfficialSession) return@launch
+                    repository.upsertFromWaybillSearch(res.value, nowEpochMillis())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Keep the previous snapshot for this waybill and try the next one.
+                    continue
                 }
             }
         }
