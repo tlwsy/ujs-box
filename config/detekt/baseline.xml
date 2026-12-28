@@ -1,0 +1,1198 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:AcademicGradesCoordinator.kt:AcademicGradesCoordinator$!debug() &amp;&amp; repository != null &amp;&amp; gradesLiveSyncedScope != settingsScope() &amp;&amp; gradesLoad?.isActive != true</ID>
+    <ID>ComplexCondition:AcademicGradesCoordinator.kt:AcademicGradesCoordinator$activeTab() == AcademicTab.GRADES &amp;&amp; (gradeBook != null || gradesIsLoading || gradesError != null || gradesVpnConflict != null)</ID>
+    <ID>ComplexCondition:AcademicGradesCoordinator.kt:AcademicGradesCoordinator$debug() || frame.scope == null || frame.scope != settingsScope() || frame.scope != repository?.cacheScope?.value</ID>
+    <ID>ComplexCondition:AcademicRepository.kt:DefaultAcademicRepository$cacheScope.first() != scope || scope != null &amp;&amp; (scope == "global" || !scope.matches(Regex("[A-Za-z0-9_-]{1,128}")))</ID>
+    <ID>ComplexCondition:AcademicRepository.kt:DefaultAcademicRepository$menu.timetableCode != null || menu.gradesCode != null || menu.examsCode != null || menu.auditCode != null</ID>
+    <ID>ComplexCondition:AcademicViewModel.kt:AcademicViewModel$scopeConfirmed &amp;&amp; settingsScope == scope &amp;&amp; activeLoad &amp;&amp; auth == CampusAuthSessionState.Authenticated</ID>
+    <ID>ComplexCondition:BathRepository.kt:BathRepository.Request$!event.prefix.asciiDigits(5) || code.status != BathCodeStatus.NEEDS_PREFIX || code.suffix == null || code.isFromCache</ID>
+    <ID>ComplexCondition:BathRepository.kt:BathRepository.Request$!phone.asciiDigits(11) || credential.isBlank() || (sms &amp;&amp; !credential.asciiDigits(6))</ID>
+    <ID>ComplexCondition:BathRepository.kt:BathRepository.Request$random == null || (!random.asciiDigits(3) &amp;&amp; full == null) || mismatch</ID>
+    <ID>ComplexCondition:BathScreen.kt:activePrefix != null &amp;&amp; contentDashboard != null &amp;&amp; contentDashboard.logistics.account == BathAccountStatus.SIGNED_IN &amp;&amp; contentDashboard.logistics.selectedProjectId == activePrefix.projectId</ID>
+    <ID>ComplexCondition:BathScreen.kt:logisticsBills.isEmpty() &amp;&amp; campusBills.isEmpty() &amp;&amp; dashboard.logistics.account != BathAccountStatus.SIGNED_IN &amp;&amp; dashboard.dryer.account != BathAccountStatus.SIGNED_IN</ID>
+    <ID>ComplexCondition:BathSheets.kt:parsedYuan == null || !parsedYuan.isFinite() || parsedYuan &lt; 0.0 || parsedYuan &gt; 10_000.0</ID>
+    <ID>ComplexCondition:BusContracts.kt:BusViewModel$!trackingVisible.value || entry.availability.value != ModuleAvailability.Active || content.boardingStops.isEmpty() || preview.value != null</ID>
+    <ID>ComplexCondition:BusContracts.kt:BusViewModel$active &amp;&amp; sample == null &amp;&amp; base is BusUiState.Content &amp;&amp; repository != null</ID>
+    <ID>ComplexCondition:BusContracts.kt:startH !in 0..24 || endH !in 0..24 || startM !in 0..59 || endM !in 0..59</ID>
+    <ID>ComplexCondition:BusLocationEffect.kt:previous == null || previous.ageSeconds() &gt; 60 || (fix.ageSeconds() in 0.0..60.0 &amp;&amp; fix.accuracy &lt; previous.accuracy)</ID>
+    <ID>ComplexCondition:CampusAuthWebLoginDialog.kt:!cookiesCleared || initFailed || sessionTerminated || !sessionActive.get() || submitGate.closed || submitGate.submitBlocked</ID>
+    <ID>ComplexCondition:CampusAuthWebLoginDialog.kt:!initFailed &amp;&amp; !sessionTerminated &amp;&amp; sessionActive.get() &amp;&amp; activeWebViewRef.get() === webView &amp;&amp; !submitGate.closed &amp;&amp; !submitGate.submitBlocked &amp;&amp; webView.tag != challengeKey</ID>
+    <ID>ComplexCondition:CampusAuthWebLoginDialog.kt:&lt;no name provided&gt;$!isCurrentActive(view) || currentTopUrl != finishedUrl || submitGate.closed || submitGate.submitBlocked</ID>
+    <ID>ComplexCondition:CampusAuthWebPolicy.kt:(host == "ujs.edu.cn" || host.endsWith(".ujs.edu.cn")) &amp;&amp; host != "pass.ujs.edu.cn" &amp;&amp; host != "webvpn.ujs.edu.cn"</ID>
+    <ID>ComplexCondition:CampusFeatureCookies.kt:CampusFeatureCookies$mailbox != null &amp;&amp; url.host == "mail.ujs.edu.cn" &amp;&amp; url.protocol == URLProtocol.HTTPS &amp;&amp; url.port == 443</ID>
+    <ID>ComplexCondition:CampusHttpExecutor.kt:CampusHttpExecutor$!strictTargets || submit || upstream.protocol != URLProtocol.HTTPS || upstream.host !in setOf("pass.ujs.edu.cn", "ykt.ujs.edu.cn")</ID>
+    <ID>ComplexCondition:CampusHttpExecutor.kt:CampusHttpExecutor$bytes != null &amp;&amp; (bytes.size !in 1..10 * 1024 * 1024 || name.isNullOrBlank() || name.length &gt; 180 || name.any { it.isISOControl() || it in "/\\\"" })</ID>
+    <ID>ComplexCondition:CampusHttpExecutor.kt:CampusHttpExecutor$httpClient.namespace != NetworkNamespace.MAIL || !url.startsWith("https://mail.ujs.edu.cn$path?") || target.encodedPath != path || target.parameters.getAll("sid")?.singleOrNull().isNullOrBlank() || target.fragment.isNotEmpty()</ID>
+    <ID>ComplexCondition:CampusHttpExecutor.kt:CampusHttpExecutor$multipart &amp;&amp; (httpClient.namespace != NetworkNamespace.MAIL || form.isNullOrEmpty() || form.keys.any { !it.matches(Regex("[a-zA-Z0-9_]+")) })</ID>
+    <ID>ComplexCondition:CampusMapOverlay.kt:bounds.left &lt; 0 || bounds.top &lt; 0 || bounds.right &gt; size.width || bounds.bottom &gt; size.height || occupied.any { RectF.intersects(it, bounds) }</ID>
+    <ID>ComplexCondition:CampusMapOverlay.kt:routePath != null &amp;&amp; routePath.size &gt;= 2 &amp;&amp; track.fromProgress != null &amp;&amp; track.toProgress != null</ID>
+    <ID>ComplexCondition:CardApi.kt:CardApi$item !in setOf("", "408") || detail.str("turnoverid") != turnover || nested.str("orderid") != id || yuan(detail.str("tranamt")) != amount</ID>
+    <ID>ComplexCondition:CardLaunchGuardViewModel.kt:CardLaunchGuardViewModel$state.started || state.webBootstrapped || state.handedToWechat || state.settled</ID>
+    <ID>ComplexCondition:CardNavigationPolicy.kt:CardNavigationPolicy$url.host.lowercase() != target || url.port != 443 || url.user != null || url.password != null</ID>
+    <ID>ComplexCondition:CardParsing.kt:CardRecord$account != live.account || account.isBlank() || live.number.isNotEmpty() &amp;&amp; number != live.number</ID>
+    <ID>ComplexCondition:CardParsing.kt:b &gt; 0 &amp;&amp; a &gt; Long.MAX_VALUE - b || b &lt; 0 &amp;&amp; a &lt; Long.MIN_VALUE - b</ID>
+    <ID>ComplexCondition:CardParsing.kt:value.isNullOrBlank() || value.length &gt; 4096 || value.any { it.isWhitespace() || it.isISOControl() } || ttl &lt;= 0</ID>
+    <ID>ComplexCondition:CardRechargeWebDialog.kt:!CardNavigationPolicy.isAllowedWebUrl(plan.targetUrl) || !CardNavigationPolicy.isCardOrigin(plan.targetUrl) || !matchesCardPlanRoute(plan.targetUrl, plan.viaWebVpn) || !matchesCardPlanRoute(plan.originUrl, plan.viaWebVpn)</ID>
+    <ID>ComplexCondition:CardRechargeWebDialog.kt:&lt;no name provided&gt;$!CardNavigationPolicy.isAllowedWebUrl(started) || !matchesCardPlanRoute(started, plan.viaWebVpn) || (plan.viaWebVpn &amp;&amp; !CardNavigationPolicy.isCardOrigin(started))</ID>
+    <ID>ComplexCondition:CardRechargeWebDialog.kt:&lt;no name provided&gt;$!isMainFrame || !trustedTop || !latestIsPlanActive() || settled || isolationTerminated || guard.rechargeState(plan).handedToWechat</ID>
+    <ID>ComplexCondition:CardRechargeWebDialog.kt:isActive &amp;&amp; !settled &amp;&amp; !isolationTerminated &amp;&amp; latestIsPlanActive()</ID>
+    <ID>ComplexCondition:CardRepository.kt:CardRepository$saved != null &amp;&amp; (clear || saved.substringBefore('\n') != scope || validToken(saved.substringAfter('\n', "")) == null)</ID>
+    <ID>ComplexCondition:CardViewModel.kt:CardViewModel$!foreground || current.isFromCache || current.isRefreshing || current.isBlocked</ID>
+    <ID>ComplexCondition:CardWebAuthDialog.kt:!isActive || settled || securityTerminated || !latestIsPlanActive()</ID>
+    <ID>ComplexCondition:CardWebAuthDialog.kt:!ready || !committedCardReady || settled || securityTerminated || !latestIsPlanActive()</ID>
+    <ID>ComplexCondition:CardWebAuthDialog.kt:&lt;no name provided&gt;$started.isNotBlank() &amp;&amp; started != "about:blank" &amp;&amp; (!CardNavigationPolicy.isAllowedAuthUrl(started) || !matchesCardPlanRoute(started, plan.viaWebVpn))</ID>
+    <ID>ComplexCondition:CardWebAuthDialog.kt:isActive &amp;&amp; !settled &amp;&amp; !securityTerminated &amp;&amp; latestIsPlanActive()</ID>
+    <ID>ComplexCondition:CardWebIsolation.kt:CardRechargeRequestGate$isMainFrame &amp;&amp; candidate == plan.targetUrl &amp;&amp; CardNavigationPolicy.isCardOrigin(candidate) &amp;&amp; bootstrapPending.compareAndSet(true, false)</ID>
+    <ID>ComplexCondition:CasLoginFormParser.kt:CasLoginFormParser$!isImage &amp;&amp; !a["type"].equals("hidden", true) &amp;&amp; namedCaptcha &amp;&amp; names.none { "slider" in it }</ID>
+    <ID>ComplexCondition:ComposeScreenshotVerifier.kt:ComposeScreenshotVerifier$dr &gt; maxChannelDelta || dg &gt; maxChannelDelta || db &gt; maxChannelDelta || da &gt; maxChannelDelta</ID>
+    <ID>ComplexCondition:ComposeScreenshotVerifier.kt:ComposeScreenshotVerifier$left == 0 &amp;&amp; top == 0 &amp;&amp; cropWidth == viewWidth &amp;&amp; cropHeight == viewHeight</ID>
+    <ID>ComplexCondition:CustomCourseEditorSheet.kt:useCustomClock &amp;&amp; (parsedStart == null || parsedEnd == null || parsedStart &gt;= parsedEnd)</ID>
+    <ID>ComplexCondition:DashboardCampusCards.kt:nextUpcomingExam != null &amp;&amp; !(today?.isExam == true &amp;&amp; today.phase != TodaySchedulePhase.NO_CLASS_TODAY &amp;&amp; today.phase != TodaySchedulePhase.FINISHED)</ID>
+    <ID>ComplexCondition:DefaultCampusAuthRepository.kt:DefaultCampusAuthRepository$!cookieToken.matches(input.name) || input.value.isBlank() || !cookieDomain.matches(domain) || !path.startsWith('/') || listOf(input.value, path).any { field -&gt; field.any { it.isISOControl() || it == ';' } }</ID>
+    <ID>ComplexCondition:DefaultCampusAuthRepository.kt:DefaultCampusAuthRepository$newForm?.sliderCaptchaRequired == true || message.contains("验证码") || message.contains("captcha", true) || (newForm?.captchaRequired == true &amp;&amp; message.isEmpty())</ID>
+    <ID>ComplexCondition:DefaultCampusAuthRepository.kt:DefaultCampusAuthRepository$page.needsAuthentication &amp;&amp; page.finalUrl == page.requestUrl &amp;&amp; http.casLoginAddress(page) != null &amp;&amp; (page.statusCode == 401 &amp;&amp; !page.viaWebVpn &amp;&amp; page.body.isBlank() || form != null &amp;&amp; form.execution.isNotBlank() &amp;&amp; (form.pwdEncryptSalt.isNotBlank() || form.sliderCaptchaRequired))</ID>
+    <ID>ComplexCondition:EmptyClassroomRepository.kt:DefaultEmptyClassroomRepository$scope != cacheScope.value || scope != null &amp;&amp; (scope == "global" || !validScope.matches(scope))</ID>
+    <ID>ComplexCondition:EmptyClassroomViewModel.kt:EmptyClassroomViewModel$snapshot != null &amp;&amp; error !is DomainError.VpnConflict &amp;&amp; (offline || error !is DomainError.AuthExpired)</ID>
+    <ID>ComplexCondition:FeedbackComposerSheet.kt:state.draft.title.isNotBlank() || state.draft.bodyText.isNotBlank() || state.attachments.isNotEmpty() || processingImages</ID>
+    <ID>ComplexCondition:FeedbackRelay.kt:host.length &gt; 253 || host.split('.').any { it.isBlank() || it.length &gt; 63 || it.startsWith('-') || it.endsWith('-') }</ID>
+    <ID>ComplexCondition:FeedbackRelay.kt:value.length &gt; 80 || AppLogger.redact(value) != value || value.any { it.isISOControl() } || Regex("""\d{8,}|(?i)bearer\s""").containsMatchIn(value)</ID>
+    <ID>ComplexCondition:FeedbackReplyMonitor.kt:FeedbackReplyMonitor$!force &amp;&amp; source != FeedbackSyncSource.NETWORK_RESTORED &amp;&amp; elapsed in 0 until interval &amp;&amp; records.tickets.none { it.remoteFeedbackId == null || it.pendingComments.isNotEmpty() }</ID>
+    <ID>ComplexCondition:GradeReleaseDetector.kt:GradeAlertNotificationBuilder$c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "-._~"</ID>
+    <ID>ComplexCondition:GradeReleaseMonitor.kt:GradeReleaseMonitor$failure is DomainError.AuthExpired || repository.sessionState.value == CampusAuthSessionState.Expired || active.status.phase == GradeWatchPhase.SESSION_EXPIRED &amp;&amp; book == null</ID>
+    <ID>ComplexCondition:GradeReleaseMonitor.kt:GradeReleaseMonitor$next.settings.enabled &amp;&amp; next.status.phase != GradeWatchPhase.SESSION_EXPIRED &amp;&amp; (changed || recovered)</ID>
+    <ID>ComplexCondition:LaundryTimers.kt:LaundryTimer$manual || released || endMillis &lt;= now || device.deviceId != deviceId</ID>
+    <ID>ComplexCondition:LibraryViewModel.kt:LibraryViewModel$initial &amp;&amp; (local.previousAccess == "expired" || until != null &amp;&amp; until &lt;= nowMillis())</ID>
+    <ID>ComplexCondition:LibraryViewModel.kt:LibraryViewModel$overview == null &amp;&amp; local.overview != null &amp;&amp; local.previousAccess != "expired" &amp;&amp; (until == null || until &gt; nowMillis())</ID>
+    <ID>ComplexCondition:MailDetailScreen.kt:&lt;no name provided&gt;$request.isForMainFrame &amp;&amp; request.hasGesture() &amp;&amp; !request.isRedirect &amp;&amp; request.method == "GET" &amp;&amp; url.scheme?.lowercase() in setOf("http", "https") &amp;&amp; !url.host.isNullOrBlank() &amp;&amp; url.userInfo == null</ID>
+    <ID>ComplexCondition:MailFiles.kt:MailUpload$path == null || !path.startsWith("/data/") || key == null || !id.matches(key) || key.startsWith('.')</ID>
+    <ID>ComplexCondition:MailRepository.kt:DefaultMailRepository$owner.scope == null || owner.auth == CampusAuthSessionState.Expired || cached != null &amp;&amp; owner.scope != cached.owner</ID>
+    <ID>ComplexCondition:MailViewModel.kt:MailViewModel$action != MailChange.READ || page == null || (failure.error !is DomainError.ParseFailure &amp;&amp; failure.error != DomainError.Timeout)</ID>
+    <ID>ComplexCondition:MailViewModel.kt:MailViewModel$event is MailUiEvent.Download || error is DomainError.VpnConflict &amp;&amp; event !is MailUiEvent.DeleteMessage &amp;&amp; event !is MailUiEvent.ToggleStar &amp;&amp; event !is MailUiEvent.ToggleRead</ID>
+    <ID>ComplexCondition:PangguaiCatalogDialog.kt:ready &amp;&amp; (!directAvailable || (selected != null &amp;&amp; !selected.supportsSinglePayment))</ID>
+    <ID>ComplexCondition:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$!api.ordersEnabled || !orders.clearToOrder || page.loading || page.checkout != null</ID>
+    <ID>ComplexCondition:PangguaiQrParser.kt:PangguaiQrParser$value.length &gt; 2048 || value.substringAfter("://").substringBefore('/').length &gt; 253 || value.any { it.isWhitespace() || it.isISOControl() } || !vendorUrl.matches(value)</ID>
+    <ID>ComplexCondition:PangguaiRepository.kt:PangguaiRepository$auth.value != PangguaiAuthState.SignedIn || screen.value !is PangguaiUiState.Content || now() - lastRefresh in 0L until 29_000L || store.devices().isEmpty()</ID>
+    <ID>ComplexCondition:PangguaiRepository.kt:PangguaiRepository$orderCoordinator.visible != null &amp;&amp; event !is PangguaiUiEvent.DismissCheckout &amp;&amp; event != PangguaiUiEvent.SignOut &amp;&amp; event !is PangguaiUiEvent.VerifySmsLogin &amp;&amp; event != PangguaiUiEvent.Refresh</ID>
+    <ID>ComplexCondition:ParcelIdentityCoordinator.kt:ParcelIdentityCoordinator$!foregroundActive || latest.isLoggingOutOfficialSession || latest.activeTab != ParcelTab.IDENTITY_CODE || latest.identityDisplayMode != NATIVE</ID>
+    <ID>ComplexCondition:ParcelIdentityCoordinator.kt:ParcelIdentityCoordinator$!foregroundActive || latest.isLoggingOutOfficialSession || latest.identityDisplayMode != NATIVE || latest.activeTab != ParcelTab.IDENTITY_CODE</ID>
+    <ID>ComplexCondition:ParcelIsolatedWebView.kt:latestActive &amp;&amp; webViewRef === webView &amp;&amp; !errorLocked &amp;&amp; !renderTerminated</ID>
+    <ID>ComplexCondition:ParcelIsolatedWebView.kt:mode == ParcelWebMode.IDENTITY &amp;&amp; lastPhase == ParcelWebSessionPhase.READY &amp;&amp; !errorLocked &amp;&amp; matchesEntryUrl(mode, latestSource, currentUrl)</ID>
+    <ID>ComplexCondition:ParcelIsolatedWebView.kt:mode == ParcelWebMode.IDENTITY &amp;&amp; latestActive &amp;&amp; webViewRef === webView &amp;&amp; !errorLocked &amp;&amp; lastPhase == ParcelWebSessionPhase.READY &amp;&amp; matchesEntryUrl(mode, latestSource, webView.url)</ID>
+    <ID>ComplexCondition:ParcelIsolatedWebView.kt:navToken != generation.get() || webViewRef !== view || !latestActive || errorLocked</ID>
+    <ID>ComplexCondition:ParcelIsolatedWebView.kt:token != generation.get() || webViewRef !== webView || !latestActive || errorLocked</ID>
+    <ID>ComplexCondition:ParcelIsolatedWebView.kt:visToken != generation.get() || webViewRef !== webView || !latestActive || errorLocked</ID>
+    <ID>ComplexCondition:ParcelIsolatedWebView.kt:webViewRef !== view || !latestActive || !matchesCurrentNav || navToken != generation.get()</ID>
+    <ID>ComplexCondition:ParcelIsolatedWebView.kt:webViewRef !== view || !latestActive || errorLocked || !matchesCurrentNav || navToken != generation.get()</ID>
+    <ID>ComplexCondition:ParcelMtopClient.kt:DefaultParcelMtopClient$!retriedToken &amp;&amp; ( "FAIL_SYS_TOKEN_EMPTY" in combinedRet || "FAIL_SYS_TOKEN_EXOIRED" in combinedRet || "FAIL_SYS_TOKEN_EXPIRED" in combinedRet )</ID>
+    <ID>ComplexCondition:ParcelMtopClient.kt:DefaultParcelMtopClient$status == HttpStatusCode.TooManyRequests || status == HttpStatusCode.Forbidden || status.value == 419 || status.value == 420</ID>
+    <ID>ComplexCondition:ParcelMtopPickupParser.kt:ParcelMtopPickupParser$!foundPkgArray &amp;&amp; ("pickupCode" in block || "waybillNo" in block || "mailNo" in block)</ID>
+    <ID>ComplexCondition:ParcelMtopPickupParser.kt:ParcelMtopPickupParser$"certainPkgList" in itemObj || "staInfo" in itemObj || "stationInfo" in itemObj || "pkgList" in itemObj || "packageList" in itemObj || "waybillPickUpResp" in itemObj</ID>
+    <ID>ComplexCondition:ParcelMtopPickupParser.kt:ParcelMtopPickupParser$outbound == "OUT" || outbound == "PICKED_UP" || statusStr.contains("已签收") || statusStr.contains("已出库") || statusStr.contains("已取件") || statusNum == 4L</ID>
+    <ID>ComplexCondition:ParcelMtopWaybillParser.kt:ParcelMtopWaybillParser$!matchedAnyStationWaybill &amp;&amp; ("waybillNo" in payload || "pickupCode" in payload || "mailNo" in payload)</ID>
+    <ID>ComplexCondition:ParcelSilentExtractor.kt:!pageLoaded &amp;&amp; redirectFailure == null &amp;&amp; !loadFailed &amp;&amp; SystemClock.elapsedRealtime() - waitStart &lt; 15_000L</ID>
+    <ID>ComplexCondition:ParcelSilentExtractor.kt:&lt;no name provided&gt;$failing.isBlank() || failing.contains("pages-fast.m.taobao.com", ignoreCase = true) || failing.contains("pages.m.taobao.com", ignoreCase = true) || failing.contains("h5api.m.taobao.com", ignoreCase = true)</ID>
+    <ID>ComplexCondition:ParcelViewModel.kt:ParcelViewModel$!wasActive &amp;&amp; content.activeTab == ParcelTab.IDENTITY_CODE &amp;&amp; content.identityDisplayMode == NATIVE &amp;&amp; content.hasNativeSession &amp;&amp; !content.isLoggingOutOfficialSession</ID>
+    <ID>ComplexCondition:ParcelViewModel.kt:ParcelViewModel$event.tab == ParcelTab.IDENTITY_CODE &amp;&amp; identity.foregroundActive &amp;&amp; updated.identityDisplayMode == NATIVE &amp;&amp; updated.hasNativeSession</ID>
+    <ID>ComplexCondition:PortalRepository.kt:DefaultPortalRepository$!response.requiresLogin &amp;&amp; parsed != null &amp;&amp; parsed.parameters.names().none { it.equals("ticket", true) } &amp;&amp; !landing.contains("ticket=", true) &amp;&amp; runCatching { client.resolveTargetUrl(landing) }.isSuccess</ID>
+    <ID>ComplexCondition:PortalScreen.kt:!initFailed &amp;&amp; !sessionTerminated &amp;&amp; sessionActive.get() &amp;&amp; activeWebViewRef.get() === webView &amp;&amp; webView.tag != plan.resolvedUrl</ID>
+    <ID>ComplexCondition:PortalWebIsolation.kt:!isForMainFrame &amp;&amp; viaWebVpn &amp;&amp; method.equals("GET", ignoreCase = true) &amp;&amp; secFetchDest?.lowercase() in portalAllowedStaticSubresourceDests &amp;&amp; portalWebVpnStaticAssetRegex.matches(url) &amp;&amp; url.none { it.isWhitespace() || it.isISOControl() }</ID>
+    <ID>ComplexCondition:QiekjApiClient.kt:QiekjApiClient$!PangguaiQrParser.isDeviceId(device.deviceId) || listOf(device.deviceId, device.name, device.categoryLabel, device.locationLabel) .any { it.contains(number, ignoreCase = true) } || (device.scanKey != null &amp;&amp; device.scanKey != key)</ID>
+    <ID>ComplexCondition:QiekjApiClient.kt:QiekjApiClient$current[item.deviceId]?.isOccupied == true &amp;&amp; !detail.available &amp;&amp; !detail.hasFault &amp;&amp; !detail.isResting &amp;&amp; !detail.canFollow</ID>
+    <ID>ComplexCondition:QrScannerDialog.kt:width &lt;= 0 || height &lt;= 0 || rowStride &lt; width || (height - 1L) * rowStride + width &gt; bytes.size</ID>
+    <ID>ComplexCondition:QuzhiWaterGateway.kt:QuzhiWaterGateway$active?.hasValue("state") == true &amp;&amp; active.text("state") != "0" &amp;&amp; (running == null || active.text("state") != "1")</ID>
+    <ID>ComplexCondition:QuzhiWaterGateway.kt:QuzhiWaterGateway$bill != null &amp;&amp; (!bill.matchesContext(s, auth) || (bill.hasValue("consumeDate") &amp;&amp; waterDate(bill.text("consumeDate")) == null))</ID>
+    <ID>ComplexCondition:QuzhiWaterGateway.kt:QuzhiWaterGateway$date != null &amp;&amp; (date &gt; at + 15_000L || (s.startedAtEpochMillis &gt; 0 &amp;&amp; !s.matchesStart(date, at)))</ID>
+    <ID>ComplexCondition:QuzhiWaterGateway.kt:QuzhiWaterGateway$first == null || at - first &lt; 30_000L || (at - first &gt; 86_400_000L &amp;&amp; s.phase != WaterPhase.SETTLED)</ID>
+    <ID>ComplexCondition:QuzhiWaterGateway.kt:QuzhiWaterGateway$manual != null || (receipt == null &amp;&amp; !attempted) || owner != "true" || !active.hasDevice() || (receipt != null &amp;&amp; running != receipt.vendor) || claimed(s, running)</ID>
+    <ID>ComplexCondition:QuzhiWaterGateway.kt:QuzhiWaterGateway$result != null &amp;&amp; (result.text("orderNo") != vendor || !result.hasDevice() || !result.matchesContext(s, auth))</ID>
+    <ID>ComplexCondition:QuzhiWaterGateway.kt:QuzhiWaterGateway$seen != "bill_seen" &amp;&amp; (first == null || at &lt; first || at - first &gt; 86_400_000L)</ID>
+    <ID>ComplexCondition:QuzhiWaterGateway.kt:QuzhiWaterGateway$session.phase != WaterPhase.RECONCILING || session.channel != WaterChannel.CLOUD_4G || !vendor.matches(Regex("[0-9]{7,32}")) || claimed(session, vendor)</ID>
+    <ID>ComplexCondition:QzhqCloudClient.kt:QzhqCloudClient$authenticated &amp;&amp; (code in setOf("8", "401") || messages.any { root?.text(it)?.contains(expiredMessage) == true } || (root == null &amp;&amp; body.length &lt; 256 &amp;&amp; body.contains(expiredMessage)))</ID>
+    <ID>ComplexCondition:QzxyBtProtocol.kt:QzxyBtProtocol$bytes.size &lt; 8 || bytes[0] != 0x60.toByte() || bytes[3] != 0x80.toByte() || bytes[5] != 0.toByte() || bytes.last() != 0x16.toByte()</ID>
+    <ID>ComplexCondition:QzxyCloudClient.kt:QzxyCloudClient$checkingUsage &amp;&amp; (root.text("success") != "true" || !root.containsKey("data") || (root.hasValue("errorCode") &amp;&amp; root.text("errorCode") != "0"))</ID>
+    <ID>ComplexCondition:QzxyCloudClient.kt:QzxyCloudClient$root.text("success") == "false" || root.text("errorCode")?.let { it != "0" } == true || (root.text("success") != "true" &amp;&amp; root.text("errorCode") != "0")</ID>
+    <ID>ComplexCondition:RemoteConfig.kt:RemoteConfigStore$flags.any { it.key !in known || (it.originalServiceUrl != null &amp;&amp; !it.originalServiceUrl.startsWith("https://")) } || flags.distinctBy { it.key }.size != flags.size</ID>
+    <ID>ComplexCondition:RootNavigation.kt:RootNavigation$(previous == ServicePage.WEB || previous == ServicePage.PORTAL) &amp;&amp; targetPage != ServicePage.WEB &amp;&amp; targetPage != ServicePage.PORTAL</ID>
+    <ID>ComplexCondition:RootScaffold.kt:(page == null &amp;&amp; selectedTab.showAccount) || page == ServicePage.PORTAL || page == ServicePage.WEB || (access.offline &amp;&amp; (page == ServicePage.MAIL || page == ServicePage.VOLUNTEER || page == ServicePage.STUDY || page == ServicePage.CARD))</ID>
+    <ID>ComplexCondition:ScanRouter.kt:host.isBlank() || url.user != null || url.password != null || url.port !in 1..65535</ID>
+    <ID>ComplexCondition:ScanRouter.kt:parts.size == 1 &amp;&amp; size != 8 || parts.size == 2 &amp;&amp; size &gt;= 8</ID>
+    <ID>ComplexCondition:ScanRouter.kt:value.length &gt; MAX_URL_LENGTH || !(value.startsWith("https://", true) || value.startsWith("http://", true)) || value.any { it.isWhitespace() || it.isISOControl() || it == '\\' } || invalidEscape.containsMatchIn(value)</ID>
+    <ID>ComplexCondition:TimetableGridPane.kt:showClockTime &amp;&amp; primary.clockSlot != null &amp;&amp; (span &gt;= 2 || primary.staggerBadge != null || isExam)</ID>
+    <ID>ComplexCondition:TodayDashboardScreen.kt:canViewRecords &amp;&amp; (now.toLocalDate() != current.toLocalDate() || (boundary != null &amp;&amp; current.toEpochSecond() &gt;= boundary))</ID>
+    <ID>ComplexCondition:TodayDashboardScreen.kt:signedIn &amp;&amp; showStudy &amp;&amp; boundary != null &amp;&amp; current.toEpochSecond() &gt;= boundary</ID>
+    <ID>ComplexCondition:VolunteerContracts.kt:VolunteerViewModel$!owner.active &amp;&amp; (!owner.offline || event is VolunteerUiEvent.UpdateGoal || event is VolunteerUiEvent.Refresh)</ID>
+    <ID>ComplexCondition:WasherOrders.kt:WasherOrders$current != null || page.loading || page.checkout != null || page.options.none { it === option } || !option.supportsSinglePayment || option.priceText != "¥${mode.amount}"</ID>
+    <ID>ComplexCondition:WasherQuote.kt:WasherQuote$!device.optional("deviceErrorCode", "", "0", "0000") || !device.optional("deviceErrorMsg", "") || !device.optional("available", "true", "1") || DeviceCountdowns.untilEnd(device.field("endUseTimeValue"), Clock.System.now().toEpochMilliseconds(), device.field("endUseTime")) != null || listOf("remainTime", "remainingSeconds", "remainingMinutes").any { !device.optional(it, "0") }</ID>
+    <ID>ComplexCondition:WasherQuote.kt:WasherQuote$device.field("goodsId") != goods || category == null || (category.requiresAppointmentCheck &amp;&amp; (mode.quantity != 1 || mode.isTier)) || (category == WasherCategory.HAIR_DRYER &amp;&amp; !mode.isTier) || device.field("payment") != "before" || !device.optional("isBluetooth", "0", "false")</ID>
+    <ID>ComplexCondition:WasherQuote.kt:WasherQuote$item == null || item.field("goodsId") != goods || item.field("skuId") != mode.id || item.field("amount") != quantity || !item.optional("num", quantity, "1") || !item.optional("soldType", "1")</ID>
+    <ID>ComplexCondition:WasherQuote.kt:WasherQuote$option["isUsed"] != JsonPrimitive(true) || exclusion == null || group.field("promotionType") != "4" || exclusion.keys.any { option.field(it) != exclusion.field(it) }</ID>
+    <ID>ComplexCondition:WaterBilling.kt:!hasDevice() &amp;&amp; text("deviceName") == null &amp;&amp; text("description") == null &amp;&amp; waterDate(text("consumeDate"))?.let { session.matchesStart(it, at) } != false</ID>
+    <ID>ComplexCondition:WaterBilling.kt:detail.text("orderId") != id || waterDate(detail.text("consumeDate")) != waterDate(date) || !detail.matchesContext(session, auth) || !detail.hasDevice() || detail.vendorNumber() == null</ID>
+    <ID>ComplexCondition:WaterSessionController.kt:WaterSessionController$active == null || active != current.session || active.phase != WaterPhase.RECONCILING || active.channel != WaterChannel.CLOUD_4G || gateway !is QuzhiWaterGateway</ID>
+    <ID>ComplexCondition:WaterSessionController.kt:WaterSessionController$reply.orderId == pending.orderId &amp;&amp; reply.deviceId == pending.deviceId &amp;&amp; reply.chargeFen &gt;= 0 &amp;&amp; reply.elapsedSeconds &gt;= 0</ID>
+    <ID>ComplexCondition:WaterSessionController.kt:WaterSessionController$reviewed is WaterReply.Settled || reviewed is WaterReply.Dispensing || (reviewed is WaterReply.Unconfirmed &amp;&amp; reviewed.reason == WaterRecoveryReason.ZERO_PENDING)</ID>
+    <ID>ComplexCondition:WaterSessionController.kt:WaterSessionController$reviewed is WaterReply.Unconfirmed &amp;&amp; (reviewed.reason == WaterRecoveryReason.QUERY_FAILED || reviewed.error == DomainError.Timeout || reviewed.error == DomainError.NetworkUnavailable)</ID>
+    <ID>ComplexCondition:ZfEmptyClassroomParser.kt:ZfEmptyClassroomParser$year != null &amp;&amp; year in 1900..9998 &amp;&amp; (semester == "3" || semester == "12")</ID>
+    <ID>CyclomaticComplexMethod:AcademicAlarms.kt:AcademicAlarms$private fun applyPlanLocked</ID>
+    <ID>CyclomaticComplexMethod:AcademicContent.kt:@Composable internal fun AcademicContent</ID>
+    <ID>CyclomaticComplexMethod:AcademicGradesCoordinator.kt:AcademicGradesCoordinator$internal fun refresh</ID>
+    <ID>CyclomaticComplexMethod:AcademicRepository.kt:DefaultAcademicRepository$private suspend fun bootstrapMenu: DiscoveredAcademicMenu</ID>
+    <ID>CyclomaticComplexMethod:AcademicRepository.kt:DefaultAcademicRepository$private suspend fun fetchAuditOtherCourseIds: Pair&lt;Set&lt;String&gt;, AuditClassificationSource&gt;</ID>
+    <ID>CyclomaticComplexMethod:AcademicRepository.kt:DefaultAcademicRepository$private suspend fun loadAllGrades: GradeBookSnapshot</ID>
+    <ID>CyclomaticComplexMethod:AcademicRepository.kt:DefaultAcademicRepository$private suspend fun loadSnapshot: AcademicSnapshot</ID>
+    <ID>CyclomaticComplexMethod:AcademicScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun AcademicScreen</ID>
+    <ID>CyclomaticComplexMethod:AcademicViewModel.kt:AcademicViewModel$fun onEvent</ID>
+    <ID>CyclomaticComplexMethod:AcademicViewModel.kt:AcademicViewModel$private fun refresh</ID>
+    <ID>CyclomaticComplexMethod:AcademicViewModelTest.kt:AcademicViewModelTest$@Test fun cachedFailuresStayInlineAndManualRetriesKeepContentEvenWhenExpired</ID>
+    <ID>CyclomaticComplexMethod:BathBilling.kt:BathBilling$fun logistics: BathLedger</ID>
+    <ID>CyclomaticComplexMethod:BathBilling.kt:BathBilling$private fun row: BathBill</ID>
+    <ID>CyclomaticComplexMethod:BathCards.kt:@Composable internal fun BathDryerCodeCard</ID>
+    <ID>CyclomaticComplexMethod:BathCards.kt:@Composable internal fun BathLogisticsCodeCard</ID>
+    <ID>CyclomaticComplexMethod:BathCards.kt:@Composable private fun BathCodeStatusPlaceholder</ID>
+    <ID>CyclomaticComplexMethod:BathDryerRepository.kt:BathDryerRepository$private suspend fun change: BathDryer</ID>
+    <ID>CyclomaticComplexMethod:BathDryerRepository.kt:BathDryerRepository$suspend fun handle</ID>
+    <ID>CyclomaticComplexMethod:BathFullScreenCodeDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun BathFullScreenCodeDialog</ID>
+    <ID>CyclomaticComplexMethod:BathRepository.kt:BathRepository.Request$suspend fun dispatch</ID>
+    <ID>CyclomaticComplexMethod:BathRepository.kt:BathRepository.Request$suspend fun fetchCode</ID>
+    <ID>CyclomaticComplexMethod:BathScreen.kt:@Composable private fun BathLedgerPane</ID>
+    <ID>CyclomaticComplexMethod:BathScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun BathScreen</ID>
+    <ID>CyclomaticComplexMethod:BathSheets.kt:@Composable internal fun BathDryerCandidateSheetContent</ID>
+    <ID>CyclomaticComplexMethod:BathSheets.kt:@Composable internal fun BathLogisticsLoginSheetContent</ID>
+    <ID>CyclomaticComplexMethod:BusCards.kt:@Composable internal fun BusLineCard</ID>
+    <ID>CyclomaticComplexMethod:BusContracts.kt:BusViewModel$fun onEvent</ID>
+    <ID>CyclomaticComplexMethod:BusLocationEffect.kt:@Composable internal fun BusLocationEffect</ID>
+    <ID>CyclomaticComplexMethod:BusMap.kt:@Composable internal fun UjsCampusOsmMap</ID>
+    <ID>CyclomaticComplexMethod:BusMapGeometry.kt:internal fun busMapGeometry: BusMapGeometry</ID>
+    <ID>CyclomaticComplexMethod:BusMapGeometry.kt:private fun buildMapVehicles: List&lt;BusMapVehicle&gt;</ID>
+    <ID>CyclomaticComplexMethod:BusScreen.kt:@Composable fun BusScreen</ID>
+    <ID>CyclomaticComplexMethod:BusStopLocator.kt:BusStopLocator$fun accept</ID>
+    <ID>CyclomaticComplexMethod:CalendarExportPane.kt:@Composable internal fun CalendarExportPane</ID>
+    <ID>CyclomaticComplexMethod:CampusAuthWebLoginDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @SuppressLint("SetJavaScriptEnabled") @Composable internal fun CampusInteractiveWebLoginDialog</ID>
+    <ID>CyclomaticComplexMethod:CampusAuthWebPolicy.kt:internal fun captureNativeCampusCookiesFromReader: List&lt;SyncedWebCookie&gt;</ID>
+    <ID>CyclomaticComplexMethod:CampusHttpExecutor.kt:CampusHttpExecutor$internal suspend fun mailTransfer: ByteArray</ID>
+    <ID>CyclomaticComplexMethod:CampusHttpExecutor.kt:CampusHttpExecutor$private suspend fun execute: CampusResponse</ID>
+    <ID>CyclomaticComplexMethod:CampusHttpExecutor.kt:CampusHttpExecutor$private suspend fun request: CampusResponse</ID>
+    <ID>CyclomaticComplexMethod:CampusMapOverlay.kt:@Composable internal fun CampusMapOverlay</ID>
+    <ID>CyclomaticComplexMethod:CampusMapOverlay.kt:private fun evaluateTrack: Pair&lt;GeoPoint, Double?&gt;</ID>
+    <ID>CyclomaticComplexMethod:CampusMapOverlay.kt:private fun readCampusLabels: List&lt;CampusLabel&gt;</ID>
+    <ID>CyclomaticComplexMethod:CampusSessionDiagnostics.kt:CampusSessionMonitor$fun snapshots: Flow&lt;CampusSessionDiagnosticsUiState&gt;</ID>
+    <ID>CyclomaticComplexMethod:CardApi.kt:CardApi$private suspend fun request: JsonObject</ID>
+    <ID>CyclomaticComplexMethod:CardApi.kt:CardApi$suspend fun reconcile: String</ID>
+    <ID>CyclomaticComplexMethod:CardBillsPane.kt:@Composable internal fun BillsTabContent</ID>
+    <ID>CyclomaticComplexMethod:CardElectricityPane.kt:@Composable internal fun ElectricityTabContent</ID>
+    <ID>CyclomaticComplexMethod:CardNavigationPolicy.kt:CardNavigationPolicy$fun extractCheckoutOrderId: String?</ID>
+    <ID>CyclomaticComplexMethod:CardNavigationPolicy.kt:CardNavigationPolicy$private fun validated: Url?</ID>
+    <ID>CyclomaticComplexMethod:CardOverviewPane.kt:@Composable private fun BalanceHeroCard</ID>
+    <ID>CyclomaticComplexMethod:CardParsing.kt:internal fun parseBills: BillPage</ID>
+    <ID>CyclomaticComplexMethod:CardRechargeWebDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @SuppressLint("SetJavaScriptEnabled") @Composable internal fun CardRechargeWebDialog</ID>
+    <ID>CyclomaticComplexMethod:CardRepository.kt:CardRepository$suspend fun monitorSession</ID>
+    <ID>CyclomaticComplexMethod:CardRepository.kt:internal fun validToken: String?</ID>
+    <ID>CyclomaticComplexMethod:CardScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun CardScreen</ID>
+    <ID>CyclomaticComplexMethod:CardScreenUiTest.kt:CardScreenUiTest$private fun createLiveCardFixture: LiveCardFixture</ID>
+    <ID>CyclomaticComplexMethod:CardViewModel.kt:CardViewModel$fun onEvent</ID>
+    <ID>CyclomaticComplexMethod:CardViewModel.kt:CardViewModel$private fun runPart</ID>
+    <ID>CyclomaticComplexMethod:CardWebAuthDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @SuppressLint("SetJavaScriptEnabled") @Composable internal fun CardWebAuthDialog</ID>
+    <ID>CyclomaticComplexMethod:CasLoginFormParser.kt:CasLoginFormParser$fun parse: CasLoginForm?</ID>
+    <ID>CyclomaticComplexMethod:CourseDetailSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun CourseDetailSheet</ID>
+    <ID>CyclomaticComplexMethod:CourseDetailSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun OverlappingCoursesSheet</ID>
+    <ID>CyclomaticComplexMethod:CourseOverrideEditorSheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SingleWeekOverrideSheet</ID>
+    <ID>CyclomaticComplexMethod:CourseReminderPlanner.kt:CourseReminderPlanner$fun buildPlan: CourseReminderPlan</ID>
+    <ID>CyclomaticComplexMethod:CustomCourseEditorSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun CustomCourseEditorSheet</ID>
+    <ID>CyclomaticComplexMethod:DashboardCampusCards.kt:@Composable internal fun CardOverview</ID>
+    <ID>CyclomaticComplexMethod:DashboardCampusCards.kt:@Composable internal fun CourseOverview</ID>
+    <ID>CyclomaticComplexMethod:DashboardCampusCards.kt:@Composable internal fun StudyOverview</ID>
+    <ID>CyclomaticComplexMethod:DashboardDeviceCards.kt:@Composable internal fun BusOverview</ID>
+    <ID>CyclomaticComplexMethod:DashboardDeviceCards.kt:@Composable internal fun ParcelOverview</ID>
+    <ID>CyclomaticComplexMethod:DashboardDeviceCards.kt:@Composable internal fun WaterActivity</ID>
+    <ID>CyclomaticComplexMethod:DashboardEditor.kt:@Composable private fun &lt;T&gt; DraggableEditList</ID>
+    <ID>CyclomaticComplexMethod:DefaultBusRepository.kt:VehicleLine$fun summary: BusLineSummary?</ID>
+    <ID>CyclomaticComplexMethod:DefaultBusRepository.kt:VehicleLine$private fun campusRoute: BusLineSummary?</ID>
+    <ID>CyclomaticComplexMethod:DefaultBusRepository.kt:internal fun buildBusLiveActivitySnapshot: BusLiveActivitySnapshot</ID>
+    <ID>CyclomaticComplexMethod:DefaultBusRepository.kt:private fun decodeCatalog: List&lt;BusLineSummary&gt;</ID>
+    <ID>CyclomaticComplexMethod:DefaultCampusAuthRepository.kt:DefaultCampusAuthRepository$private suspend fun checkCasResponse: SessionCheck</ID>
+    <ID>CyclomaticComplexMethod:DefaultCampusAuthRepository.kt:DefaultCampusAuthRepository$private suspend fun passwordLogin: LoginResult</ID>
+    <ID>CyclomaticComplexMethod:DynamicCodeView.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun UjsDynamicCodeDialog</ID>
+    <ID>CyclomaticComplexMethod:EmptyClassroomRepository.kt:DefaultEmptyClassroomRepository.Request$suspend fun load: ClassroomSnapshot</ID>
+    <ID>CyclomaticComplexMethod:EmptyClassroomViewModel.kt:EmptyClassroomViewModel$fun onEvent</ID>
+    <ID>CyclomaticComplexMethod:EmptyClassroomViewModel.kt:EmptyClassroomViewModel$private fun query</ID>
+    <ID>CyclomaticComplexMethod:EmptyClassroomViewModel.kt:EmptyClassroomViewModel$private fun render</ID>
+    <ID>CyclomaticComplexMethod:ExamCountdownWidget.kt:@Composable private fun ExpandedExamWidget</ID>
+    <ID>CyclomaticComplexMethod:FeedbackComposerSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun FeedbackComposerSheet</ID>
+    <ID>CyclomaticComplexMethod:FeedbackRelay.kt:FeedbackRelay$private suspend inline fun &lt;reified T&gt; request: T</ID>
+    <ID>CyclomaticComplexMethod:FeedbackReplyMonitor.kt:FeedbackReplyMonitor$private suspend fun pull: FeedbackReplyNotification?</ID>
+    <ID>CyclomaticComplexMethod:FeedbackReplyMonitor.kt:FeedbackReplyMonitor$private suspend fun runSync</ID>
+    <ID>CyclomaticComplexMethod:FeedbackScreen.kt:@Composable internal fun FeedbackScreen</ID>
+    <ID>CyclomaticComplexMethod:FeedbackViewModel.kt:FeedbackViewModel$private suspend fun handle</ID>
+    <ID>CyclomaticComplexMethod:FreeSlotComparator.kt:FreeSlotComparator$fun compareWeek: WeekFreeSlotMatrix</ID>
+    <ID>CyclomaticComplexMethod:FreeSlotComparePane.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun FreeSlotComparePane</ID>
+    <ID>CyclomaticComplexMethod:GradeGpaCalculator.kt:GradeGpaCalculator$fun normalizeSemesterCode: String?</ID>
+    <ID>CyclomaticComplexMethod:GradeGpaCalculator.kt:GradeGpaCalculator$fun projectState: GradesUiState</ID>
+    <ID>CyclomaticComplexMethod:GradeReleaseMonitor.kt:GradeReleaseMonitor$private suspend fun finish: GradeWatchCheckOutcome</ID>
+    <ID>CyclomaticComplexMethod:GradeReleaseMonitor.kt:GradeReleaseMonitor$private suspend fun reconcile: GradeWatchAccount?</ID>
+    <ID>CyclomaticComplexMethod:GradeWatchSchedule.kt:GradeWatchSchedule$suspend fun project: GradeWatchAccount</ID>
+    <ID>CyclomaticComplexMethod:GradeWatchSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun GradeWatchSheet</ID>
+    <ID>CyclomaticComplexMethod:GradesCards.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun GradeItemCard</ID>
+    <ID>CyclomaticComplexMethod:GradesPane.kt:@Composable internal fun GradesHeaderBar</ID>
+    <ID>CyclomaticComplexMethod:GradesPane.kt:@Composable internal fun GradesPane</ID>
+    <ID>CyclomaticComplexMethod:HolidaySwapManagerSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun HolidaySwapManagerSheet</ID>
+    <ID>CyclomaticComplexMethod:LaundryServices.kt:LaundryServices$fun parse: List&lt;LaundryServiceOption&gt;</ID>
+    <ID>CyclomaticComplexMethod:LibraryViewModel.kt:LibraryViewModel$fun onEvent</ID>
+    <ID>CyclomaticComplexMethod:LibraryViewModel.kt:LibraryViewModel$private fun handleContent</ID>
+    <ID>CyclomaticComplexMethod:LibraryViewModel.kt:LibraryViewModel$private fun openMap</ID>
+    <ID>CyclomaticComplexMethod:LibraryViewModel.kt:LibraryViewModel$private fun refresh</ID>
+    <ID>CyclomaticComplexMethod:LibraryViewModel.kt:LibraryViewModel$private fun submit</ID>
+    <ID>CyclomaticComplexMethod:LibraryViewModel.kt:LibraryViewModel$private fun validate: LibraryActionError?</ID>
+    <ID>CyclomaticComplexMethod:LongYiXing.kt:LongYiXing$@OptIn(ExperimentalCoroutinesApi::class) fun observe: Flow&lt;BusUiState.Content&gt;</ID>
+    <ID>CyclomaticComplexMethod:LongYiXing.kt:private fun decode: Update</ID>
+    <ID>CyclomaticComplexMethod:MailComposer.kt:@Composable internal fun MailComposer</ID>
+    <ID>CyclomaticComplexMethod:MailDetailScreen.kt:@Composable private fun MailHeader</ID>
+    <ID>CyclomaticComplexMethod:MailHtmlSanitizer.kt:MailHtmlSanitizer$private fun hiddenTagEnd: HiddenTagEnd?</ID>
+    <ID>CyclomaticComplexMethod:MailHtmlSanitizer.kt:MailHtmlSanitizer$private fun rebuild</ID>
+    <ID>CyclomaticComplexMethod:MailProtocolParser.kt:MailProtocolParser$private inline fun &lt;T&gt; parse: T</ID>
+    <ID>CyclomaticComplexMethod:MailRepository.kt:DefaultMailRepository$override suspend fun send: Boolean</ID>
+    <ID>CyclomaticComplexMethod:MailScreen.kt:@Composable fun MailScreen</ID>
+    <ID>CyclomaticComplexMethod:MailScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable private fun Mailbox</ID>
+    <ID>CyclomaticComplexMethod:MailSessionTest.kt:MailSessionTest$private suspend fun exercise</ID>
+    <ID>CyclomaticComplexMethod:MailTest.kt:MailFake$override suspend fun get: CampusResponse</ID>
+    <ID>CyclomaticComplexMethod:MailViewModel.kt:MailViewModel$private fun dispatch</ID>
+    <ID>CyclomaticComplexMethod:MailViewModel.kt:MailViewModel$private suspend fun load</ID>
+    <ID>CyclomaticComplexMethod:MailViewModel.kt:MailViewModel$private suspend fun mutate</ID>
+    <ID>CyclomaticComplexMethod:MainActivity.kt:MainActivity$private fun consumeDeepLink</ID>
+    <ID>CyclomaticComplexMethod:MeScreen.kt:@Composable internal fun MeScreen</ID>
+    <ID>CyclomaticComplexMethod:NotificationCenterSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun NotificationCenterSheet</ID>
+    <ID>CyclomaticComplexMethod:PangguaiAlarms.kt:PangguaiAlarms$private fun applyPlan</ID>
+    <ID>CyclomaticComplexMethod:PangguaiCatalogDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun PangguaiCatalogDialog</ID>
+    <ID>CyclomaticComplexMethod:PangguaiCheckoutSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun PangguaiCheckoutSheet</ID>
+    <ID>CyclomaticComplexMethod:PangguaiContracts.kt:PangguaiViewModel$fun onEvent</ID>
+    <ID>CyclomaticComplexMethod:PangguaiDeviceStore.kt:DefaultPangguaiDeviceStore$override fun mergeRefresh: PangguaiDeviceStore.RefreshMergeResult</ID>
+    <ID>CyclomaticComplexMethod:PangguaiDevices.kt:@Composable internal fun PangguaiDeviceList</ID>
+    <ID>CyclomaticComplexMethod:PangguaiDevices.kt:@Composable private fun DeviceCard</ID>
+    <ID>CyclomaticComplexMethod:PangguaiLaundryScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun PangguaiLaundryPane</ID>
+    <ID>CyclomaticComplexMethod:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$fun buildVisibleCatalog: LaundryCatalog?</ID>
+    <ID>CyclomaticComplexMethod:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$fun handleSimulatedOrCheckoutEdit: Boolean</ID>
+    <ID>CyclomaticComplexMethod:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$private suspend fun syncAfterPayment: Boolean</ID>
+    <ID>CyclomaticComplexMethod:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$suspend fun checkSelectedPrice</ID>
+    <ID>CyclomaticComplexMethod:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$suspend fun handleOrderEvent</ID>
+    <ID>CyclomaticComplexMethod:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$suspend fun loadPendingCatalog</ID>
+    <ID>CyclomaticComplexMethod:PangguaiReminderDialog.kt:@Composable internal fun PangguaiReminderDialog</ID>
+    <ID>CyclomaticComplexMethod:PangguaiRepository.kt:PangguaiRepository$private fun edit</ID>
+    <ID>CyclomaticComplexMethod:PangguaiRepository.kt:PangguaiRepository$private suspend fun bindDevice</ID>
+    <ID>CyclomaticComplexMethod:PangguaiRepository.kt:PangguaiRepository$private suspend fun handleLocal</ID>
+    <ID>CyclomaticComplexMethod:PangguaiRepository.kt:PangguaiRepository$private suspend fun resolveSticker</ID>
+    <ID>CyclomaticComplexMethod:ParcelAlarms.kt:ParcelAlarms$private fun applyPlanLocked</ID>
+    <ID>CyclomaticComplexMethod:ParcelCards.kt:@Composable internal fun ParcelRecordCard</ID>
+    <ID>CyclomaticComplexMethod:ParcelIdentityCoordinator.kt:ParcelIdentityCoordinator$internal fun fetch</ID>
+    <ID>CyclomaticComplexMethod:ParcelIdentityCoordinator.kt:ParcelIdentityCoordinator$internal fun handleSilentResult</ID>
+    <ID>CyclomaticComplexMethod:ParcelIdentityPane.kt:@Composable internal fun ParcelIdentityTabPane</ID>
+    <ID>CyclomaticComplexMethod:ParcelIdentityPane.kt:@Composable internal fun ParcelWindowProtectionEffect</ID>
+    <ID>CyclomaticComplexMethod:ParcelIsolatedWebView.kt:@SuppressLint("SetJavaScriptEnabled") @Composable internal fun ParcelIsolatedWebView</ID>
+    <ID>CyclomaticComplexMethod:ParcelIsolatedWebView.kt:private fun parseProbeOutcome: ProbeOutcome?</ID>
+    <ID>CyclomaticComplexMethod:ParcelMtopClient.kt:DefaultParcelMtopClient$override suspend fun searchWaybill: ParcelMtopResult&lt;WaybillSearchResult?&gt;</ID>
+    <ID>CyclomaticComplexMethod:ParcelMtopClient.kt:DefaultParcelMtopClient$private suspend fun callMtop: ParcelMtopResult&lt;JsonObject&gt;</ID>
+    <ID>CyclomaticComplexMethod:ParcelMtopJson.kt:ParcelMtopJson$internal fun resolveCourierName: String</ID>
+    <ID>CyclomaticComplexMethod:ParcelMtopPickupParser.kt:ParcelMtopPickupParser$internal fun parseOfficialParcels: List&lt;OfficialParcelItem&gt;?</ID>
+    <ID>CyclomaticComplexMethod:ParcelMtopTraceParser.kt:ParcelMtopTraceParser$internal fun formatTraceActionLabel: String</ID>
+    <ID>CyclomaticComplexMethod:ParcelMtopTraceParser.kt:ParcelMtopTraceParser$internal fun parseQueryAllTraceResponse: WaybillSearchResult?</ID>
+    <ID>CyclomaticComplexMethod:ParcelMtopTraceParser.kt:ParcelMtopTraceParser$private fun inferTraceAction: String</ID>
+    <ID>CyclomaticComplexMethod:ParcelMtopWaybillParser.kt:ParcelMtopWaybillParser$internal fun parseWaybillSearchResponse: WaybillSearchResult?</ID>
+    <ID>CyclomaticComplexMethod:ParcelNativeBarcode.kt:@Composable internal fun ParcelNativeIdentityCard</ID>
+    <ID>CyclomaticComplexMethod:ParcelOfficialSyncCoordinator.kt:ParcelOfficialSyncCoordinator$internal fun handleSilentResult</ID>
+    <ID>CyclomaticComplexMethod:ParcelPickupCodesPane.kt:@Composable internal fun ParcelPickupCodesTabPane</ID>
+    <ID>CyclomaticComplexMethod:ParcelPickupWidget.kt:@Composable private fun CompactParcelWidget</ID>
+    <ID>CyclomaticComplexMethod:ParcelRepository.kt:ParcelRepository$internal fun replaceOfficialParcels</ID>
+    <ID>CyclomaticComplexMethod:ParcelRepository.kt:ParcelRepository$internal fun upsertFromWaybillSearch</ID>
+    <ID>CyclomaticComplexMethod:ParcelScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun ParcelScreen</ID>
+    <ID>CyclomaticComplexMethod:ParcelSilentExtractor.kt:@SuppressLint("SetJavaScriptEnabled") @Composable internal fun ParcelSilentExtractorEffect</ID>
+    <ID>CyclomaticComplexMethod:ParcelSmsParser.kt:ParcelSmsParser$fun parse: List&lt;ParsedParcelDraft&gt;</ID>
+    <ID>CyclomaticComplexMethod:ParcelSmsParser.kt:ParcelSmsParser$private fun codesIn: List&lt;String&gt;</ID>
+    <ID>CyclomaticComplexMethod:ParcelTaobaoAuthDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun ParcelTaobaoAuthDialog</ID>
+    <ID>CyclomaticComplexMethod:ParcelViewModel.kt:ParcelViewModel$fun onEvent</ID>
+    <ID>CyclomaticComplexMethod:Phase3VendorContainerTest.kt:Phase3VendorContainerTest$@Test fun quzhiAndPangguaiCrossNamespaceIsolationAndActiveOrderSignOutBlock</ID>
+    <ID>CyclomaticComplexMethod:PortalScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @SuppressLint("SetJavaScriptEnabled") @Composable private fun CampusPortalWebViewDialog</ID>
+    <ID>CyclomaticComplexMethod:PublicConfigDataSource.kt:PublicConfigDataSource$override suspend fun fetch: RemoteConfigFetchResult</ID>
+    <ID>CyclomaticComplexMethod:QiekjApiClient.kt:QiekjApiClient$private fun summary: LaundryDeviceSummary</ID>
+    <ID>CyclomaticComplexMethod:QiekjApiClient.kt:QiekjApiClient$private suspend fun form: JsonElement?</ID>
+    <ID>CyclomaticComplexMethod:QrScannerDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun QrScannerDialog</ID>
+    <ID>CyclomaticComplexMethod:QuzhiQrParser.kt:QuzhiQrParser$fun classify: QuzhiQrRoute?</ID>
+    <ID>CyclomaticComplexMethod:QuzhiReconcilingPane.kt:@Composable internal fun QuzhiReconcilingPane</ID>
+    <ID>CyclomaticComplexMethod:QuzhiWaterGateway.kt:QuzhiWaterGateway$private fun settlement: WaterReply</ID>
+    <ID>CyclomaticComplexMethod:QuzhiWaterGateway.kt:QuzhiWaterGateway$private suspend fun reconcile: WaterReply</ID>
+    <ID>CyclomaticComplexMethod:QuzhiWaterGateway.kt:QuzhiWaterGateway$private suspend fun verifyReceipt: WaterReply</ID>
+    <ID>CyclomaticComplexMethod:QuzhiWaterScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun QuzhiWaterPane</ID>
+    <ID>CyclomaticComplexMethod:QzhqCloudClient.kt:QzhqCloudClient$private suspend fun request: JsonElement?</ID>
+    <ID>CyclomaticComplexMethod:QzxyCloudClient.kt:QzxyCloudClient$private suspend fun request: JsonElement?</ID>
+    <ID>CyclomaticComplexMethod:RootNavigation.kt:RootNavigation$fun openQuickAction</ID>
+    <ID>CyclomaticComplexMethod:RootNavigation.kt:RootNavigation$private fun cleanupBeforeNavigating</ID>
+    <ID>CyclomaticComplexMethod:RootScaffold.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun RootScaffold</ID>
+    <ID>CyclomaticComplexMethod:ScanRouter.kt:private fun httpUrl: Url?</ID>
+    <ID>CyclomaticComplexMethod:SecureCookiesStorage.kt:SecureCookiesStorage$private suspend fun store</ID>
+    <ID>CyclomaticComplexMethod:ServicesHubScreen.kt:@Composable internal fun ServicesHubScreen</ID>
+    <ID>CyclomaticComplexMethod:ServicesHubScreen.kt:@Composable internal fun serviceBadges: Map&lt;String, String&gt;</ID>
+    <ID>CyclomaticComplexMethod:ServicesHubScreen.kt:@DrawableRes private fun quickActionIconRes: Int</ID>
+    <ID>CyclomaticComplexMethod:StudyCards.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun StudyRecommendationCard</ID>
+    <ID>CyclomaticComplexMethod:StudyFilterPane.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun ClassroomFilterPanel</ID>
+    <ID>CyclomaticComplexMethod:StudyRecommendationEngine.kt:StudyRecommendationEngine$fun recommend: StudyRecommendation</ID>
+    <ID>CyclomaticComplexMethod:StudyRecommendationEngine.kt:StudyRecommendationEngine$private fun findGap: Gap?</ID>
+    <ID>CyclomaticComplexMethod:StudyRecommendationEngine.kt:StudyRecommendationEngine$private fun rank: List&lt;StudyRecommendedRoom&gt;</ID>
+    <ID>CyclomaticComplexMethod:StudyScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable private fun EmptyClassroomPane</ID>
+    <ID>CyclomaticComplexMethod:TimetableGridPane.kt:@Composable internal fun TimetableGridPage</ID>
+    <ID>CyclomaticComplexMethod:TimetableGridPane.kt:@Composable private fun TimetableDayColumn</ID>
+    <ID>CyclomaticComplexMethod:TimetableListAndExamsPane.kt:@Composable internal fun ExamsPane</ID>
+    <ID>CyclomaticComplexMethod:TimetableListAndExamsPane.kt:@Composable internal fun TimetableListPane</ID>
+    <ID>CyclomaticComplexMethod:TimetableListAndExamsPane.kt:@Composable internal fun TodayContextBanner</ID>
+    <ID>CyclomaticComplexMethod:TimetableMerger.kt:TimetableMerger$fun findScheduleConflicts: List&lt;String&gt;</ID>
+    <ID>CyclomaticComplexMethod:TimetableMerger.kt:TimetableMerger.Projection$fun items: List&lt;RenderedCourseItem&gt;</ID>
+    <ID>CyclomaticComplexMethod:TimetableSettingsSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun TimetableSettingsSheet</ID>
+    <ID>CyclomaticComplexMethod:TodayDashboardScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun TodayDashboardScreen</ID>
+    <ID>CyclomaticComplexMethod:TraceintParser.kt:TraceintParser$fun layout: LibrarySeatLayout</ID>
+    <ID>CyclomaticComplexMethod:TraceintParser.kt:TraceintParser$fun overview: LibraryOverview</ID>
+    <ID>CyclomaticComplexMethod:TraceintParser.kt:TraceintParser$private fun cell: LibrarySeatCell</ID>
+    <ID>CyclomaticComplexMethod:TraceintParser.kt:TraceintParser$private fun hall: LibraryHallSummary</ID>
+    <ID>CyclomaticComplexMethod:TraceintParser.kt:TraceintParser$private fun reservation: LibraryReservationSummary?</ID>
+    <ID>CyclomaticComplexMethod:TraceintParser.kt:TraceintParser$private fun user: JsonObject</ID>
+    <ID>CyclomaticComplexMethod:UjsBoxRootScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun UjsBoxRootScreen</ID>
+    <ID>CyclomaticComplexMethod:VolunteerParser.kt:VolunteerResponseParser$fun parse: VolunteerPage</ID>
+    <ID>CyclomaticComplexMethod:WasherOrders.kt:WasherOrders$fun cancel: (suspend () -&gt; Unit)?</ID>
+    <ID>CyclomaticComplexMethod:WasherOrders.kt:WasherOrders$fun resume: (suspend () -&gt; Unit)?</ID>
+    <ID>CyclomaticComplexMethod:WasherOrders.kt:WasherOrders$private suspend fun execute</ID>
+    <ID>CyclomaticComplexMethod:WasherOrders.kt:WasherOrders$suspend fun start: (suspend () -&gt; Unit)?</ID>
+    <ID>CyclomaticComplexMethod:WasherPayment.kt:WasherAlipayRequest.Companion$fun validate: ValidationResult</ID>
+    <ID>CyclomaticComplexMethod:WasherQuote.kt:WasherQuote$private fun noSelectedBenefits: Boolean</ID>
+    <ID>CyclomaticComplexMethod:WasherQuote.kt:WasherQuote$suspend fun check: QuoteResult</ID>
+    <ID>CyclomaticComplexMethod:WaterBilling.kt:internal fun WaterSessionSnapshot.elapsed: Long</ID>
+    <ID>CyclomaticComplexMethod:WaterSessionController.kt:WaterSessionController$private fun applyReply</ID>
+    <ID>CyclomaticComplexMethod:WaterSessionController.kt:WaterSessionController$private suspend fun perform</ID>
+    <ID>CyclomaticComplexMethod:WaterSessionController.kt:WaterSessionController$private suspend fun watchOrder</ID>
+    <ID>CyclomaticComplexMethod:WeekPickerAndCalendarSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun WeekPickerAndCalendarSheet</ID>
+    <ID>CyclomaticComplexMethod:ZfAcademicParser.kt:ZfAcademicParser$fun parseGrades: List&lt;GradeItem&gt;</ID>
+    <ID>CyclomaticComplexMethod:ZfAcademicParser.kt:ZfAcademicParser$fun parseMenuGnmkdm: DiscoveredAcademicMenu</ID>
+    <ID>CyclomaticComplexMethod:ZfEmptyClassroomParser.kt:ZfEmptyClassroomParser$fun parsePage: ClassroomPage</ID>
+    <ID>CyclomaticComplexMethod:ZfExamTimeParser.kt:ZfExamTimeParser$fun parse: ParsedExamSchedule?</ID>
+    <ID>ForEachOnRange:CustomCourseEditorSheet.kt:(1..maxGridWeek).chunked(5)</ID>
+    <ID>ForEachOnRange:StudySheets.kt:1..11</ID>
+    <ID>ForEachOnRange:WeekPickerAndCalendarSheet.kt:(1..weekCount).chunked(5)</ID>
+    <ID>FunctionNaming:AcademicContent.kt:@Composable internal fun AcademicContent</ID>
+    <ID>FunctionNaming:AcademicEcosystemSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun AcademicEcosystemSheet</ID>
+    <ID>FunctionNaming:AcademicEditorWidgets.kt:@Composable internal fun PeriodRangeSelectorCard</ID>
+    <ID>FunctionNaming:AcademicEditorWidgets.kt:@Composable internal fun QuickChoiceChip</ID>
+    <ID>FunctionNaming:AcademicEditorWidgets.kt:@Composable internal fun SoftConflictWarningCard</ID>
+    <ID>FunctionNaming:AcademicEditorWidgets.kt:@Composable internal fun TonePickerSection</ID>
+    <ID>FunctionNaming:AcademicEditorWidgets.kt:@Composable internal fun WeekdaySelectorRow</ID>
+    <ID>FunctionNaming:AcademicScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun AcademicScreen</ID>
+    <ID>FunctionNaming:AcademicSheetWidgets.kt:@Composable internal fun &lt;T&gt; SettingsSegmentedRow</ID>
+    <ID>FunctionNaming:AcademicSheetWidgets.kt:@Composable internal fun CourseWeeksDistributionCard</ID>
+    <ID>FunctionNaming:AcademicSheetWidgets.kt:@Composable internal fun DetailInfoRow</ID>
+    <ID>FunctionNaming:AcademicSheetWidgets.kt:@Composable internal fun DetailTagChip</ID>
+    <ID>FunctionNaming:AcademicSheetWidgets.kt:@Composable internal fun SettingsSwitchRow</ID>
+    <ID>FunctionNaming:AppSettingsSheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun AboutUjsBoxSheet</ID>
+    <ID>FunctionNaming:AppSettingsSheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun AppearanceSettingsSheet</ID>
+    <ID>FunctionNaming:AppSettingsSheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun DataAndCacheSheet</ID>
+    <ID>FunctionNaming:BathCards.kt:@Composable internal fun BathDryerCodeCard</ID>
+    <ID>FunctionNaming:BathCards.kt:@Composable internal fun BathLogisticsCodeCard</ID>
+    <ID>FunctionNaming:BathCards.kt:@Composable private fun BathAccountBadge</ID>
+    <ID>FunctionNaming:BathCards.kt:@Composable private fun BathActiveCodeDisplay</ID>
+    <ID>FunctionNaming:BathCards.kt:@Composable private fun BathCodeStatusPlaceholder</ID>
+    <ID>FunctionNaming:BathCards.kt:@Composable private fun BathProjectSelectorRow</ID>
+    <ID>FunctionNaming:BathFullScreenCodeDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun BathFullScreenCodeDialog</ID>
+    <ID>FunctionNaming:BathLedgerCards.kt:@Composable internal fun BathBalanceSummaryCard</ID>
+    <ID>FunctionNaming:BathLedgerCards.kt:@Composable internal fun BathBillRow</ID>
+    <ID>FunctionNaming:BathLedgerCards.kt:@Composable private fun BathBalanceMetricTile</ID>
+    <ID>FunctionNaming:BathScreen.kt:@Composable private fun BathCodesPane</ID>
+    <ID>FunctionNaming:BathScreen.kt:@Composable private fun BathLedgerPane</ID>
+    <ID>FunctionNaming:BathScreen.kt:@Composable private fun BathUnauthenticatedPane</ID>
+    <ID>FunctionNaming:BathScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun BathScreen</ID>
+    <ID>FunctionNaming:BathSheets.kt:@Composable internal fun BathAlertSettingsSheetContent</ID>
+    <ID>FunctionNaming:BathSheets.kt:@Composable internal fun BathDryerCandidateSheetContent</ID>
+    <ID>FunctionNaming:BathSheets.kt:@Composable internal fun BathLogisticsLoginSheetContent</ID>
+    <ID>FunctionNaming:BathSheets.kt:@Composable internal fun BathPrefixEditorDialog</ID>
+    <ID>FunctionNaming:BusCards.kt:@Composable internal fun BoardingStopMenu</ID>
+    <ID>FunctionNaming:BusCards.kt:@Composable internal fun BusLineCard</ID>
+    <ID>FunctionNaming:BusCards.kt:@Composable internal fun BusMapBadge</ID>
+    <ID>FunctionNaming:BusCards.kt:@Composable internal fun SelectedVehicleFloatingCard</ID>
+    <ID>FunctionNaming:BusCards.kt:@Composable private fun SpacerWeight</ID>
+    <ID>FunctionNaming:BusLocationEffect.kt:@Composable internal fun BusLocationEffect</ID>
+    <ID>FunctionNaming:BusMap.kt:@Composable internal fun UjsCampusOsmMap</ID>
+    <ID>FunctionNaming:BusScreen.kt:@Composable fun BusScreen</ID>
+    <ID>FunctionNaming:CalendarExportPane.kt:@Composable internal fun CalendarExportPane</ID>
+    <ID>FunctionNaming:CampusAuthSheet.kt:@Composable fun CampusAuthSheet</ID>
+    <ID>FunctionNaming:CampusAuthSheet.kt:@Composable private fun NetworkModeSelector</ID>
+    <ID>FunctionNaming:CampusAuthSheet.kt:@Composable private fun SecurityPrivacyNote</ID>
+    <ID>FunctionNaming:CampusAuthWebLoginDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @SuppressLint("SetJavaScriptEnabled") @Composable internal fun CampusInteractiveWebLoginDialog</ID>
+    <ID>FunctionNaming:CampusMapOverlay.kt:@Composable internal fun CampusMapOverlay</ID>
+    <ID>FunctionNaming:CardBillsPane.kt:@Composable internal fun BillRow</ID>
+    <ID>FunctionNaming:CardBillsPane.kt:@Composable internal fun BillsTabContent</ID>
+    <ID>FunctionNaming:CardElectricityPane.kt:@Composable internal fun ElectricityTabContent</ID>
+    <ID>FunctionNaming:CardOverviewPane.kt:@Composable internal fun NoticeBannerCard</ID>
+    <ID>FunctionNaming:CardOverviewPane.kt:@Composable internal fun OverviewTabContent</ID>
+    <ID>FunctionNaming:CardOverviewPane.kt:@Composable private fun BalanceHeroCard</ID>
+    <ID>FunctionNaming:CardOverviewPane.kt:@Composable private fun BalanceSubChip</ID>
+    <ID>FunctionNaming:CardOverviewPane.kt:@Composable private fun DormSummaryCard</ID>
+    <ID>FunctionNaming:CardRechargeWebDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @SuppressLint("SetJavaScriptEnabled") @Composable internal fun CardRechargeWebDialog</ID>
+    <ID>FunctionNaming:CardScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun CardScreen</ID>
+    <ID>FunctionNaming:CardScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable private fun CardContentBody</ID>
+    <ID>FunctionNaming:CardSheets.kt:@Composable internal fun BalanceAlertDialog</ID>
+    <ID>FunctionNaming:CardSheets.kt:@Composable internal fun ElectricityAlertDialog</ID>
+    <ID>FunctionNaming:CardSheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun DormPickerBottomSheet</ID>
+    <ID>FunctionNaming:CardWebAuthDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @SuppressLint("SetJavaScriptEnabled") @Composable internal fun CardWebAuthDialog</ID>
+    <ID>FunctionNaming:CourseDetailSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun CourseDetailSheet</ID>
+    <ID>FunctionNaming:CourseDetailSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun OverlappingCoursesSheet</ID>
+    <ID>FunctionNaming:CourseOverrideEditorSheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun CourseStyleOverrideSheet</ID>
+    <ID>FunctionNaming:CourseOverrideEditorSheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SingleWeekOverrideSheet</ID>
+    <ID>FunctionNaming:CustomCourseEditorSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun CustomCourseEditorSheet</ID>
+    <ID>FunctionNaming:DashboardCampusCards.kt:@Composable internal fun CardOverview</ID>
+    <ID>FunctionNaming:DashboardCampusCards.kt:@Composable internal fun CourseOverview</ID>
+    <ID>FunctionNaming:DashboardCampusCards.kt:@Composable internal fun DashboardCaption</ID>
+    <ID>FunctionNaming:DashboardCampusCards.kt:@Composable internal fun DashboardCardView</ID>
+    <ID>FunctionNaming:DashboardCampusCards.kt:@Composable internal fun DashboardIssue</ID>
+    <ID>FunctionNaming:DashboardCampusCards.kt:@Composable internal fun MailOverview</ID>
+    <ID>FunctionNaming:DashboardCampusCards.kt:@Composable internal fun StudyOverview</ID>
+    <ID>FunctionNaming:DashboardCampusCards.kt:@Composable internal fun VolunteerOverview</ID>
+    <ID>FunctionNaming:DashboardCampusCards.kt:@Composable private fun LoginAction</ID>
+    <ID>FunctionNaming:DashboardCampusCards.kt:@Composable private fun TodayScheduleFullList</ID>
+    <ID>FunctionNaming:DashboardDeviceCards.kt:@Composable internal fun BathOverview</ID>
+    <ID>FunctionNaming:DashboardDeviceCards.kt:@Composable internal fun BusOverview</ID>
+    <ID>FunctionNaming:DashboardDeviceCards.kt:@Composable internal fun LaundryActivityCard</ID>
+    <ID>FunctionNaming:DashboardDeviceCards.kt:@Composable internal fun ParcelOverview</ID>
+    <ID>FunctionNaming:DashboardDeviceCards.kt:@Composable internal fun WaterActivity</ID>
+    <ID>FunctionNaming:DashboardEditor.kt:@Composable internal fun DashboardEditorContent</ID>
+    <ID>FunctionNaming:DashboardEditor.kt:@Composable private fun &lt;T&gt; DraggableEditList</ID>
+    <ID>FunctionNaming:DashboardEditor.kt:@Composable private fun DashboardCardEditRow</ID>
+    <ID>FunctionNaming:DashboardEditor.kt:@Composable private fun ShortcutEditRow</ID>
+    <ID>FunctionNaming:DashboardEditor.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun DashboardCustomizationSheet</ID>
+    <ID>FunctionNaming:DashboardEditor.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable private fun DashboardShortcutPickerSheet</ID>
+    <ID>FunctionNaming:DeveloperPanel.kt:@Composable internal fun DeveloperPanel.Content</ID>
+    <ID>FunctionNaming:DeveloperPanel.kt:@Composable private fun BusDiagnosticsCard</ID>
+    <ID>FunctionNaming:DeveloperPanel.kt:@Composable private fun CampusSampleDialog</ID>
+    <ID>FunctionNaming:DeveloperPanel.kt:@Composable private fun CampusSampleEntries</ID>
+    <ID>FunctionNaming:DeveloperPanel.kt:@Composable private fun FeedbackRelayDebugCard</ID>
+    <ID>FunctionNaming:DeveloperPanel.kt:@Composable private fun PresetSection</ID>
+    <ID>FunctionNaming:DiagnosticsSheet.kt:@Composable internal fun CampusSessionDiagnosticsCard</ID>
+    <ID>FunctionNaming:DiagnosticsSheet.kt:@Composable internal fun CheckSessionButton</ID>
+    <ID>FunctionNaming:DiagnosticsSheet.kt:@Composable internal fun CrashReportDetailDialog</ID>
+    <ID>FunctionNaming:DiagnosticsSheet.kt:@Composable internal fun CrashReportsCard</ID>
+    <ID>FunctionNaming:DiagnosticsSheet.kt:@Composable internal fun DiagnosticLogs</ID>
+    <ID>FunctionNaming:DiagnosticsSheet.kt:@Composable internal fun PanelVisibilitySwitch</ID>
+    <ID>FunctionNaming:DiagnosticsSheet.kt:@Composable private fun SessionDiagnosticRow</ID>
+    <ID>FunctionNaming:DiagnosticsSheet.kt:DeveloperPanel$@Composable fun Sheet</ID>
+    <ID>FunctionNaming:DynamicCodeView.kt:@Composable private fun DynamicCodeSurfaceCard</ID>
+    <ID>FunctionNaming:DynamicCodeView.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun UjsDynamicCodeDialog</ID>
+    <ID>FunctionNaming:ExamCountdownWidget.kt:@Composable private fun CompactExamWidget</ID>
+    <ID>FunctionNaming:ExamCountdownWidget.kt:@Composable private fun EmptyExamWidget</ID>
+    <ID>FunctionNaming:ExamCountdownWidget.kt:@Composable private fun ExamStatusPill</ID>
+    <ID>FunctionNaming:ExamCountdownWidget.kt:@Composable private fun ExpandedExamWidget</ID>
+    <ID>FunctionNaming:ExamCountdownWidget.kt:@Composable private fun WideExamWidget</ID>
+    <ID>FunctionNaming:FeedbackCards.kt:@Composable internal fun FeedbackAttachmentThumbnail</ID>
+    <ID>FunctionNaming:FeedbackCards.kt:@Composable internal fun FeedbackTicketCard</ID>
+    <ID>FunctionNaming:FeedbackComposerSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun FeedbackComposerSheet</ID>
+    <ID>FunctionNaming:FeedbackDetailPane.kt:@Composable internal fun FeedbackDetailPane</ID>
+    <ID>FunctionNaming:FeedbackDetailPane.kt:@Composable private fun CommentBubbleCard</ID>
+    <ID>FunctionNaming:FeedbackDetailPane.kt:@Composable private fun FollowUpComposerBar</ID>
+    <ID>FunctionNaming:FeedbackDetailPane.kt:@Composable private fun PendingCommentCard</ID>
+    <ID>FunctionNaming:FeedbackDetailPane.kt:@Composable private fun TicketHeaderCard</ID>
+    <ID>FunctionNaming:FeedbackScreen.kt:@Composable internal fun FeedbackScreen</ID>
+    <ID>FunctionNaming:FreeSlotComparePane.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun FreeSlotComparePane</ID>
+    <ID>FunctionNaming:GradeWatchSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun GradeWatchSheet</ID>
+    <ID>FunctionNaming:GradesCards.kt:@Composable internal fun CustomGpaPresetStrip</ID>
+    <ID>FunctionNaming:GradesCards.kt:@Composable internal fun FloatingCustomGpaBar</ID>
+    <ID>FunctionNaming:GradesCards.kt:@Composable internal fun GradesGpaOverviewCard</ID>
+    <ID>FunctionNaming:GradesCards.kt:@Composable internal fun NewGradesReleasedBanner</ID>
+    <ID>FunctionNaming:GradesCards.kt:@Composable private fun GradeComparison</ID>
+    <ID>FunctionNaming:GradesCards.kt:@Composable private fun GradeMetric</ID>
+    <ID>FunctionNaming:GradesCards.kt:@Composable private fun GradeTagChip</ID>
+    <ID>FunctionNaming:GradesCards.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun GradeEvaluationNoticeCard</ID>
+    <ID>FunctionNaming:GradesCards.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun GradeItemCard</ID>
+    <ID>FunctionNaming:GradesCards.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun GradeWatchSessionExpiredCard</ID>
+    <ID>FunctionNaming:GradesPane.kt:@Composable internal fun GradesHeaderBar</ID>
+    <ID>FunctionNaming:GradesPane.kt:@Composable internal fun GradesPane</ID>
+    <ID>FunctionNaming:GradesSheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun GradesScopePickerSheet</ID>
+    <ID>FunctionNaming:GradesSheets.kt:@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable internal fun GradesControlSheet</ID>
+    <ID>FunctionNaming:HolidaySwapManagerSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun HolidaySwapManagerSheet</ID>
+    <ID>FunctionNaming:MailComposer.kt:@Composable internal fun MailComposer</ID>
+    <ID>FunctionNaming:MailDetailScreen.kt:@Composable internal fun MailDetailScreen</ID>
+    <ID>FunctionNaming:MailDetailScreen.kt:@Composable private fun MailBody</ID>
+    <ID>FunctionNaming:MailDetailScreen.kt:@Composable private fun MailHeader</ID>
+    <ID>FunctionNaming:MailDetailScreen.kt:@Composable private fun SaveMailFile</ID>
+    <ID>FunctionNaming:MailScreen.kt:@Composable fun MailScreen</ID>
+    <ID>FunctionNaming:MailScreen.kt:@Composable internal fun MailStar</ID>
+    <ID>FunctionNaming:MailScreen.kt:@Composable private fun ConfirmMailDelete</ID>
+    <ID>FunctionNaming:MailScreen.kt:@Composable private fun MailListRow</ID>
+    <ID>FunctionNaming:MailScreen.kt:@Composable private fun MailboxActions</ID>
+    <ID>FunctionNaming:MailScreen.kt:@Composable private fun UnreadCount</ID>
+    <ID>FunctionNaming:MailScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable private fun Mailbox</ID>
+    <ID>FunctionNaming:MeScreen.kt:@Composable internal fun MeScreen</ID>
+    <ID>FunctionNaming:MeScreen.kt:@Composable private fun Asset</ID>
+    <ID>FunctionNaming:MeScreen.kt:@Composable private fun GoalPicker</ID>
+    <ID>FunctionNaming:MeScreen.kt:@Composable private fun SettingsGroup</ID>
+    <ID>FunctionNaming:MeScreen.kt:@Composable private fun SettingsRow</ID>
+    <ID>FunctionNaming:NotificationCenterSheet.kt:@Composable private fun NotificationLinkRow</ID>
+    <ID>FunctionNaming:NotificationCenterSheet.kt:@Composable private fun NotificationToggleRow</ID>
+    <ID>FunctionNaming:NotificationCenterSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun NotificationCenterSheet</ID>
+    <ID>FunctionNaming:OnboardingGuideSheet.kt:@Composable internal fun TodayFirstRunCard</ID>
+    <ID>FunctionNaming:OnboardingGuideSheet.kt:@Composable internal fun TodaySignedOutCard</ID>
+    <ID>FunctionNaming:OnboardingGuideSheet.kt:@Composable private fun GuideAccountRow</ID>
+    <ID>FunctionNaming:OnboardingGuideSheet.kt:@Composable private fun OnboardingTierRow</ID>
+    <ID>FunctionNaming:OnboardingGuideSheet.kt:@Composable private fun SignedOutQuickStrip</ID>
+    <ID>FunctionNaming:OnboardingGuideSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun OnboardingGuideSheet</ID>
+    <ID>FunctionNaming:PangguaiCatalogDialog.kt:@Composable private fun CatalogOptions</ID>
+    <ID>FunctionNaming:PangguaiCatalogDialog.kt:@Composable private fun ModePickupReminder</ID>
+    <ID>FunctionNaming:PangguaiCatalogDialog.kt:@Composable private fun ServiceOptionRow</ID>
+    <ID>FunctionNaming:PangguaiCatalogDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun PangguaiCatalogDialog</ID>
+    <ID>FunctionNaming:PangguaiCheckoutSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun PangguaiCheckoutSheet</ID>
+    <ID>FunctionNaming:PangguaiDevices.kt:@Composable internal fun PangguaiDeviceList</ID>
+    <ID>FunctionNaming:PangguaiDevices.kt:@Composable internal fun PangguaiHandoffButton</ID>
+    <ID>FunctionNaming:PangguaiDevices.kt:@Composable private fun DeviceCard</ID>
+    <ID>FunctionNaming:PangguaiDevices.kt:@Composable private fun LinkDialog</ID>
+    <ID>FunctionNaming:PangguaiDevices.kt:@Composable private fun RenameDialog</ID>
+    <ID>FunctionNaming:PangguaiLaundryScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun PangguaiLaundryPane</ID>
+    <ID>FunctionNaming:PangguaiReminderDialog.kt:@Composable internal fun PangguaiAlertStatus</ID>
+    <ID>FunctionNaming:PangguaiReminderDialog.kt:@Composable internal fun PangguaiReminderDialog</ID>
+    <ID>FunctionNaming:PangguaiReminderDialog.kt:@Composable private fun NotificationSettingsButton</ID>
+    <ID>FunctionNaming:PangguaiReminderDialog.kt:@Composable private fun ReminderChoice</ID>
+    <ID>FunctionNaming:PangguaiSheets.kt:@Composable internal fun PangguaiSmsLoginSheetContent</ID>
+    <ID>FunctionNaming:ParcelCards.kt:@Composable internal fun ParcelRecordCard</ID>
+    <ID>FunctionNaming:ParcelIdentityPane.kt:@Composable internal fun ParcelIdentityTabPane</ID>
+    <ID>FunctionNaming:ParcelIdentityPane.kt:@Composable internal fun ParcelWindowProtectionEffect</ID>
+    <ID>FunctionNaming:ParcelIsolatedWebView.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun ParcelIsolatedFallbackDialog</ID>
+    <ID>FunctionNaming:ParcelIsolatedWebView.kt:@SuppressLint("SetJavaScriptEnabled") @Composable internal fun ParcelIsolatedWebView</ID>
+    <ID>FunctionNaming:ParcelNativeBarcode.kt:@Composable internal fun ParcelFullscreenBarcodeDialog</ID>
+    <ID>FunctionNaming:ParcelNativeBarcode.kt:@Composable internal fun ParcelNativeIdentityCard</ID>
+    <ID>FunctionNaming:ParcelPickupCodesPane.kt:@Composable internal fun ParcelPickupCodesTabPane</ID>
+    <ID>FunctionNaming:ParcelPickupWidget.kt:@Composable private fun CompactParcelWidget</ID>
+    <ID>FunctionNaming:ParcelPickupWidget.kt:@Composable private fun EmptyParcelWidget</ID>
+    <ID>FunctionNaming:ParcelPickupWidget.kt:@Composable private fun ExpandedParcelWidget</ID>
+    <ID>FunctionNaming:ParcelPickupWidget.kt:@Composable private fun ParcelWidgetHeader</ID>
+    <ID>FunctionNaming:ParcelPickupWidget.kt:@Composable private fun ParcelWidgetInTransitRow</ID>
+    <ID>FunctionNaming:ParcelPickupWidget.kt:@Composable private fun ParcelWidgetRow</ID>
+    <ID>FunctionNaming:ParcelPickupWidget.kt:@Composable private fun ParcelWidgetStatusPill</ID>
+    <ID>FunctionNaming:ParcelPickupWidget.kt:@Composable private fun WideParcelWidget</ID>
+    <ID>FunctionNaming:ParcelScreen.kt:@Composable private fun ParcelContentPane</ID>
+    <ID>FunctionNaming:ParcelScreen.kt:@Composable private fun ParcelMaintenancePane</ID>
+    <ID>FunctionNaming:ParcelScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun ParcelScreen</ID>
+    <ID>FunctionNaming:ParcelSheets.kt:@Composable internal fun ParcelManualEditorSheetContent</ID>
+    <ID>FunctionNaming:ParcelSheets.kt:@Composable internal fun ParcelSmsImportSheetContent</ID>
+    <ID>FunctionNaming:ParcelSilentExtractor.kt:@SuppressLint("SetJavaScriptEnabled") @Composable internal fun ParcelSilentExtractorEffect</ID>
+    <ID>FunctionNaming:ParcelTaobaoAuthDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun ParcelTaobaoAuthDialog</ID>
+    <ID>FunctionNaming:ParcelWaybillSearchPane.kt:@Composable internal fun ParcelInTransitCard</ID>
+    <ID>FunctionNaming:ParcelWaybillSearchPane.kt:@Composable internal fun ParcelInlineWaybillSearchCard</ID>
+    <ID>FunctionNaming:ParcelWaybillSearchPane.kt:@Composable internal fun ParcelWaybillTimelineBlock</ID>
+    <ID>FunctionNaming:ParcelWaybillSearchPane.kt:@Composable private fun WaybillInlineStatusBanner</ID>
+    <ID>FunctionNaming:PortalScreen.kt:@Composable fun PortalScreen</ID>
+    <ID>FunctionNaming:PortalScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @SuppressLint("SetJavaScriptEnabled") @Composable private fun CampusPortalWebViewDialog</ID>
+    <ID>FunctionNaming:QrScannerDialog.kt:@Composable private fun CameraQrPreview</ID>
+    <ID>FunctionNaming:QrScannerDialog.kt:@Composable private fun ScannerFallbackCard</ID>
+    <ID>FunctionNaming:QrScannerDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun QrScannerDialog</ID>
+    <ID>FunctionNaming:QuzhiCards.kt:@Composable internal fun ActiveWaterSessionCard</ID>
+    <ID>FunctionNaming:QuzhiCards.kt:@Composable internal fun ChannelStatusBanner</ID>
+    <ID>FunctionNaming:QuzhiCards.kt:@Composable internal fun QuzhiAccountCard</ID>
+    <ID>FunctionNaming:QuzhiCards.kt:@Composable internal fun QuzhiSettlingPane</ID>
+    <ID>FunctionNaming:QuzhiCards.kt:@Composable internal fun WaterMetric</ID>
+    <ID>FunctionNaming:QuzhiCards.kt:@Composable internal fun WaterOrderNotice</ID>
+    <ID>FunctionNaming:QuzhiCards.kt:@Composable internal fun WaterWetHandDock</ID>
+    <ID>FunctionNaming:QuzhiCards.kt:@Composable private fun DetailMetaRow</ID>
+    <ID>FunctionNaming:QuzhiCards.kt:@Composable private fun WaterChannelBadge</ID>
+    <ID>FunctionNaming:QuzhiCards.kt:@Composable private fun WaterSecondaryDetailsCard</ID>
+    <ID>FunctionNaming:QuzhiIdlePane.kt:@Composable internal fun QuzhiIdlePane</ID>
+    <ID>FunctionNaming:QuzhiReconcilingPane.kt:@Composable internal fun QuzhiReconcilingPane</ID>
+    <ID>FunctionNaming:QuzhiSheets.kt:@Composable internal fun QuzhiLoginSheetContent</ID>
+    <ID>FunctionNaming:QuzhiWaterScreen.kt:@Composable private fun QuzhiBlePermissionPane</ID>
+    <ID>FunctionNaming:QuzhiWaterScreen.kt:@Composable private fun QuzhiSettledPane</ID>
+    <ID>FunctionNaming:QuzhiWaterScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun QuzhiWaterPane</ID>
+    <ID>FunctionNaming:QuzhiWaterScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable private fun QuzhiFocusedDeviceSheet</ID>
+    <ID>FunctionNaming:RootScaffold.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun RootScaffold</ID>
+    <ID>FunctionNaming:RootTabs.kt:@Composable private fun UnifiedScanAction</ID>
+    <ID>FunctionNaming:ServiceDestination.kt:@Composable internal fun ServiceDestination</ID>
+    <ID>FunctionNaming:ServicesHubScreen.kt:@Composable internal fun ServiceShortcuts</ID>
+    <ID>FunctionNaming:ServicesHubScreen.kt:@Composable internal fun ServicesHubScreen</ID>
+    <ID>FunctionNaming:ServicesHubScreen.kt:@Composable private fun QuickActionRow</ID>
+    <ID>FunctionNaming:ServicesHubScreen.kt:@Composable private fun SectionHeading</ID>
+    <ID>FunctionNaming:ServicesHubScreen.kt:@Composable private fun ServiceBadge</ID>
+    <ID>FunctionNaming:ServicesHubScreen.kt:@Composable private fun ServiceEntry</ID>
+    <ID>FunctionNaming:ServicesHubScreen.kt:@Composable private fun ServiceIcon</ID>
+    <ID>FunctionNaming:ShareCodePane.kt:@Composable internal fun ShareCodePane</ID>
+    <ID>FunctionNaming:StateViews.kt:@Composable fun UjsEmptyStateView</ID>
+    <ID>FunctionNaming:StateViews.kt:@Composable fun UjsErrorStateView</ID>
+    <ID>FunctionNaming:StateViews.kt:@Composable fun UjsLoadingSkeleton</ID>
+    <ID>FunctionNaming:StateViews.kt:@Composable fun UjsMaintenanceStateView</ID>
+    <ID>FunctionNaming:StateViews.kt:@Composable fun UjsVpnConflictStateView</ID>
+    <ID>FunctionNaming:StateViews.kt:@Composable private fun StateCardScaffold</ID>
+    <ID>FunctionNaming:StudyCards.kt:@Composable internal fun ClassroomSourceBanner</ID>
+    <ID>FunctionNaming:StudyCards.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun EmptyClassroomCard</ID>
+    <ID>FunctionNaming:StudyCards.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun StudyRecommendationCard</ID>
+    <ID>FunctionNaming:StudyCards.kt:@OptIn(ExperimentalLayoutApi::class) @Composable private fun StudyRecommendedRoomRow</ID>
+    <ID>FunctionNaming:StudyFilterPane.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun ClassroomFilterPanel</ID>
+    <ID>FunctionNaming:StudyScreen.kt:@Composable internal fun StudyScreen</ID>
+    <ID>FunctionNaming:StudyScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable private fun EmptyClassroomPane</ID>
+    <ID>FunctionNaming:StudySheets.kt:@OptIn(ExperimentalLayoutApi::class) @Composable private fun PeriodSelectorSheetContent</ID>
+    <ID>FunctionNaming:StudySheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun StudyDatePickerDialog</ID>
+    <ID>FunctionNaming:StudySheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun StudyPeriodSelectorSheet</ID>
+    <ID>FunctionNaming:Theme.kt:@Composable fun UjsBoxTheme</ID>
+    <ID>FunctionNaming:TimetableGridPane.kt:@Composable internal fun TimetableGridPage</ID>
+    <ID>FunctionNaming:TimetableGridPane.kt:@Composable internal fun WeekControlBar</ID>
+    <ID>FunctionNaming:TimetableGridPane.kt:@Composable private fun TimetableDayColumn</ID>
+    <ID>FunctionNaming:TimetableListAndExamsPane.kt:@Composable internal fun ExamsPane</ID>
+    <ID>FunctionNaming:TimetableListAndExamsPane.kt:@Composable internal fun TimetableListPane</ID>
+    <ID>FunctionNaming:TimetableListAndExamsPane.kt:@Composable internal fun TodayContextBanner</ID>
+    <ID>FunctionNaming:TimetableSettingsSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun TimetableSettingsSheet</ID>
+    <ID>FunctionNaming:TodayDashboardScreen.kt:@Composable private fun MetricRow</ID>
+    <ID>FunctionNaming:TodayDashboardScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun TodayDashboardScreen</ID>
+    <ID>FunctionNaming:TodayTimetableWidget.kt:@Composable private fun CompactTimetableWidget</ID>
+    <ID>FunctionNaming:TodayTimetableWidget.kt:@Composable private fun EmptyTimetableWidget</ID>
+    <ID>FunctionNaming:TodayTimetableWidget.kt:@Composable private fun ExpandedTimetableWidget</ID>
+    <ID>FunctionNaming:TodayTimetableWidget.kt:@Composable private fun StatusPill</ID>
+    <ID>FunctionNaming:TodayTimetableWidget.kt:@Composable private fun WeekOverviewStrip</ID>
+    <ID>FunctionNaming:TodayTimetableWidget.kt:@Composable private fun WideTimetableWidget</ID>
+    <ID>FunctionNaming:TodayTimetableWidget.kt:@Composable private fun WidgetCourseRow</ID>
+    <ID>FunctionNaming:UjsBoxRootScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun UjsBoxRootScreen</ID>
+    <ID>FunctionNaming:UnifiedScanSheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun UnifiedScanTimetableSheet</ID>
+    <ID>FunctionNaming:UnifiedScanSheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun UnifiedScanUnknownSheet</ID>
+    <ID>FunctionNaming:VolunteerScreen.kt:@Composable internal fun CampusCacheLabel</ID>
+    <ID>FunctionNaming:VolunteerScreen.kt:@Composable internal fun CampusRecordError</ID>
+    <ID>FunctionNaming:VolunteerScreen.kt:@Composable internal fun CampusRecordLogin</ID>
+    <ID>FunctionNaming:VolunteerScreen.kt:@Composable internal fun CampusRecordSearch</ID>
+    <ID>FunctionNaming:VolunteerScreen.kt:@Composable private fun VolunteerDistribution</ID>
+    <ID>FunctionNaming:VolunteerScreen.kt:@Composable private fun VolunteerFilterMenu</ID>
+    <ID>FunctionNaming:VolunteerScreen.kt:@Composable private fun VolunteerFilters</ID>
+    <ID>FunctionNaming:VolunteerScreen.kt:@Composable private fun VolunteerGoalDialog</ID>
+    <ID>FunctionNaming:VolunteerScreen.kt:@Composable private fun VolunteerHero</ID>
+    <ID>FunctionNaming:VolunteerScreen.kt:@Composable private fun VolunteerInfo</ID>
+    <ID>FunctionNaming:VolunteerScreen.kt:@Composable private fun VolunteerRow</ID>
+    <ID>FunctionNaming:VolunteerScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun VolunteerScreen</ID>
+    <ID>FunctionNaming:WeekPickerAndCalendarSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun WeekPickerAndCalendarSheet</ID>
+    <ID>FunctionOnlyReturningConstant:EmptyClassroomIntegrationTest.kt:EmptyClassroomIntegrationTest.Session$fun rooms</ID>
+    <ID>LargeClass:AcademicViewModelTest.kt:AcademicViewModelTest</ID>
+    <ID>LargeClass:CampusLoginTest.kt:CampusLoginTest</ID>
+    <ID>LargeClass:CardScreenUiTest.kt:CardScreenUiTest</ID>
+    <ID>LargeClass:PangguaiDeviceFlowTest.kt:PangguaiDeviceFlowTest</ID>
+    <ID>LargeClass:Phase3SchoolRepositoryTest.kt:Phase3SchoolRepositoryTest</ID>
+    <ID>LargeClass:WasherOrderFlowTest.kt:WasherOrderFlowTest</ID>
+    <ID>LongMethod:AcademicContent.kt:@Composable internal fun AcademicContent</ID>
+    <ID>LongMethod:AcademicScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun AcademicScreen</ID>
+    <ID>LongMethod:AcademicViewModel.kt:AcademicViewModel$fun onEvent</ID>
+    <ID>LongMethod:BathCards.kt:@Composable internal fun BathDryerCodeCard</ID>
+    <ID>LongMethod:BathCards.kt:@Composable internal fun BathLogisticsCodeCard</ID>
+    <ID>LongMethod:BathFullScreenCodeDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun BathFullScreenCodeDialog</ID>
+    <ID>LongMethod:BathScreen.kt:@Composable private fun BathLedgerPane</ID>
+    <ID>LongMethod:BathScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun BathScreen</ID>
+    <ID>LongMethod:BathSheets.kt:@Composable internal fun BathDryerCandidateSheetContent</ID>
+    <ID>LongMethod:BathSheets.kt:@Composable internal fun BathLogisticsLoginSheetContent</ID>
+    <ID>LongMethod:BusCards.kt:@Composable internal fun BusLineCard</ID>
+    <ID>LongMethod:BusMap.kt:@Composable internal fun UjsCampusOsmMap</ID>
+    <ID>LongMethod:BusScreen.kt:@Composable fun BusScreen</ID>
+    <ID>LongMethod:CalendarExportPane.kt:@Composable internal fun CalendarExportPane</ID>
+    <ID>LongMethod:CampusAuthSheet.kt:@Composable fun CampusAuthSheet</ID>
+    <ID>LongMethod:CampusAuthWebLoginDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @SuppressLint("SetJavaScriptEnabled") @Composable internal fun CampusInteractiveWebLoginDialog</ID>
+    <ID>LongMethod:CampusMapOverlay.kt:@Composable internal fun CampusMapOverlay</ID>
+    <ID>LongMethod:CardBillsPane.kt:@Composable internal fun BillsTabContent</ID>
+    <ID>LongMethod:CardElectricityPane.kt:@Composable internal fun ElectricityTabContent</ID>
+    <ID>LongMethod:CardOverviewPane.kt:@Composable internal fun OverviewTabContent</ID>
+    <ID>LongMethod:CardOverviewPane.kt:@Composable private fun BalanceHeroCard</ID>
+    <ID>LongMethod:CardRechargeWebDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @SuppressLint("SetJavaScriptEnabled") @Composable internal fun CardRechargeWebDialog</ID>
+    <ID>LongMethod:CardScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun CardScreen</ID>
+    <ID>LongMethod:CardScreenUiTest.kt:CardScreenUiTest$@Test fun isolatedProfileCleanupPreservesSharedDomainsNonRootPathsAndFailClosedWhenUnsupported</ID>
+    <ID>LongMethod:CardWebAuthDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @SuppressLint("SetJavaScriptEnabled") @Composable internal fun CardWebAuthDialog</ID>
+    <ID>LongMethod:CourseDetailSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun CourseDetailSheet</ID>
+    <ID>LongMethod:CourseOverrideEditorSheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SingleWeekOverrideSheet</ID>
+    <ID>LongMethod:CustomCourseEditorSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun CustomCourseEditorSheet</ID>
+    <ID>LongMethod:DashboardEditor.kt:@Composable internal fun DashboardEditorContent</ID>
+    <ID>LongMethod:DeveloperPanel.kt:@Composable internal fun DeveloperPanel.Content</ID>
+    <ID>LongMethod:DiagnosticsSheet.kt:@Composable internal fun DiagnosticLogs</ID>
+    <ID>LongMethod:DynamicCodeView.kt:@Composable private fun DynamicCodeSurfaceCard</ID>
+    <ID>LongMethod:DynamicCodeView.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun UjsDynamicCodeDialog</ID>
+    <ID>LongMethod:ExamCountdownWidget.kt:@Composable private fun ExpandedExamWidget</ID>
+    <ID>LongMethod:ExamCountdownWidget.kt:@Composable private fun WideExamWidget</ID>
+    <ID>LongMethod:FeedbackCards.kt:@Composable internal fun FeedbackTicketCard</ID>
+    <ID>LongMethod:FeedbackComposerSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun FeedbackComposerSheet</ID>
+    <ID>LongMethod:FeedbackDetailPane.kt:@Composable private fun TicketHeaderCard</ID>
+    <ID>LongMethod:FeedbackScreen.kt:@Composable internal fun FeedbackScreen</ID>
+    <ID>LongMethod:FreeSlotComparePane.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun FreeSlotComparePane</ID>
+    <ID>LongMethod:GradeWatchSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun GradeWatchSheet</ID>
+    <ID>LongMethod:GradesCards.kt:@Composable internal fun GradesGpaOverviewCard</ID>
+    <ID>LongMethod:GradesCards.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun GradeItemCard</ID>
+    <ID>LongMethod:GradesPane.kt:@Composable internal fun GradesHeaderBar</ID>
+    <ID>LongMethod:GradesPane.kt:@Composable internal fun GradesPane</ID>
+    <ID>LongMethod:GradesSheets.kt:@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable internal fun GradesControlSheet</ID>
+    <ID>LongMethod:HolidaySwapManagerSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun HolidaySwapManagerSheet</ID>
+    <ID>LongMethod:MailViewModel.kt:MailViewModel$private fun dispatch</ID>
+    <ID>LongMethod:MeScreen.kt:@Composable internal fun MeScreen</ID>
+    <ID>LongMethod:NotificationCenterSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun NotificationCenterSheet</ID>
+    <ID>LongMethod:OnboardingGuideSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun OnboardingGuideSheet</ID>
+    <ID>LongMethod:PangguaiCatalogDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun PangguaiCatalogDialog</ID>
+    <ID>LongMethod:PangguaiCheckoutSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun PangguaiCheckoutSheet</ID>
+    <ID>LongMethod:PangguaiDevices.kt:@Composable internal fun PangguaiDeviceList</ID>
+    <ID>LongMethod:PangguaiLaundryScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun PangguaiLaundryPane</ID>
+    <ID>LongMethod:ParcelCards.kt:@Composable internal fun ParcelRecordCard</ID>
+    <ID>LongMethod:ParcelIsolatedWebView.kt:@SuppressLint("SetJavaScriptEnabled") @Composable internal fun ParcelIsolatedWebView</ID>
+    <ID>LongMethod:ParcelMtopTraceParser.kt:ParcelMtopTraceParser$internal fun parseQueryAllTraceResponse: WaybillSearchResult?</ID>
+    <ID>LongMethod:ParcelNativeBarcode.kt:@Composable internal fun ParcelNativeIdentityCard</ID>
+    <ID>LongMethod:ParcelPickupCodesPane.kt:@Composable internal fun ParcelPickupCodesTabPane</ID>
+    <ID>LongMethod:ParcelScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun ParcelScreen</ID>
+    <ID>LongMethod:ParcelSheets.kt:@Composable internal fun ParcelSmsImportSheetContent</ID>
+    <ID>LongMethod:ParcelTaobaoAuthDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun ParcelTaobaoAuthDialog</ID>
+    <ID>LongMethod:ParcelViewModel.kt:ParcelViewModel$fun onEvent</ID>
+    <ID>LongMethod:PortalScreen.kt:@Composable fun PortalScreen</ID>
+    <ID>LongMethod:PortalScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @SuppressLint("SetJavaScriptEnabled") @Composable private fun CampusPortalWebViewDialog</ID>
+    <ID>LongMethod:QrScannerDialog.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable fun QrScannerDialog</ID>
+    <ID>LongMethod:QuzhiCards.kt:@Composable internal fun ActiveWaterSessionCard</ID>
+    <ID>LongMethod:QuzhiCards.kt:@Composable internal fun QuzhiAccountCard</ID>
+    <ID>LongMethod:QuzhiIdlePane.kt:@Composable internal fun QuzhiIdlePane</ID>
+    <ID>LongMethod:QuzhiReconcilingPane.kt:@Composable internal fun QuzhiReconcilingPane</ID>
+    <ID>LongMethod:QuzhiSheets.kt:@Composable internal fun QuzhiLoginSheetContent</ID>
+    <ID>LongMethod:QuzhiWaterScreen.kt:@Composable private fun QuzhiSettledPane</ID>
+    <ID>LongMethod:QuzhiWaterScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun QuzhiWaterPane</ID>
+    <ID>LongMethod:RootScaffold.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun RootScaffold</ID>
+    <ID>LongMethod:ServicesHubScreen.kt:@Composable internal fun ServicesHubScreen</ID>
+    <ID>LongMethod:ShareCodePane.kt:@Composable internal fun ShareCodePane</ID>
+    <ID>LongMethod:StudyCards.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun StudyRecommendationCard</ID>
+    <ID>LongMethod:StudyFilterPane.kt:@OptIn(ExperimentalLayoutApi::class) @Composable internal fun ClassroomFilterPanel</ID>
+    <ID>LongMethod:StudyScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable private fun EmptyClassroomPane</ID>
+    <ID>LongMethod:TimetableGridPane.kt:@Composable internal fun TimetableGridPage</ID>
+    <ID>LongMethod:TimetableGridPane.kt:@Composable private fun TimetableDayColumn</ID>
+    <ID>LongMethod:TimetableListAndExamsPane.kt:@Composable internal fun ExamsPane</ID>
+    <ID>LongMethod:TimetableListAndExamsPane.kt:@Composable internal fun TimetableListPane</ID>
+    <ID>LongMethod:TimetableListAndExamsPane.kt:@Composable internal fun TodayContextBanner</ID>
+    <ID>LongMethod:TimetableSettingsSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun TimetableSettingsSheet</ID>
+    <ID>LongMethod:TodayDashboardScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun TodayDashboardScreen</ID>
+    <ID>LongMethod:UjsBoxRootScreen.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun UjsBoxRootScreen</ID>
+    <ID>LongMethod:UnifiedScanSheets.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun UnifiedScanUnknownSheet</ID>
+    <ID>LongMethod:WaterSessionController.kt:WaterSessionController$private suspend fun perform</ID>
+    <ID>LongMethod:WeekPickerAndCalendarSheet.kt:@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun WeekPickerAndCalendarSheet</ID>
+    <ID>LoopWithTooManyJumpStatements:AndroidCrashReporter.kt:AndroidCrashReporter$for</ID>
+    <ID>LoopWithTooManyJumpStatements:BusMapGeometry.kt:for</ID>
+    <ID>LoopWithTooManyJumpStatements:CampusAuthWebPolicy.kt:for</ID>
+    <ID>LoopWithTooManyJumpStatements:CampusMapOverlay.kt:for</ID>
+    <ID>LoopWithTooManyJumpStatements:CardApi.kt:CardApi$for</ID>
+    <ID>LoopWithTooManyJumpStatements:CardWebAuthDialog.kt:while</ID>
+    <ID>LoopWithTooManyJumpStatements:CourseReminderPlanner.kt:CourseReminderPlanner$for</ID>
+    <ID>LoopWithTooManyJumpStatements:FeedbackComposerSheet.kt:for</ID>
+    <ID>LoopWithTooManyJumpStatements:FeedbackReplyMonitor.kt:FeedbackReplyMonitor$for</ID>
+    <ID>LoopWithTooManyJumpStatements:GradeGpaCalculator.kt:GradeGpaCalculator$for</ID>
+    <ID>LoopWithTooManyJumpStatements:GradeReleaseDetector.kt:GradeReleaseDetector$for</ID>
+    <ID>LoopWithTooManyJumpStatements:LaundryServices.kt:LaundryServices$for</ID>
+    <ID>LoopWithTooManyJumpStatements:MailHtmlSanitizer.kt:MailHtmlSanitizer$while</ID>
+    <ID>LoopWithTooManyJumpStatements:ParcelMtopClient.kt:DefaultParcelMtopClient$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ParcelMtopPickupParser.kt:ParcelMtopPickupParser$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ParcelMtopWaybillParser.kt:ParcelMtopWaybillParser$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ParcelOfficialSyncCoordinator.kt:ParcelOfficialSyncCoordinator$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ParcelSmsParser.kt:ParcelSmsParser$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ParcelSmsParser.kt:ParcelSmsParser$while</ID>
+    <ID>LoopWithTooManyJumpStatements:TimetableMerger.kt:TimetableMerger.Projection$for</ID>
+    <ID>LoopWithTooManyJumpStatements:ZfAcademicParser.kt:ZfAcademicParser$for</ID>
+    <ID>MatchingDeclarationName:AcademicEcosystemSheet.kt:AcademicEcosystemTab</ID>
+    <ID>MatchingDeclarationName:CalendarExportPane.kt:PendingCalendarAction</ID>
+    <ID>MatchingDeclarationName:PangguaiOrderAuthority.kt:AndroidWasherOrderAuthority : WasherOrderAuthority</ID>
+    <ID>MatchingDeclarationName:PlatformBle.kt:BlePlatformContext</ID>
+    <ID>MatchingDeclarationName:UnifiedScanCoordinator.kt:UnifiedScanPresentation</ID>
+    <ID>MaxLineLength:AcademicRepository.kt:DefaultAcademicRepository$if (retryCandidate(e)) diagnostics?.record("Academic", "${sanitizeUrlForLog(url)} status=${response.statusCode} keys=${diagnosticKeys(response.body)}", DiagnosticLogLevel.WARN)</ID>
+    <ID>MaxLineLength:AppLogger.kt:AppLogger$private val sensitive = Regex("cookie|token|password|passwd|authorization|ticket|session|castgc|pwd(?:default)?encryptsalt|execution|\\blt\\b|captcha|username|student[_-]?id", RegexOption.IGNORE_CASE)</ID>
+    <ID>MaxLineLength:BathCards.kt:text = "${bathBalanceSourceLabel(logistics.ledger.balanceSource)}偏低（${formatBathYuanFromFen(logistics.ledger.balanceFen)}），低于提醒阈值 ${formatBathYuanFromFen(alerts.lowBalanceThresholdFen)}。"</ID>
+    <ID>MaxLineLength:BusRepositoryTest.kt:BusRepositoryTest$for</ID>
+    <ID>MaxLineLength:BusRepositoryTest.kt:BusRepositoryTest$respond("""{"lines":[{"lineId":"campus-boxue","lineNumber":"博学线","directionLabel":"校内","stopsAway":1,"etaMinutes":3,"nearestVehicleLocation":{"latitude":32.19,"longitude":119.51,"coordinateSystem":"WGS84"}},{"lineId":"campus-qiushi","lineNumber":"求是线","directionLabel":"校内","stopsAway":4,"etaMinutes":9,"nearestVehicleLocation":{"latitude":32.20,"longitude":119.52,"coordinateSystem":"GCJ02"}}]}""")</ID>
+    <ID>MaxLineLength:BusRepositoryTest.kt:BusRepositoryTest$val campus = """{"lineId":"inbound","lineNumber":"校内1号线","directionLabel":"江大","stopsAway":3,"etaMinutes":5,"nearestVehicleLocation":{"latitude":32.20,"longitude":119.51,"coordinateSystem":"WGS84"}}"""</ID>
+    <ID>MaxLineLength:BusRepositoryTest.kt:BusRepositoryTest$val raw = """{"version":1,"coordinateSystem":"gcj02","lines":[{"lineId":"local","lineNumber":"校内","stops":[{"name":"站","lat":32.201,"lon":119.511}],"routePath":[{"lat":32.201,"lon":119.511},{"lat":32.202,"lon":119.512},{"lat":32.203,"lon":119.513}]}]}"""</ID>
+    <ID>MaxLineLength:CampusHttpExecutor.kt:CampusHttpExecutor$diagnostics?.record("CampusHttp", "${if (form == null) "GET" else "POST"} ${if (vpn) "WEBVPN" else "DIRECT"} ${diagnosticTarget(campusUrl)} VpnConflict", DiagnosticLogLevel.WARN)</ID>
+    <ID>MaxLineLength:CampusHttpExecutor.kt:CampusHttpExecutor$diagnostics?.record("CampusHttp", "${if (form == null) "GET" else "POST"} ${if (vpn) "WEBVPN" else "DIRECT"} start=${diagnosticTarget(start)} final=${diagnosticTarget(address)} hops=$hops $outcome", level)</ID>
+    <ID>MaxLineLength:CampusHttpExecutor.kt:CampusHttpExecutor$if (response.status.value != 200 || response.contentType()?.let { it.contentType == "image" &amp;&amp; it.contentSubtype in setOf("png", "jpeg", "gif", "webp") } != true) protocolFailure()</ID>
+    <ID>MaxLineLength:CampusLoginTest.kt:CampusLoginTest$req.method == HttpMethod.Get -&gt; respond(form + "&lt;img id='captchaImg' src='picture'&gt;", headers = headersOf(HttpHeaders.SetCookie, "challenge=fixture; Path=/; Secure"))</ID>
+    <ID>MaxLineLength:CampusSessionClient.kt:internal</ID>
+    <ID>MaxLineLength:CardParsingTest.kt:CardParsingTest$fun read</ID>
+    <ID>MaxLineLength:CardParsingTest.kt:CardParsingTest$val fee = parseResponse("""{"code":200,"feeitem":{"price":"0.55","retain_money":"0.12","maxmoney":300,"layout":"5,20,25.25","flag":"00000002","remark":"&lt;b&gt;充值&lt;/b&gt;&lt;script&gt;bad&lt;/script&gt;"}}""")</ID>
+    <ID>MaxLineLength:CardScreenUiTest.kt:CardScreenUiTest$"turnover" -&gt; """"data":{"pages":1,"records":[{"orderId":"o1","typeId":"1","toMerchant":"第一食堂","tranamt":1250,"cardBalance":4200,"effectdateStr":"2026-12-23 08:30"}]}"""</ID>
+    <ID>MaxLineLength:CardWebIsolation.kt:"const r=await fetch(u,{method:'GET',mode:'same-origin',redirect:'error',cache:'no-store',credentials:'same-origin',headers:{'synjones-auth':'bearer '+t},signal:c.signal});"</ID>
+    <ID>MaxLineLength:CasLoginFormParser.kt:CasLoginFormParser$private val banner = Regex("""&lt;([a-z0-9]+)\b([^&gt;]*\b(?:id|class)\s*=\s*['"][^'"]*\b(?:msg|auth_error|formError|showErrorTip)\b[^'"]*['"][^&gt;]*)&gt;([\s\S]*?)&lt;/\1\s*&gt;""", RegexOption.IGNORE_CASE)</ID>
+    <ID>MaxLineLength:CasProtocolTest.kt:CasProtocolTest$assertEquals(listOf("exec&amp;1", "0123456789abcdef", "x", "y", "z", "go", "0"), listOf(form.execution,form.pwdEncryptSalt,form.lt,form.dllt,form.cllt,form.eventId,form.rmShown))</ID>
+    <ID>MaxLineLength:DefaultBusRepository.kt:BusRealtimeEndpointConfig$init { val parsed = Url(url); require(parsed.protocol == URLProtocol.HTTPS &amp;&amp; parsed.host.isNotBlank() &amp;&amp; parsed.user == null &amp;&amp; parsed.password == null &amp;&amp; parsed.parameters.isEmpty() &amp;&amp; parsed.fragment.isEmpty()) }</ID>
+    <ID>MaxLineLength:DefaultBusRepository.kt:DefaultBusRepository$BusUiState.Content(merge(lines), isCustomCatalog = custom, isLiveTelemetry = lines.any { it.isLiveTelemetry }, inlineNotice = if (lines.none { it.isLiveTelemetry }) "当前无车辆上报。" else null)</ID>
+    <ID>MaxLineLength:DefaultBusRepository.kt:DefaultBusRepository$val</ID>
+    <ID>MaxLineLength:MailHtmlSanitizer.kt:MailHtmlSanitizer$private const val document = """&lt;!doctype html&gt;&lt;html&gt;&lt;head&gt;&lt;meta charset="utf-8"&gt;&lt;meta name="viewport" content="width=device-width,initial-scale=1"&gt;&lt;meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"&gt;&lt;style&gt;:root{color-scheme:light dark}body{font:1rem/1.55 system-ui;color:CanvasText;background:Canvas;overflow-wrap:anywhere;word-break:break-word}*{max-width:100%}pre{white-space:pre-wrap}table{display:block;overflow-x:auto}a{color:LinkText}&lt;/style&gt;&lt;/head&gt;&lt;body&gt;"""</ID>
+    <ID>MaxLineLength:MailSessionTest.kt:MailSessionTest$"/cgi-bin/folderlist" -&gt; respond("""{"alias":"fixture","folders":[{"totalnew":1,"sysfolders":[{"folder":[{"id":1,"DATA":"收件箱","unread":1,"total":1}]}]}]}""")</ID>
+    <ID>MaxLineLength:MailTest.kt:MailFake$url.encodedPath.endsWith("folderlist") -&gt; """{"alias":[{"DATA":"fixture"}],"folders":[{"totalnew":[{"DATA":1}],"sysfolders":[{"folder":[{"id":1,"DATA":"收件箱","unread":1,"total":2},{"id":2,"DATA":"已发送","unread":0,"total":1}]}]}]}"""</ID>
+    <ID>MaxLineLength:MailTest.kt:MailTest$val body = MailHtmlSanitizer.sanitize("""&lt;SCRIPT&gt;hidden&lt;/SCRIPT&gt;&lt;iframe&gt;hidden&lt;/iframe&gt;&lt;object&gt;hidden&lt;/object&gt;&lt;embed&gt;&lt;img src='https://invalid/'&gt;&lt;b onclick=run()&gt;hello&lt;/b&gt;&lt;a href="javascript:void(0)"&gt;x&lt;/a&gt;&lt;a href='https://example.invalid/'&gt;open&lt;/a&gt;""")</ID>
+    <ID>MaxLineLength:PangguaiCharacterizationTest.kt:PangguaiCharacterizationTest$"""{"code":0,"data":[{"goodsId":"2345","goodsName":"北区1号洗衣机","categoryName":"洗衣机","available":true},{"goodsId":"9999","goodsName":"北区2号烘干机","categoryName":"烘干机","available":true}]}"""</ID>
+    <ID>MaxLineLength:PangguaiRepositoryTest.kt:PangguaiRepositoryTest$assertNull(secure.read(StorageNamespace.PANGGUAI,"account"))</ID>
+    <ID>MaxLineLength:ParcelMtopClientTest.kt:ParcelMtopClientTest$"v52_empty" -&gt; """{"ret":["SUCCESS::调用成功"],"data":{"data":{"hitFiveVersionGray":true,"componentList":[{"componentCode":"noPackage","data":{}}]},"ext":{"traceId":"t1"}}}"""</ID>
+    <ID>MaxLineLength:ParcelMtopClientTest.kt:ParcelMtopClientTest$content = """{"ret":["SUCCESS::调用成功"],"data":{"pkgList":[{"pickupCode":"5-1-2088","stationName":"江苏大学东山驿站","waybillNo":"JD998877","collectionTime":1799995000000}]}}"""</ID>
+    <ID>MaxLineLength:ParcelSmsParser.kt:ParcelSmsParser$"""(?:(?:运单号?|快递单号|物流单号|单号)\s*[:：#]?\s*([A-Za-z]{0,5}\d{7,25}[A-Za-z0-9]{0,4})|\b((?:JD[A-Z]{0,3}|SF|YT|ZT|ST|YD|JT|DPK|EA|EB|EC|EE|EG|EJ|EM|EP|EX|EY|EZ|KK|TT|HT|BS|CN)\d{8,22})\b)"""</ID>
+    <ID>MaxLineLength:ParcelViewModelTest.kt:ParcelViewModelTest$rawMtopJson = """{"ret":["SUCCESS::调用成功"],"data":{"multiStationPackageList":[{"stationInfo":{"stationName":"江苏大学西山驿站"},"certainPkgList":[{"pkgType":"normal","pickupCode":"7-1-3022","waybillNo":"JD887766","staOrderCode":"ORD-JD-7","collectionTime":$now,"status":3}]}]}}"""</ID>
+    <ID>MaxLineLength:ParcelWebPolicy.kt:ParcelWebPolicy$const val TAOBAO_LOGIN_URL = "https://login.m.taobao.com/login.htm?hideCallApp=1&amp;redirectURL=https%3A%2F%2Fpages-fast.m.taobao.com%2Fwow%2Fz%2Funiapp%2F1011717%2Flast-mile-fe%2Fend-collect-platform%2Fidentity-code"</ID>
+    <ID>MaxLineLength:PortalRepository.kt:DefaultPortalRepository$diagnostics?.record("Portal", "service=${entry.serviceId} target=${sanitizeUrlForLog(target)} viaWebVpn=${response.viaWebVpn} grants=${cookies.size} domains=${cookies.map { it.domain }.distinct().joinToString()}")</ID>
+    <ID>MaxLineLength:QuzhiReconcileUiTest.kt:QuzhiReconcileUiTest$"""{"orderId":"$localOrderId","deviceId":"SN123456","channel":"CLOUD_4G","phase":"RECONCILING","stopTrigger":"UNKNOWN","elapsedSeconds":0,"chargeFen":0,"startedAtEpochMillis":0,"deviceName":"1号饮水机"}"""</ID>
+    <ID>MaxLineLength:QuzhiReconcileUiTest.kt:QuzhiReconcileUiTest$"""{"orderId":"$localOrderId","deviceId":"SN998877","channel":"CLOUD_4G","phase":"RECONCILING","stopTrigger":"UNKNOWN","elapsedSeconds":0,"chargeFen":0,"startedAtEpochMillis":$startedMs,"deviceName":"2号饮水机"}"""</ID>
+    <ID>MaxLineLength:QzxyCloudClient.kt:QzxyCloudClient$if (!response.status.isSuccess()) throw VendorError(if(unauthenticatedError == null &amp;&amp; response.status.value in setOf(401,403)) DomainError.AuthExpired("请重新登录趣智账号") else DomainError.HttpFailure(response.status.value,"趣智服务请求失败"))</ID>
+    <ID>MaxLineLength:QzxyCloudClient.kt:QzxyCloudClient$return LoginSession(phone,data.text("loginCode") ?: invalidData(),data.text("userId") ?: invalidData(),account.text("accountId") ?: invalidData(),account.text("projectId") ?: invalidData())</ID>
+    <ID>MaxLineLength:QzxyCloudClient.kt:QzxyCloudClient$val data = request("user/login",true, mapOf("telephone" to phone,"password" to QzxyPasswordHasher.hash(password),"phoneSystem" to "android","type" to "0","version" to "6.5.28")) as? JsonObject ?: invalidData()</ID>
+    <ID>MaxLineLength:WaterSessionController.kt:WaterSessionController$ble.scan(QzxyBtProtocol.DEVICE_NAME_PREFIX).collect { item -&gt; results.update { list -&gt; (list.filterNot { it.identifier == item.identifier } + item).takeLast(64) } }</ID>
+    <ID>MayBeConstant:ParcelProjectionScripts.kt:ParcelProjectionScripts$val POLL_SILENT_IDENTITY_SCRIPT: String = "(function(){return window.__ujsSilentId || '';})()"</ID>
+    <ID>MayBeConstant:ParcelProjectionScripts.kt:ParcelProjectionScripts$val POLL_SILENT_PARCELS_SCRIPT: String = "(function(){return window.__ujsSilentPkgs || '';})()"</ID>
+    <ID>MayBeConstant:ParcelProjectionScripts.kt:ParcelProjectionScripts$val POLL_SILENT_WAYBILL_SCRIPT: String = "(function(){return window.__ujsSilentWaybill || '';})()"</ID>
+    <ID>RedundantConstructorKeyword:Network.kt:IsolatedHttpClient</ID>
+    <ID>ReturnCount:AcademicAlarms.kt:AcademicAlarms$private fun deliver</ID>
+    <ID>ReturnCount:AcademicFormatters.kt:internal fun parseClockMinutes: Int?</ID>
+    <ID>ReturnCount:AcademicGradesCoordinator.kt:AcademicGradesCoordinator$private fun preserveLocalGrades: GradeBookSnapshot</ID>
+    <ID>ReturnCount:AcademicRepository.kt:DefaultAcademicRepository$private fun GradeBookSnapshot.retainBlockedGrades: GradeBookSnapshot</ID>
+    <ID>ReturnCount:AcademicRepository.kt:DefaultAcademicRepository$private suspend fun fetchAuditOtherCourseIds: Pair&lt;Set&lt;String&gt;, AuditClassificationSource&gt;</ID>
+    <ID>ReturnCount:AcademicViewModel.kt:AcademicViewModel$fun onEvent</ID>
+    <ID>ReturnCount:AcademicViewModel.kt:AcademicViewModel$private fun edit</ID>
+    <ID>ReturnCount:AcademicViewModel.kt:AcademicViewModel$private fun saveCourse</ID>
+    <ID>ReturnCount:AcademicViewModel.kt:AcademicViewModel$private fun saveFriends</ID>
+    <ID>ReturnCount:AcademicViewModel.kt:AcademicViewModel$private fun watchAction</ID>
+    <ID>ReturnCount:AndroidCrashReporter.kt:AndroidCrashReporter$private fun loadReportsLocked: List&lt;CrashReport&gt;</ID>
+    <ID>ReturnCount:AndroidCrashReporter.kt:AndroidCrashReporter.Companion$private fun readHistoricalExits: List&lt;HistoricalExitSnapshot&gt;</ID>
+    <ID>ReturnCount:BathDryerRepository.kt:BathDryerRepository$suspend fun handle</ID>
+    <ID>ReturnCount:BathPresentation.kt:internal fun formatBathBillTime: String</ID>
+    <ID>ReturnCount:BathPresentation.kt:internal fun formatBathYuanFromFen: String</ID>
+    <ID>ReturnCount:BathPresentation.kt:internal fun validateBathPrefixInput: String?</ID>
+    <ID>ReturnCount:BathRepository.kt:BathRepository.Request$suspend fun dispatch</ID>
+    <ID>ReturnCount:BathScreen.kt:fun copyLatestFreshCode</ID>
+    <ID>ReturnCount:BathViewModel.kt:BathViewModel$fun onEvent</ID>
+    <ID>ReturnCount:BathViewModel.kt:BathViewModel$private fun present: BathUiState</ID>
+    <ID>ReturnCount:BleAuthorization.kt:BleAuthorizationMonitor$suspend fun inspect: BleState</ID>
+    <ID>ReturnCount:BusContracts.kt:BusViewModel$fun onEvent</ID>
+    <ID>ReturnCount:BusContracts.kt:fun evaluateBusServicePeriod: BusServicePeriod</ID>
+    <ID>ReturnCount:BusContracts.kt:internal fun currentCampusMinutesOfDay: Int</ID>
+    <ID>ReturnCount:BusContracts.kt:private fun parseServiceWindow: Pair&lt;Int, Int&gt;?</ID>
+    <ID>ReturnCount:BusMap.kt:private fun buildFocusPoints: List&lt;GeoPoint&gt;</ID>
+    <ID>ReturnCount:BusMapGeometry.kt:fun interpolatePointOnRoute: BusRouteSample?</ID>
+    <ID>ReturnCount:BusStopLocator.kt:BusStopLocator$fun accept</ID>
+    <ID>ReturnCount:BusStopLocator.kt:BusStopLocator$suspend fun setAvailable</ID>
+    <ID>ReturnCount:CampusAuthWebLoginDialog.kt:&lt;no name provided&gt;$override fun onPageFinished</ID>
+    <ID>ReturnCount:CampusAuthWebLoginDialog.kt:&lt;no name provided&gt;$override fun onPageStarted</ID>
+    <ID>ReturnCount:CampusAuthWebLoginDialog.kt:&lt;no name provided&gt;$override fun shouldInterceptRequest: WebResourceResponse?</ID>
+    <ID>ReturnCount:CampusAuthWebLoginDialog.kt:&lt;no name provided&gt;$override fun shouldOverrideUrlLoading: Boolean</ID>
+    <ID>ReturnCount:CampusAuthWebPolicy.kt:internal fun shouldBlockCampusWebLoginRequest: Boolean</ID>
+    <ID>ReturnCount:CampusHttpExecutor.kt:CampusHttpExecutor$internal fun isServiceLanding: Boolean</ID>
+    <ID>ReturnCount:CampusHttpExecutor.kt:CampusHttpExecutor$private fun diagnosticTarget: String</ID>
+    <ID>ReturnCount:CampusHttpExecutor.kt:CampusHttpExecutor$private suspend fun request: CampusResponse</ID>
+    <ID>ReturnCount:CampusMapOverlay.kt:private fun evaluateTrack: Pair&lt;GeoPoint, Double?&gt;</ID>
+    <ID>ReturnCount:CampusSessionDiagnostics.kt:CampusSessionMonitor$private fun lifetime: String</ID>
+    <ID>ReturnCount:CampusText.kt:internal actual fun ByteArray.decodeCampusCharset: String</ID>
+    <ID>ReturnCount:CardApi.kt:CardApi$suspend fun reconcile: String</ID>
+    <ID>ReturnCount:CardNavigationPolicy.kt:CardNavigationPolicy$fun extractCheckoutOrderId: String?</ID>
+    <ID>ReturnCount:CardNavigationPolicy.kt:CardNavigationPolicy$private fun validated: Url?</ID>
+    <ID>ReturnCount:CardParsing.kt:private fun add: Long?</ID>
+    <ID>ReturnCount:CardParsing.kt:private fun decimal: Long?</ID>
+    <ID>ReturnCount:CardRechargeWebDialog.kt:&lt;no name provided&gt;$override fun shouldOverrideUrlLoading: Boolean</ID>
+    <ID>ReturnCount:CardRechargeWebDialog.kt:fun launchWechatOnce</ID>
+    <ID>ReturnCount:CardRepository.kt:internal fun validToken: String?</ID>
+    <ID>ReturnCount:CardViewModel.kt:CardViewModel$fun onEvent</ID>
+    <ID>ReturnCount:CardViewModel.kt:CardViewModel$private fun bills</ID>
+    <ID>ReturnCount:CardViewModel.kt:CardViewModel$private fun openPayment</ID>
+    <ID>ReturnCount:CardViewModel.kt:CardViewModel$private fun openRecharge</ID>
+    <ID>ReturnCount:CardViewModel.kt:CardViewModel$private fun returned</ID>
+    <ID>ReturnCount:CardWebAuthDialog.kt:&lt;no name provided&gt;$override fun shouldInterceptRequest: WebResourceResponse?</ID>
+    <ID>ReturnCount:CardWebIsolation.kt:AndroidXProfileStoreGateway$override fun getOrCreateProfile: CardProfileRuntime?</ID>
+    <ID>ReturnCount:CardWebIsolation.kt:CardRechargeRequestGate$fun evaluate: CardRechargeInterceptDecision</ID>
+    <ID>ReturnCount:CardWebIsolation.kt:ProfileBackedCardWebIsolationEngine$override fun createEphemeralProfile: CardIsolatedProfileHandle?</ID>
+    <ID>ReturnCount:CardWebIsolation.kt:internal fun isCardLoginLandingUrl: Boolean</ID>
+    <ID>ReturnCount:ComposeScreenshotVerifier.kt:ComposeScreenshotVerifier$private fun captureBitmap: Bitmap</ID>
+    <ID>ReturnCount:DefaultBusRepository.kt:DefaultBusRepository$suspend fun refresh: BusUiState.Content</ID>
+    <ID>ReturnCount:DefaultBusRepository.kt:VehicleLine$private fun campusRoute: BusLineSummary?</ID>
+    <ID>ReturnCount:DefaultCampusAuthRepository.kt:DefaultCampusAuthRepository$private suspend fun checkCasResponse: SessionCheck</ID>
+    <ID>ReturnCount:DefaultCampusAuthRepository.kt:DefaultCampusAuthRepository$private suspend fun passwordLogin: LoginResult</ID>
+    <ID>ReturnCount:DeveloperPanel.kt:private fun readClipboardPlainText: String?</ID>
+    <ID>ReturnCount:DeviceCountdowns.kt:DeviceCountdowns$fun observe: Long?</ID>
+    <ID>ReturnCount:DeviceCountdowns.kt:DeviceCountdowns.Companion$private fun futureDuration: Long?</ID>
+    <ID>ReturnCount:Electricity.kt:MeterHistory$fun estimate: Double?</ID>
+    <ID>ReturnCount:EmptyClassroomViewModel.kt:EmptyClassroomViewModel$fun onEvent</ID>
+    <ID>ReturnCount:EmptyClassroomViewModel.kt:EmptyClassroomViewModel$private fun toggleFavorite</ID>
+    <ID>ReturnCount:ExamCountdownWidgetSnapshot.kt:ExamCountdownPresenter$private fun display: ExamCountdownDisplayItem</ID>
+    <ID>ReturnCount:ExamCountdownWidgetStore.kt:ExamCountdownWidgetStore$private fun scheduleNextTransition</ID>
+    <ID>ReturnCount:FeedbackAttachmentBridge.kt:private fun compressWithinBudget: ByteArray?</ID>
+    <ID>ReturnCount:FeedbackRelay.kt:internal fun FeedbackRelayEndpointConfig.origin: String?</ID>
+    <ID>ReturnCount:FeedbackWatchBridge.kt:FeedbackWatchBridge$fun canNotify: Boolean</ID>
+    <ID>ReturnCount:FeedbackWatchBridge.kt:FeedbackWatchBridge$fun postNotification: Boolean</ID>
+    <ID>ReturnCount:FeedbackWatchBridge.kt:FeedbackWatchBridge$fun reconcileSchedule</ID>
+    <ID>ReturnCount:GradeGpaCalculator.kt:GradeGpaCalculator$fun formatTermLabel: String</ID>
+    <ID>ReturnCount:GradeGpaCalculator.kt:GradeGpaCalculator$fun isEffectiveOutsidePlanOther: Boolean</ID>
+    <ID>ReturnCount:GradeGpaCalculator.kt:GradeGpaCalculator$fun selectCountedRecordKeys: Set&lt;String&gt;</ID>
+    <ID>ReturnCount:GradeWatchBridge.kt:GradeWatchBridge$fun canNotify: Boolean</ID>
+    <ID>ReturnCount:GradeWatchBridge.kt:GradeWatchBridge$fun postNotification: Boolean</ID>
+    <ID>ReturnCount:GradeWatchBridge.kt:GradeWatchBridge$fun reconcileSchedule</ID>
+    <ID>ReturnCount:GradeWatchSchedule.kt:GradeWatchSchedule$fun skip: Boolean</ID>
+    <ID>ReturnCount:LaundryTimers.kt:LaundryTimer$fun reconcile: LaundryTimer</ID>
+    <ID>ReturnCount:LaundryTimers.kt:LaundryTimer.Companion$fun start: LaundryTimer?</ID>
+    <ID>ReturnCount:LaundryTimers.kt:LaundryTimer.Companion$fun startAutoAfterPayment: LaundryTimer?</ID>
+    <ID>ReturnCount:LaundryTimers.kt:internal fun LaundryDeviceSummary.atTime: LaundryDeviceSummary</ID>
+    <ID>ReturnCount:LibraryCredentialStore.kt:LibraryCredentialStore$suspend fun authorization: LibraryAuthorization?</ID>
+    <ID>ReturnCount:LibraryReminderPlanner.kt:LibraryReminderPlanner$fun plan: LibraryReminderPlan</ID>
+    <ID>ReturnCount:LibraryViewModel.kt:LibraryViewModel$fun onEvent</ID>
+    <ID>ReturnCount:LibraryViewModel.kt:LibraryViewModel$private fun handleContent</ID>
+    <ID>ReturnCount:LibraryViewModel.kt:LibraryViewModel$private fun liveCell: LibrarySeatCell?</ID>
+    <ID>ReturnCount:LibraryViewModel.kt:LibraryViewModel$private fun submit</ID>
+    <ID>ReturnCount:LibraryViewModel.kt:LibraryViewModel$private fun validate: LibraryActionError?</ID>
+    <ID>ReturnCount:LibraryViewModel.kt:LibraryViewModel$private suspend fun syncAfterWrite</ID>
+    <ID>ReturnCount:LongYiXing.kt:private fun JsonObject.forecast: Forecast?</ID>
+    <ID>ReturnCount:LongYiXing.kt:private fun decode: Update</ID>
+    <ID>ReturnCount:MailHtmlSanitizer.kt:MailHtmlSanitizer$private fun hiddenTagEnd: HiddenTagEnd?</ID>
+    <ID>ReturnCount:MailProtocolParser.kt:MailProtocolParser$private fun JsonElement.value: String?</ID>
+    <ID>ReturnCount:MailScreen.kt:internal fun MailEnvelope.formattedTime: String</ID>
+    <ID>ReturnCount:MailTest.kt:MailFake$override suspend fun get: CampusResponse</ID>
+    <ID>ReturnCount:MailTest.kt:MailFake$override suspend fun postForm: CampusResponse</ID>
+    <ID>ReturnCount:MailViewModel.kt:MailViewModel$private fun dispatch</ID>
+    <ID>ReturnCount:MailViewModel.kt:MailViewModel$private suspend fun mutate</ID>
+    <ID>ReturnCount:MainActivity.kt:MainActivity$private fun consumeDeepLink</ID>
+    <ID>ReturnCount:PangguaiAlarms.kt:PangguaiAlarms$private fun deliver</ID>
+    <ID>ReturnCount:PangguaiDeviceStore.kt:DefaultPangguaiDeviceStore$override fun linkLocalToOnline: PangguaiDeviceStore.LinkResult</ID>
+    <ID>ReturnCount:PangguaiDeviceStore.kt:DefaultPangguaiDeviceStore$override fun rememberCategory</ID>
+    <ID>ReturnCount:PangguaiDevices.kt:@Composable internal fun PangguaiDeviceList</ID>
+    <ID>ReturnCount:PangguaiOrderAuthority.kt:AndroidWasherOrderAuthority$override suspend fun authorize: WasherOrderPermit?</ID>
+    <ID>ReturnCount:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$fun canOrder: Boolean</ID>
+    <ID>ReturnCount:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$fun handleSimulatedOrCheckoutEdit: Boolean</ID>
+    <ID>ReturnCount:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$private suspend fun syncAfterPayment: Boolean</ID>
+    <ID>ReturnCount:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$suspend fun checkSelectedPrice</ID>
+    <ID>ReturnCount:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$suspend fun handleOrderEvent</ID>
+    <ID>ReturnCount:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$suspend fun loadPendingCatalog</ID>
+    <ID>ReturnCount:PangguaiQrParser.kt:PangguaiQrParser$fun extractGoodsId: String?</ID>
+    <ID>ReturnCount:PangguaiQrParser.kt:PangguaiQrParser$internal fun scanKey: String?</ID>
+    <ID>ReturnCount:PangguaiRepository.kt:PangguaiRepository$internal suspend fun pollIfDue</ID>
+    <ID>ReturnCount:PangguaiRepository.kt:PangguaiRepository$private fun edit</ID>
+    <ID>ReturnCount:PangguaiRepository.kt:PangguaiRepository$private suspend fun bindDevice</ID>
+    <ID>ReturnCount:PangguaiRepository.kt:PangguaiRepository$private suspend fun resolveSticker</ID>
+    <ID>ReturnCount:ParcelAlarms.kt:ParcelAlarms$private fun deliver</ID>
+    <ID>ReturnCount:ParcelIdentityCoordinator.kt:ParcelIdentityCoordinator$internal fun fetch</ID>
+    <ID>ReturnCount:ParcelIdentityCoordinator.kt:ParcelIdentityCoordinator$internal fun handleSilentResult</ID>
+    <ID>ReturnCount:ParcelIsolatedWebView.kt:fun emitPhase</ID>
+    <ID>ReturnCount:ParcelIsolatedWebView.kt:private fun parseProbeOutcome: ProbeOutcome?</ID>
+    <ID>ReturnCount:ParcelMtopClient.kt:DefaultParcelMtopClient$override suspend fun fetchPendingParcels: ParcelMtopResult&lt;List&lt;OfficialParcelItem&gt;&gt;</ID>
+    <ID>ReturnCount:ParcelMtopClient.kt:DefaultParcelMtopClient$override suspend fun searchWaybill: ParcelMtopResult&lt;WaybillSearchResult?&gt;</ID>
+    <ID>ReturnCount:ParcelMtopClient.kt:DefaultParcelMtopClient$private suspend fun callMtop: ParcelMtopResult&lt;JsonObject&gt;</ID>
+    <ID>ReturnCount:ParcelMtopJson.kt:ParcelMtopJson$internal fun JsonObject.epochMillisField: Long?</ID>
+    <ID>ReturnCount:ParcelMtopJson.kt:ParcelMtopJson$internal fun classifyMtopFailure: ParcelMtopResult&lt;Nothing&gt;</ID>
+    <ID>ReturnCount:ParcelMtopJson.kt:ParcelMtopJson$internal fun unwrapNestedPayload: JsonObject</ID>
+    <ID>ReturnCount:ParcelMtopPickupParser.kt:ParcelMtopPickupParser$fun appendPkg</ID>
+    <ID>ReturnCount:ParcelMtopPickupParser.kt:ParcelMtopPickupParser$internal fun parseRawIdentityJson: ParcelMtopResult&lt;NativeIdentityPayload&gt;</ID>
+    <ID>ReturnCount:ParcelMtopPickupParser.kt:ParcelMtopPickupParser$internal fun parseRawParcelsJson: ParcelMtopResult&lt;List&lt;OfficialParcelItem&gt;&gt;</ID>
+    <ID>ReturnCount:ParcelMtopTraceParser.kt:ParcelMtopTraceParser$internal fun parseQueryAllTraceResponse: WaybillSearchResult?</ID>
+    <ID>ReturnCount:ParcelMtopTraceParser.kt:ParcelMtopTraceParser$private fun extractPickupCodeFromTrace: String</ID>
+    <ID>ReturnCount:ParcelMtopTraceParser.kt:ParcelMtopTraceParser$private fun extractStationNameFromTrace: String</ID>
+    <ID>ReturnCount:ParcelMtopWaybillParser.kt:ParcelMtopWaybillParser$internal fun parseRawWaybillJson: ParcelMtopResult&lt;WaybillSearchResult?&gt;</ID>
+    <ID>ReturnCount:ParcelOfficialSyncCoordinator.kt:ParcelOfficialSyncCoordinator$internal fun handleSilentResult</ID>
+    <ID>ReturnCount:ParcelOfficialSyncCoordinator.kt:ParcelOfficialSyncCoordinator$internal fun sync</ID>
+    <ID>ReturnCount:ParcelRepository.kt:ParcelRepository$internal fun upsertFromWaybillSearch</ID>
+    <ID>ReturnCount:ParcelSheets.kt:private fun readClipboardExplicitly: String?</ID>
+    <ID>ReturnCount:ParcelSilentExtractor.kt:private fun parseSilentExtractEnvelope: Pair&lt;String, String?&gt;?</ID>
+    <ID>ReturnCount:ParcelSmsParser.kt:ParcelSmsParser$private fun codesIn: List&lt;String&gt;</ID>
+    <ID>ReturnCount:ParcelSmsParser.kt:ParcelSmsParser$private fun lockerNumber: String</ID>
+    <ID>ReturnCount:ParcelTaobaoAuthDialog.kt:fun tryCompleteIfAuthenticated: Boolean</ID>
+    <ID>ReturnCount:ParcelViewModel.kt:ParcelViewModel$fun onEvent</ID>
+    <ID>ReturnCount:ParcelWaybillParser.kt:ParcelWaybillParser$fun extractWaybillNo: String</ID>
+    <ID>ReturnCount:ParcelWaybillSearchCoordinator.kt:ParcelWaybillSearchCoordinator$internal fun handleSilentResult</ID>
+    <ID>ReturnCount:ParcelWaybillSearchCoordinator.kt:ParcelWaybillSearchCoordinator$internal fun search</ID>
+    <ID>ReturnCount:ParcelWebIsolation.kt:&lt;no name provided&gt;$override fun onCreateWindow: Boolean</ID>
+    <ID>ReturnCount:ParcelWebIsolation.kt:&lt;no name provided&gt;$override fun onPageStarted</ID>
+    <ID>ReturnCount:ParcelWebIsolation.kt:&lt;no name provided&gt;$override fun shouldOverrideUrlLoading: Boolean</ID>
+    <ID>ReturnCount:ParcelWebPolicy.kt:ParcelWebPolicy$fun describeBlockedTarget: ParcelBlockedSummary</ID>
+    <ID>ReturnCount:ParcelWebPolicy.kt:ParcelWebPolicy$private fun extractSanitizedHost: String?</ID>
+    <ID>ReturnCount:ParcelWebPolicy.kt:ParcelWebPolicy$private fun parse: Page?</ID>
+    <ID>ReturnCount:ParcelWidgetStore.kt:ParcelWidgetStore$private fun scheduleNextTransition</ID>
+    <ID>ReturnCount:PlatformNetwork.kt:&lt;no name provided&gt;$override fun currentSignal: NetworkSignal</ID>
+    <ID>ReturnCount:PortalScreen.kt:&lt;no name provided&gt;$override fun shouldInterceptRequest: WebResourceResponse?</ID>
+    <ID>ReturnCount:PortalScreen.kt:&lt;no name provided&gt;$override fun shouldOverrideUrlLoading: Boolean</ID>
+    <ID>ReturnCount:PortalWebIsolation.kt:internal fun isAllowedPortalUrl: Boolean</ID>
+    <ID>ReturnCount:PortalWebIsolation.kt:internal fun shouldBlockPortalWebRequest: Boolean</ID>
+    <ID>ReturnCount:QrScannerDialog.kt:private fun decodeCameraImageProxy: String?</ID>
+    <ID>ReturnCount:QrScannerDialog.kt:private fun decodeQrFromUri: String?</ID>
+    <ID>ReturnCount:QrScannerDialog.kt:private fun decodeZxingSource: String?</ID>
+    <ID>ReturnCount:QrScannerDialog.kt:private fun rotateLuminance: RotatedLuminance</ID>
+    <ID>ReturnCount:QuzhiQrParser.kt:QuzhiQrParser$fun classify: QuzhiQrRoute?</ID>
+    <ID>ReturnCount:QuzhiQrParser.kt:QuzhiQrParser$fun extractMac: String?</ID>
+    <ID>ReturnCount:QuzhiViewModel.kt:QuzhiViewModel$private fun visible: WaterSessionUiState</ID>
+    <ID>ReturnCount:QuzhiWaterGateway.kt:QuzhiWaterGateway$private fun confirmedZeroBill: Boolean</ID>
+    <ID>ReturnCount:QuzhiWaterGateway.kt:QuzhiWaterGateway$private fun settlement: WaterReply</ID>
+    <ID>ReturnCount:QuzhiWaterGateway.kt:QuzhiWaterGateway$private suspend fun flushBle: WaterReply?</ID>
+    <ID>ReturnCount:QuzhiWaterGateway.kt:QuzhiWaterGateway$private suspend fun reconcile: WaterReply</ID>
+    <ID>ReturnCount:QuzhiWaterGateway.kt:QuzhiWaterGateway$private suspend fun verifyReceipt: WaterReply</ID>
+    <ID>ReturnCount:QuzhiWaterGateway.kt:WaterSettlementOutbox$internal suspend fun flush: Boolean</ID>
+    <ID>ReturnCount:QuzhiWaterGateway.kt:internal fun probeMoney: MoneyProbe</ID>
+    <ID>ReturnCount:QzxyBtProtocol.kt:QzxyBtProtocol$fun queryState: DeviceState?</ID>
+    <ID>ReturnCount:QzxyBtProtocol.kt:QzxyBtProtocol$internal fun collectedRecord: ByteArray?</ID>
+    <ID>ReturnCount:QzxyBtProtocol.kt:QzxyBtProtocol$internal fun unwrap: ByteArray?</ID>
+    <ID>ReturnCount:RemoteConfig.kt:RemoteConfigStore$fun applyJson: DomainError?</ID>
+    <ID>ReturnCount:RootNavigation.kt:internal fun resolveRootRoute: RootRoute?</ID>
+    <ID>ReturnCount:ScanRouter.kt:ExternalBikeQrParser$override fun parse: ScanRoute?</ID>
+    <ID>ReturnCount:ScanRouter.kt:ScanRouter$fun route: ScanRoute</ID>
+    <ID>ReturnCount:ScanRouter.kt:private fun httpUrl: Url?</ID>
+    <ID>ReturnCount:ScanRouter.kt:private fun validIpv6: Boolean</ID>
+    <ID>ReturnCount:StudyRecommendationEngine.kt:StudyRecommendationEngine$fun recommend: StudyRecommendation</ID>
+    <ID>ReturnCount:StudyRecommendationEngine.kt:StudyRecommendationEngine$private fun Lesson.matchesBuilding: Boolean</ID>
+    <ID>ReturnCount:TimetableGridPane.kt:private fun computeCurrentTimeOffsetY: Dp?</ID>
+    <ID>ReturnCount:TimetableMerger.kt:TimetableMerger$fun findScheduleConflicts: List&lt;String&gt;</ID>
+    <ID>ReturnCount:TimetableOverlayModels.kt:internal fun CustomCourseEntry.exactClock: CourseClockSlot?</ID>
+    <ID>ReturnCount:TimetableOverlayModels.kt:internal fun CustomCourseEntry.normalized: CustomCourseEntry?</ID>
+    <ID>ReturnCount:TimetableOverlayModels.kt:internal fun HolidaySwapRule.normalized: HolidaySwapRule?</ID>
+    <ID>ReturnCount:TimetableShareCodec.kt:TimetableShareCodec$fun decode: ShareDecodeResult</ID>
+    <ID>ReturnCount:TimetableShareCodec.kt:TimetableShareCodec$fun encode: String</ID>
+    <ID>ReturnCount:TimetableWidgetStore.kt:TimetableWidgetStore$private fun scheduleNextTransition</ID>
+    <ID>ReturnCount:TodayTimetableWidget.kt:TodayTimetableWidget$private fun resolveModel: ResolvedWidgetModel</ID>
+    <ID>ReturnCount:TraceintParser.kt:TraceintParser$private fun deadlineMillis: Long?</ID>
+    <ID>ReturnCount:UjsClassSchedule.kt:UjsClassSchedule$fun staggerExplanation: String?</ID>
+    <ID>ReturnCount:UjsClassSchedule.kt:UjsClassSchedule$fun summarizeToday: TodayScheduleSummary</ID>
+    <ID>ReturnCount:UjsClassSchedule.kt:UjsClassSchedule$fun transitionBetween: CourseTransitionHint?</ID>
+    <ID>ReturnCount:VolunteerContracts.kt:VolunteerViewModel$private fun onEvent</ID>
+    <ID>ReturnCount:VolunteerParser.kt:VolunteerDurationParser$fun parse: Int?</ID>
+    <ID>ReturnCount:VolunteerParser.kt:VolunteerResponseParser$private fun academicDate: Pair&lt;Int, Int&gt;?</ID>
+    <ID>ReturnCount:VolunteerRepository.kt:DefaultVolunteerRepository$private suspend fun read: VolunteerCache</ID>
+    <ID>ReturnCount:WasherMerchant.kt:WasherMerchant$suspend fun create: WasherReceipt?</ID>
+    <ID>ReturnCount:WasherMerchant.kt:WasherMerchant$suspend fun prepare: WasherAlipayRequest.ValidationResult</ID>
+    <ID>ReturnCount:WasherMerchant.kt:WasherMerchant$suspend fun query: WasherStatus</ID>
+    <ID>ReturnCount:WasherOrders.kt:WasherOrders$fun cancel: (suspend () -&gt; Unit)?</ID>
+    <ID>ReturnCount:WasherOrders.kt:WasherOrders$fun recheck: (suspend () -&gt; Unit)?</ID>
+    <ID>ReturnCount:WasherOrders.kt:WasherOrders$fun resume: (suspend () -&gt; Unit)?</ID>
+    <ID>ReturnCount:WasherOrders.kt:WasherOrders$suspend fun start: (suspend () -&gt; Unit)?</ID>
+    <ID>ReturnCount:WasherPayment.kt:SimulatedWasherOrder.Companion$fun create: SimulatedWasherOrder?</ID>
+    <ID>ReturnCount:WasherPayment.kt:WasherAlipayRequest.Companion$fun validate: ValidationResult</ID>
+    <ID>ReturnCount:WasherQuote.kt:WasherItem.Companion$fun from: WasherItem?</ID>
+    <ID>ReturnCount:WasherQuote.kt:WasherQuote$private fun noSelectedBenefits: Boolean</ID>
+    <ID>ReturnCount:WasherQuote.kt:WasherQuote$suspend fun check: QuoteResult</ID>
+    <ID>ReturnCount:WaterBilling.kt:internal fun JsonObject.matchesDevice: Boolean</ID>
+    <ID>ReturnCount:WaterBilling.kt:internal fun WaterSessionSnapshot.elapsed: Long</ID>
+    <ID>ReturnCount:WaterBilling.kt:internal fun waterDate: Long?</ID>
+    <ID>ReturnCount:WaterSessionController.kt:WaterSessionController$private suspend fun watchOrder</ID>
+    <ID>ReturnCount:WrdWebVpnUrlRewriter.kt:WrdWebVpnUrlRewriter$fun restore: String?</ID>
+    <ID>ReturnCount:ZfAcademicParser.kt:ZfAcademicParser$fun inspectTopLevelKeys: String</ID>
+    <ID>ReturnCount:ZfAcademicParser.kt:ZfAcademicParser$fun parseAuditOtherCourseIds: Set&lt;String&gt;</ID>
+    <ID>ReturnCount:ZfAcademicParser.kt:ZfAcademicParser$fun parseGradeEvaluationNotice: GradeEvaluationNotice?</ID>
+    <ID>ReturnCount:ZfAcademicParser.kt:ZfWeekSpecParser$fun parseWeeks: List&lt;Int&gt;</ID>
+    <ID>ReturnCount:ZfEmptyClassroomParser.kt:ZfEmptyClassroomParser$private fun inferFloor: Int?</ID>
+    <ID>ReturnCount:ZfExamTimeParser.kt:ZfExamTimeParser$fun parse: ParsedExamSchedule?</ID>
+    <ID>StringShouldBeRawString:CourseReminderPlannerTest.kt:CourseReminderPlannerTest$"\"deepLink\":\"ujsbox://academic\"" in json</ID>
+    <ID>StringShouldBeRawString:CrashReport.kt:CrashReportFormatter$"\n" + Instant.fromEpochMilliseconds(timestampEpochMillis) + "\n\n"</ID>
+    <ID>StringShouldBeRawString:CrashReport.kt:CrashReportFormatter$"\n\n### Breadcrumbs\n\n"</ID>
+    <ID>StringShouldBeRawString:CrashReport.kt:CrashReportFormatter$"\n\n### Stack trace\n\n"</ID>
+    <ID>StringShouldBeRawString:CrashReportTest.kt:CrashReportTest$"SIGABRT\r\n\t$frames\nhttps://user:secret@example.org/path?a=secret#private 1234567890"</ID>
+    <ID>StringShouldBeRawString:DeveloperPanel.kt:"{\"version\":1,\"coordinateSystem\":\"WGS84\",\"lines\":[...]}"</ID>
+    <ID>StringShouldBeRawString:IcsCalendarExporterTest.kt:IcsCalendarExporterTest$"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT180M\r\nDESCRIPTION:物理\r\nEND:VALARM"</ID>
+    <ID>StringShouldBeRawString:IcsCalendarExporterTest.kt:IcsCalendarExporterTest$"SUMMARY:课\\\\程\\,\\;\\n" + "长标题🌊".repeat(40)</ID>
+    <ID>StringShouldBeRawString:LongYiXingTest.kt:LongYiXingTest$"\"onboardid\":\"a\""</ID>
+    <ID>StringShouldBeRawString:LongYiXingTest.kt:LongYiXingTest$"\"onboardid\":\"b\""</ID>
+    <ID>StringShouldBeRawString:MailHtmlSanitizer.kt:MailHtmlSanitizer$"&lt;a rel=\"noreferrer noopener\" href=\""</ID>
+    <ID>StringShouldBeRawString:MailProtocolParserTest.kt:MailProtocolParserTest$"{\"RetCode\":0,\"RetMsg\":\"invalid\nline\"}"</ID>
+    <ID>StringShouldBeRawString:TimetableShareCodecTest.kt:TimetableShareCodecTest$"\"t\":" in json || "\"r\":" in json</ID>
+    <ID>StringShouldBeRawString:TimetableWidgetSnapshotTest.kt:TimetableWidgetSnapshotTest$"\"schemaVersion\":1" in json &amp;&amp; "\"isExam\":false" in json &amp;&amp; "\"isCancelled\":false" in json</ID>
+    <ID>SwallowedException:CampusHttpExecutor.kt:CampusHttpExecutor$e: HttpRequestTimeoutException</ID>
+    <ID>SwallowedException:CampusHttpExecutor.kt:CampusHttpExecutor$e: IOException</ID>
+    <ID>SwallowedException:CampusHttpExecutor.kt:CampusHttpExecutor$e: io.ktor.client.network.sockets.ConnectTimeoutException</ID>
+    <ID>SwallowedException:CampusHttpExecutor.kt:CampusHttpExecutor$e: io.ktor.client.network.sockets.SocketTimeoutException</ID>
+    <ID>SwallowedException:CampusHttpExecutor.kt:CampusHttpExecutor$failure: TransportFailure</ID>
+    <ID>SwallowedException:CampusSessionClient.kt:DefaultCampusSessionClient$e: VpnConflictException</ID>
+    <ID>SwallowedException:DefaultCampusAuthRepository.kt:DefaultCampusAuthRepository$e: Exception</ID>
+    <ID>SwallowedException:DefaultCampusAuthRepository.kt:DefaultCampusAuthRepository$e: SerializationException</ID>
+    <ID>SwallowedException:PublicConfigDataSource.kt:PublicConfigDataSource$failure: Exception</ID>
+    <ID>SwallowedException:PublicConfigDataSource.kt:PublicConfigDataSource$timeout: HttpRequestTimeoutException</ID>
+    <ID>SwallowedException:RemoteConfig.kt:RemoteConfigStore$e: SerializationException</ID>
+    <ID>SwallowedException:VolunteerParser.kt:VolunteerResponseParser$e: IllegalArgumentException</ID>
+    <ID>SwallowedException:VolunteerRepository.kt:DefaultVolunteerRepository$e: IllegalArgumentException</ID>
+    <ID>SwallowedException:WaterSessionController.kt:WaterSessionController$e: Exception</ID>
+    <ID>SwallowedException:WaterSessionController.kt:WaterSessionController$failure: Exception</ID>
+    <ID>ThrowsCount:AcademicGradesCoordinator.kt:AcademicGradesCoordinator$internal fun refresh</ID>
+    <ID>ThrowsCount:AcademicRepository.kt:DefaultAcademicRepository$private suspend fun loadAllGrades: GradeBookSnapshot</ID>
+    <ID>ThrowsCount:AcademicViewModel.kt:AcademicViewModel$private fun refresh</ID>
+    <ID>ThrowsCount:BathDryerRepository.kt:BathDryerRepository$private suspend fun generate: BathDryer</ID>
+    <ID>ThrowsCount:BathDryerRepository.kt:BathDryerRepository$private suspend fun refresh: BathDryer</ID>
+    <ID>ThrowsCount:CampusHttpExecutor.kt:CampusHttpExecutor$internal suspend fun mailTransfer: ByteArray</ID>
+    <ID>ThrowsCount:CampusHttpExecutor.kt:CampusHttpExecutor$private suspend fun request: CampusResponse</ID>
+    <ID>ThrowsCount:CardApi.kt:CardApi$private suspend fun request: JsonObject</ID>
+    <ID>ThrowsCount:ComposeScreenshotVerifier.kt:ComposeScreenshotVerifier$fun assertMatchesSnapshot</ID>
+    <ID>ThrowsCount:MailTest.kt:MailFake$override suspend fun get: CampusResponse</ID>
+    <ID>ThrowsCount:MailViewModel.kt:MailViewModel$private suspend fun mutate</ID>
+    <ID>ThrowsCount:QiekjApiClient.kt:QiekjApiClient$private suspend fun form: JsonElement?</ID>
+    <ID>ThrowsCount:QzxyCloudClient.kt:QzxyCloudClient$private suspend fun request: JsonElement?</ID>
+    <ID>ThrowsCount:TraceintApiClient.kt:TraceintApiClient$private suspend fun request: String</ID>
+    <ID>TooGenericExceptionCaught:AcademicGradesCoordinator.kt:AcademicGradesCoordinator$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:AcademicViewModel.kt:AcademicViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:BathDryerRepository.kt:BathDryerRepository$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:BathRepository.kt:BathRepository$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:BathRepository.kt:BathRepository.Request$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:BathViewModel.kt:BathViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:CampusSessionDiagnostics.kt:CampusSessionMonitor$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:CardViewModel.kt:CardViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:DefaultBusRepository.kt:e: Exception</ID>
+    <ID>TooGenericExceptionCaught:DefaultCampusAuthRepository.kt:DefaultCampusAuthRepository$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:EmptyClassroomRepository.kt:DefaultEmptyClassroomRepository.Request$failure: Exception</ID>
+    <ID>TooGenericExceptionCaught:EmptyClassroomViewModel.kt:EmptyClassroomViewModel$failure: Exception</ID>
+    <ID>TooGenericExceptionCaught:GradeReleaseMonitor.kt:GradeReleaseMonitor$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:KableBleClient.kt:KableBleClient$failure: Throwable</ID>
+    <ID>TooGenericExceptionCaught:LibraryViewModel.kt:LibraryViewModel$failure: Exception</ID>
+    <ID>TooGenericExceptionCaught:LongYiXing.kt:LongYiXing$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:MailViewModel.kt:MailViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator$failure: Exception</ID>
+    <ID>TooGenericExceptionCaught:PangguaiRepository.kt:PangguaiRepository$failure: Exception</ID>
+    <ID>TooGenericExceptionCaught:ParcelViewModel.kt:ParcelViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:PortalContracts.kt:PortalViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:PublicConfigDataSource.kt:PublicConfigDataSource$failure: Exception</ID>
+    <ID>TooGenericExceptionCaught:QiekjApiClient.kt:failure: Exception</ID>
+    <ID>TooGenericExceptionCaught:TraceintApiClient.kt:TraceintApiClient$failure: Exception</ID>
+    <ID>TooGenericExceptionCaught:VolunteerContracts.kt:VolunteerViewModel$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:WasherOrders.kt:WasherOrders$error: Exception</ID>
+    <ID>TooGenericExceptionCaught:WaterSessionController.kt:WaterSessionController$e: Exception</ID>
+    <ID>TooGenericExceptionCaught:WaterSessionController.kt:WaterSessionController$failure: Exception</ID>
+    <ID>TooGenericExceptionThrown:CardScreenUiTest.kt:CardScreenUiTest.&lt;no name provided&gt;.&lt;no name provided&gt;$throw RuntimeException("WebStorage wipe error")</ID>
+    <ID>TooManyFunctions:AcademicAlarms.kt:AcademicAlarms</ID>
+    <ID>TooManyFunctions:AcademicCalendarBridge.kt:AcademicCalendarBridge</ID>
+    <ID>TooManyFunctions:AcademicGradesCoordinator.kt:AcademicGradesCoordinator</ID>
+    <ID>TooManyFunctions:AcademicRepository.kt:AcademicRepository</ID>
+    <ID>TooManyFunctions:AcademicRepository.kt:DefaultAcademicRepository : AcademicRepository</ID>
+    <ID>TooManyFunctions:AcademicViewModel.kt:AcademicViewModel : ViewModel</ID>
+    <ID>TooManyFunctions:AndroidCrashReporter.kt:AndroidCrashReporter : BreadcrumbSink</ID>
+    <ID>TooManyFunctions:AppContainer.kt:AppContainer</ID>
+    <ID>TooManyFunctions:CampusHttpExecutor.kt:CampusHttpExecutor</ID>
+    <ID>TooManyFunctions:CampusHub.kt:CampusHubViewModel : ViewModel</ID>
+    <ID>TooManyFunctions:CampusSessionClient.kt:DefaultCampusSessionClient : CampusSessionClient</ID>
+    <ID>TooManyFunctions:CardApi.kt:CardApi</ID>
+    <ID>TooManyFunctions:CardLaunchGuardViewModel.kt:CardLaunchGuardViewModel : ViewModel</ID>
+    <ID>TooManyFunctions:CardParsing.kt:com.ujsbox.feature.card.CardParsing.kt</ID>
+    <ID>TooManyFunctions:CardViewModel.kt:CardViewModel : ViewModel</ID>
+    <ID>TooManyFunctions:CardWebIsolation.kt:com.ujsbox.app.ui.card.CardWebIsolation.kt</ID>
+    <ID>TooManyFunctions:DefaultCampusAuthRepository.kt:DefaultCampusAuthRepository : CampusAuthRepository</ID>
+    <ID>TooManyFunctions:DiagnosticsSheet.kt:com.ujsbox.app.ui.DiagnosticsSheet.kt</ID>
+    <ID>TooManyFunctions:EmptyClassroomViewModel.kt:EmptyClassroomViewModel : ViewModel</ID>
+    <ID>TooManyFunctions:FeedbackStore.kt:FeedbackStore</ID>
+    <ID>TooManyFunctions:GradeGpaCalculator.kt:GradeGpaCalculator</ID>
+    <ID>TooManyFunctions:GradeReleaseMonitor.kt:GradeReleaseMonitor</ID>
+    <ID>TooManyFunctions:LibraryRepository.kt:LibraryRepository</ID>
+    <ID>TooManyFunctions:LibraryViewModel.kt:LibraryViewModel : ViewModel</ID>
+    <ID>TooManyFunctions:MailPreview.kt:SampleMailRepository : MailRepository</ID>
+    <ID>TooManyFunctions:MailProtocolParser.kt:MailProtocolParser</ID>
+    <ID>TooManyFunctions:MailRepository.kt:DefaultMailRepository : MailRepository</ID>
+    <ID>TooManyFunctions:MailViewModel.kt:MailViewModel : ViewModel</ID>
+    <ID>TooManyFunctions:PangguaiAlarms.kt:PangguaiAlarms</ID>
+    <ID>TooManyFunctions:PangguaiDeviceStore.kt:DefaultPangguaiDeviceStore : PangguaiDeviceStore</ID>
+    <ID>TooManyFunctions:PangguaiDeviceStore.kt:PangguaiDeviceStore</ID>
+    <ID>TooManyFunctions:PangguaiOrderCoordinator.kt:PangguaiOrderCoordinator</ID>
+    <ID>TooManyFunctions:PangguaiRepository.kt:PangguaiRepository</ID>
+    <ID>TooManyFunctions:ParcelAlarms.kt:ParcelAlarms</ID>
+    <ID>TooManyFunctions:ParcelMtopClient.kt:DefaultParcelMtopClient$Companion</ID>
+    <ID>TooManyFunctions:ParcelRepository.kt:ParcelRepository</ID>
+    <ID>TooManyFunctions:ParcelViewModel.kt:ParcelViewModel : ViewModel</ID>
+    <ID>TooManyFunctions:ParcelWebPolicy.kt:ParcelWebPolicy</ID>
+    <ID>TooManyFunctions:QiekjApiClient.kt:QiekjApiClient</ID>
+    <ID>TooManyFunctions:QuzhiWaterGateway.kt:QuzhiWaterGateway : WaterGateway</ID>
+    <ID>TooManyFunctions:QzxyCloudClient.kt:QuzhiAccountRepository</ID>
+    <ID>TooManyFunctions:RootNavigation.kt:RootNavigation</ID>
+    <ID>TooManyFunctions:SecureCookiesStorage.kt:SecureCookiesStorage : CookiesStorage</ID>
+    <ID>TooManyFunctions:TraceintParser.kt:TraceintParser</ID>
+    <ID>TooManyFunctions:UjsClassSchedule.kt:UjsClassSchedule</ID>
+    <ID>TooManyFunctions:VolunteerContracts.kt:VolunteerViewModel : ViewModel</ID>
+    <ID>TooManyFunctions:VolunteerScreen.kt:com.ujsbox.app.ui.VolunteerScreen.kt</ID>
+    <ID>TooManyFunctions:WasherOrders.kt:WasherOrders</ID>
+    <ID>TooManyFunctions:WaterBilling.kt:com.ujsbox.feature.quzhi.WaterBilling.kt</ID>
+    <ID>TooManyFunctions:WaterSessionController.kt:WaterSessionController</ID>
+    <ID>TooManyFunctions:ZfAcademicParser.kt:ZfAcademicParser</ID>
+    <ID>TopLevelPropertyNaming:BathIntegrationTest.kt:private const val other = "10000000001"</ID>
+    <ID>TopLevelPropertyNaming:BathIntegrationTest.kt:private const val phone = "10000000000"</ID>
+    <ID>TopLevelPropertyNaming:BathIntegrationTest.kt:private const val primary = "02468001"</ID>
+    <ID>TopLevelPropertyNaming:DefaultBusRepository.kt:private const val autoStopKey = "auto_boarding_stop.v1"</ID>
+    <ID>TopLevelPropertyNaming:DefaultBusRepository.kt:private const val customKey = "custom_campus_catalog.v1"</ID>
+    <ID>TopLevelPropertyNaming:WaterBillingTest.kt:private const val account = "fixture-account"</ID>
+    <ID>TopLevelPropertyNaming:WaterBillingTest.kt:private const val device = "fixture-serial"</ID>
+    <ID>TopLevelPropertyNaming:WaterBillingTest.kt:private const val ended = "2026-02-01 00:00:13"</ID>
+    <ID>TopLevelPropertyNaming:WaterBillingTest.kt:private const val idle = """{"orderNo":null,"isOwner":true}"""</ID>
+    <ID>TopLevelPropertyNaming:WaterBillingTest.kt:private const val other = "98765432109876543211"</ID>
+    <ID>TopLevelPropertyNaming:WaterBillingTest.kt:private const val receipt = """{"orderNo":"$vendor","accountId":"$account","deviceSnCode":"$device","consumeDate":"20260131235954"}"""</ID>
+    <ID>TopLevelPropertyNaming:WaterBillingTest.kt:private const val running = """{"orderNo":"$vendor","snCode":"$device","isOwner":true,"consumeMoney":40}"""</ID>
+    <ID>TopLevelPropertyNaming:WaterBillingTest.kt:private const val started = "2026-01-31 23:59:54"</ID>
+    <ID>TopLevelPropertyNaming:WaterBillingTest.kt:private const val vendor = "98765432109876543210"</ID>
+  </CurrentIssues>
+</SmellBaseline>

@@ -1,0 +1,13 @@
+complexity:
+  LongMethod:
+    allowedLines: 120
+  LongParameterList:
+    allowedFunctionParameters: 10
+    allowedConstructorParameters: 15
+style:
+  MagicNumber:
+    active: false
+  MaxLineLength:
+    maxLineLength: 180
+  WildcardImport:
+    active: false
