@@ -16,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.edit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.AndroidCrashReporter
 import com.ujsbox.app.BuildConfig
@@ -42,6 +43,11 @@ internal data class AcademicDeepLinkTarget(
     val openReauth: Boolean = false,
 )
 
+internal data class CardDeepLinkTarget(
+    val section: com.ujsbox.feature.card.CardSection? = null,
+    val openPaymentCode: Boolean = false,
+)
+
 private const val DEV_PREFS_NAME = "ujs_dev_prefs"
 // Only Debug inherits the old developer switch. An upgrade must not opt Release into diagnostics.
 private val panelVisibilityKey = if (BuildConfig.DEBUG) "developer_mode_enabled" else "diagnostics_entry_enabled"
@@ -54,8 +60,11 @@ internal fun UjsBoxRootScreen(
     initialRouteHost: String? = null,
     academicDeepLink: AcademicDeepLinkTarget? = null,
     feedbackDeepLinkId: String? = null,
+    cardDeepLink: CardDeepLinkTarget? = null,
     routeNonce: Int = 0,
     tabs: List<RootTab> = rootTabs,
+    dynamicColorEnabled: Boolean = true,
+    onSetDynamicColor: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val devPrefs = remember(context) {
@@ -96,11 +105,11 @@ internal fun UjsBoxRootScreen(
 
     fun setPanelVisible(enabled: Boolean) {
         developerModeEnabled = enabled
-        devPrefs.edit().putBoolean(panelVisibilityKey, enabled).apply()
+        devPrefs.edit { putBoolean(panelVisibilityKey, enabled) }
         showDevSheet = enabled
     }
 
-    LaunchedEffect(initialRouteHost, academicDeepLink, feedbackDeepLinkId, routeNonce) {
+    LaunchedEffect(initialRouteHost, academicDeepLink, feedbackDeepLinkId, cardDeepLink, routeNonce) {
         if (initialRouteHost == "scan") {
             showDevSheet = false
             showAuthSheet = false
@@ -120,8 +129,15 @@ internal fun UjsBoxRootScreen(
             } else {
                 feedbackVm.onEvent(FeedbackUiEvent.CloseDetail)
             }
+        } else if (route.page == ServicePage.CARD && cardDeepLink != null) {
+            val cardVm = models.viewModel<com.ujsbox.feature.card.CardViewModel>()
+            cardDeepLink.section?.let { cardVm.onEvent(com.ujsbox.feature.card.CardUiEvent.SelectSection(it)) }
+            if (cardDeepLink.openPaymentCode) {
+                navigation.openCardPaymentCode(access.canViewRecords)
+            }
+            showAuthSheet = false
         } else if (route.tab.id == ACADEMIC_TAB_ID && academicDeepLink != null) {
-            navigation.openAcademic(academicDeepLink.tab)
+            navigation.openAcademic(academicDeepLink.tab, access.canViewRecords)
             showAuthSheet = academicDeepLink.openReauth
             if (academicDeepLink.tab == AcademicTab.GRADES && academicDeepLink.focusHighlight) {
                 val academicVm = models.viewModel<AcademicViewModel>()
@@ -154,8 +170,20 @@ internal fun UjsBoxRootScreen(
         } else {
             tabState.SaveableStateProvider(selectedTab.id) {
                 val scope = RootTabScope(
-                    models, access, navigation, onLogin,
+                    models = models,
+                    access = access,
+                    navigation = navigation,
+                    onLogin = onLogin,
                     onDiagnostics = if (developerModeEnabled) ({ showDevSheet = true }) else null,
+                    dynamicColorEnabled = dynamicColorEnabled,
+                    onSetDynamicColor = onSetDynamicColor,
+                    onClearCaches = {
+                        models.clearNonEssentialCaches()
+                        context.getSharedPreferences(
+                            "${com.ujsbox.core.storage.StorageNamespace.BUS.name}.maplibre",
+                            Context.MODE_PRIVATE,
+                        ).edit { clear() }
+                    },
                 )
                 selectedTab.content(scope)
             }
@@ -197,8 +225,7 @@ internal fun UjsBoxRootScreen(
             },
             onImport = { nicknameOverride ->
                 scanPresentation = null
-                navigation.closePage(access.canViewRecords)
-                navigation.openAcademic(AcademicTab.TIMETABLE)
+                navigation.openAcademic(AcademicTab.TIMETABLE, access.canViewRecords)
                 pendingTimetableImport = presentation.route.rawContent to nicknameOverride
             },
             onDismiss = { scanPresentation = null },

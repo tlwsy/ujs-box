@@ -6,6 +6,7 @@ struct ServicesHubView: View {
     @Environment(DashboardSnapshot.self) private var dashboard
     @Environment(\.dynamicTypeSize) private var typeSize
     let hub: CampusHubState?
+    var onLogin: (() -> Void)? = nil
 
     var body: some View {
         ScrollView {
@@ -22,11 +23,29 @@ struct ServicesHubView: View {
                             ServiceShortcuts(services: hub.pinned, pinned: hub.pinned)
                         }
                     }
-                    if hub.groups.isEmpty {
+                    if !hub.query.isEmpty && !hub.quickActions.isEmpty {
+                        VStack(alignment: .leading, spacing: UjsSpacing.md) {
+                            sectionTitle("直达功能")
+                            VStack(spacing: 0) {
+                                ForEach(Array(hub.quickActions.enumerated()), id: \.element.id) { index, action in
+                                    if index > 0 { Divider() }
+                                    Button {
+                                        session.openQuickAction(action.target)
+                                    } label: {
+                                        quickActionRow(action)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, UjsSpacing.lg)
+                            .background(.background, in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
+                        }
+                    }
+                    if hub.groups.isEmpty && hub.quickActions.isEmpty {
                         UjsEmptyStateView(
                             systemImage: "magnifyingglass",
-                            title: "没有找到服务",
-                            description: "请尝试其他名称，或清除搜索查看全部服务。",
+                            title: "没有找到服务或功能",
+                            description: "试试搜索“电费”“付款码”“成绩”或“控水”。",
                             actionTitle: "清除搜索"
                         ) {
                             session.campusHubViewModel.search(query: "")
@@ -60,7 +79,7 @@ struct ServicesHubView: View {
         .searchable(text: Binding(
             get: { hub?.query ?? "" },
             set: { session.campusHubViewModel.search(query: $0) }
-        ), placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索邮箱、志愿、控水、教务等服务")
+        ), placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索服务或功能（如电费、付款码、成绩）")
         .refreshable { await refreshServices() }
     }
 
@@ -96,7 +115,7 @@ struct ServicesHubView: View {
             }
             if !web.isEmpty {
                 VStack(spacing: 0) {
-                    PortalStatusView()
+                    PortalStatusView(onLogin: onLogin)
                     ForEach(web, id: \.key) { service in
                         if service.key != web.first?.key { Divider() }
                         let isPinned = pinned.contains { $0.key == service.key }
@@ -155,6 +174,49 @@ struct ServicesHubView: View {
 
     private var pinIndicator: some View {
         Image(systemName: "pin.fill").font(.caption).foregroundStyle(.tint)
+    }
+
+    private func quickActionRow(_ action: CampusQuickAction) -> some View {
+        HStack(spacing: UjsSpacing.md) {
+            Image(systemName: action.target.hubSymbol)
+                .foregroundStyle(.tint)
+                .frame(width: UjsSpacing.xxl)
+            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                Text(action.title).font(.body)
+                Text(action.subtitle).font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.forward")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .frame(minHeight: UjsTouchTarget.minimum)
+        .padding(.vertical, UjsSpacing.sm)
+        .contentShape(Rectangle())
+    }
+}
+
+private extension CampusActionTarget {
+    var hubSymbol: String {
+        switch self {
+        case .scan: return "qrcode.viewfinder"
+        case .cardPaymentCode: return "qrcode"
+        case .cardElectricity: return "bolt.fill"
+        case .cardBills: return "creditcard"
+        case .parcelIdentityCode: return "qrcode"
+        case .parcelPickupCodes: return "shippingbox"
+        case .academicTimetable, .academicExams: return "calendar"
+        case .academicGrades: return "graduationcap"
+        case .waterControl: return "drop"
+        case .bathCode: return "shower"
+        case .laundryReminder: return "washer"
+        case .studyClassroom: return "studentdesk"
+        case .busMap: return "bus"
+        case .mailInbox: return "envelope"
+        case .volunteerHours: return "heart"
+        case .accountCenter: return "person.crop.circle"
+        case .settings: return "slider.horizontal.3"
+        }
     }
 }
 

@@ -5,9 +5,11 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -64,6 +66,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -118,10 +122,20 @@ fun QrScannerDialog(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasRequestedPermission by remember { mutableStateOf(false) }
     var cameraUnavailable by remember { mutableStateOf(false) }
     var hasFlashUnit by remember { mutableStateOf(false) }
     var torchEnabled by remember { mutableStateOf(false) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted != hasCameraPermission) {
+            hasCameraPermission = granted
+            if (granted) cameraUnavailable = false
+        }
+    }
 
     val deliverScanOnce: (String) -> Unit = { raw ->
         val cleaned = raw.trim()
@@ -133,6 +147,7 @@ fun QrScannerDialog(
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        hasRequestedPermission = true
         hasCameraPermission = granted
         statusNotice = null
     }
@@ -243,8 +258,18 @@ fun QrScannerDialog(
                 } else {
                     ScannerFallbackCard(
                         hasCameraPermission = hasCameraPermission,
+                        hasRequestedPermission = hasRequestedPermission,
                         cameraUnavailable = cameraUnavailable,
                         onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                        onOpenSettings = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = Uri.fromParts("package", context.packageName, null)
+                                    },
+                                )
+                            }
+                        },
                         onPickImage = launchGalleryPicker,
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -340,8 +365,10 @@ fun QrScannerDialog(
 @Composable
 private fun ScannerFallbackCard(
     hasCameraPermission: Boolean,
+    hasRequestedPermission: Boolean,
     cameraUnavailable: Boolean,
     onRequestPermission: () -> Unit,
+    onOpenSettings: () -> Unit,
     onPickImage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -377,13 +404,13 @@ private fun ScannerFallbackCard(
             }
             if (!hasCameraPermission && !cameraUnavailable) {
                 OutlinedButton(
-                    onClick = onRequestPermission,
+                    onClick = if (hasRequestedPermission) onOpenSettings else onRequestPermission,
                     shape = UjsRadius.capsuleShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = UjsTouchTarget.minimum),
                 ) {
-                    Text("开启相机")
+                    Text(if (hasRequestedPermission) "前往系统设置" else "开启相机")
                 }
             }
         }

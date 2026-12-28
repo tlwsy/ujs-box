@@ -1,33 +1,44 @@
 package com.ujsbox.app
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.core.content.edit
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.ujsbox.app.design.UjsBoxTheme
 import com.ujsbox.app.ui.AcademicDeepLinkTarget
+import com.ujsbox.app.ui.CardDeepLinkTarget
 import com.ujsbox.app.ui.RootModels
 import com.ujsbox.app.ui.UjsBoxRootScreen
+import com.ujsbox.app.ui.settings.ANDROID_UX_PREFS_NAME
+import com.ujsbox.app.ui.settings.KEY_DYNAMIC_COLOR
 import com.ujsbox.app.widget.ExamCountdownWidgetStore
 import com.ujsbox.app.widget.ParcelWidgetStore
 import com.ujsbox.app.widget.TimetableWidgetStore
 import com.ujsbox.feature.academic.AcademicTab
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.card.CardSection
 import com.ujsbox.feature.feedback.FeedbackUiEvent
 import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelTab
 import com.ujsbox.feature.parcel.ParcelUiEvent
 import com.ujsbox.feature.parcel.ParcelViewModel
+import com.ujsbox.feature.portal.AppAppearanceMode
+import com.ujsbox.feature.portal.AppUxPreferencesViewModel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -36,6 +47,7 @@ class MainActivity : ComponentActivity() {
     private var deepLinkParcelTab by mutableStateOf<ParcelTab?>(null)
     private var deepLinkAcademic by mutableStateOf<AcademicDeepLinkTarget?>(null)
     private var deepLinkFeedbackId by mutableStateOf<String?>(null)
+    private var deepLinkCard by mutableStateOf<CardDeepLinkTarget?>(null)
     private var deepLinkNonce by mutableIntStateOf(0)
     private var parcelViewModelRef: ParcelViewModel? = null
     private var unregisterFeedbackNetworkCallback: (() -> Unit)? = null
@@ -144,14 +156,31 @@ class MainActivity : ComponentActivity() {
         })
 
         setContent {
-            UjsBoxTheme {
+            val uxPrefsVm = models.viewModel<AppUxPreferencesViewModel>()
+            val uxState by uxPrefsVm.state.collectAsStateWithLifecycle()
+            val androidUxPrefs = remember { getSharedPreferences(ANDROID_UX_PREFS_NAME, Context.MODE_PRIVATE) }
+            var dynamicColorEnabled by remember {
+                mutableStateOf(androidUxPrefs.getBoolean(KEY_DYNAMIC_COLOR, true))
+            }
+            val darkTheme = when (uxState.appearanceMode) {
+                AppAppearanceMode.SYSTEM -> isSystemInDarkTheme()
+                AppAppearanceMode.LIGHT -> false
+                AppAppearanceMode.DARK -> true
+            }
+            UjsBoxTheme(darkTheme = darkTheme, dynamicColor = dynamicColorEnabled) {
                 UjsBoxRootScreen(
                     models = models,
                     crashReporter = app.crashReporter,
                     initialRouteHost = deepLinkHost,
                     academicDeepLink = deepLinkAcademic,
                     feedbackDeepLinkId = deepLinkFeedbackId,
+                    cardDeepLink = deepLinkCard,
                     routeNonce = deepLinkNonce,
+                    dynamicColorEnabled = dynamicColorEnabled,
+                    onSetDynamicColor = { enabled ->
+                        dynamicColorEnabled = enabled
+                        androidUxPrefs.edit { putBoolean(KEY_DYNAMIC_COLOR, enabled) }
+                    },
                 )
             }
         }
@@ -187,6 +216,18 @@ class MainActivity : ComponentActivity() {
                     deepLinkParcelTab = targetTab
                 }
             }
+        }
+        if (host == "card") {
+            val tab = when (data.getQueryParameter("tab")?.lowercase()) {
+                "electricity" -> CardSection.ELECTRICITY
+                "bills" -> CardSection.BILLS
+                "overview" -> CardSection.OVERVIEW
+                else -> null
+            }
+            val openPaycode = data.getQueryParameter("action")?.lowercase() in setOf("paycode", "code")
+            deepLinkCard = CardDeepLinkTarget(section = tab, openPaymentCode = openPaycode)
+        } else {
+            deepLinkCard = null
         }
         if (host == "academic" || host == "schedule") {
             val tab = when (data.getQueryParameter("tab")?.lowercase()) {

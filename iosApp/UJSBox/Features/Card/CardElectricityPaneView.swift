@@ -8,6 +8,7 @@ struct CardElectricityPaneView: View {
     let onOpenRecharge: (CardRechargeKind) -> Void
     let onOpenElectricityAlert: () -> Void
     let onFeedback: () -> Void
+    var onLogin: (() -> Void)? = nil
 
     var body: some View {
         let elec = content.electricity
@@ -113,8 +114,16 @@ struct CardElectricityPaneView: View {
                 .background(.background, in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
 
                 if let error = elec.error {
-                    UjsErrorStateView(error: error) {
-                        model.onEvent(event: CardUiEventRefreshElectricity.shared)
+                    let isAuth: Bool = {
+                        if case .authExpired = onEnum(of: error) { return onLogin != nil }
+                        return false
+                    }()
+                    UjsErrorStateView(error: error, retryLabel: isAuth ? "重新登录" : "重试") {
+                        if isAuth {
+                            onLogin?()
+                        } else {
+                            model.onEvent(event: CardUiEventRefreshElectricity.shared)
+                        }
                     }
                 }
 

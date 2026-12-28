@@ -116,6 +116,15 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         secureStorage, platformDependencies.cache, signals)
     fun makeCardViewModel() = CardViewModel(cardRepository)
     fun makeCampusHubViewModel() = CampusHubViewModel(cache)
+    fun makeAppUxPreferencesViewModel() = AppUxPreferencesViewModel(cache)
+    fun readAppUxPreferences(): AppUxPreferencesState = AppUxPreferencesStore.read(cache)
+    /** Clears only disposable non-credential caches (bus catalog, remote config, diagnostic logs).
+     *  Never touches credentials, user timetables, dashboard preferences, or unsettled water sessions. */
+    fun clearNonEssentialCaches() {
+        cache.clear(StorageNamespace.BUS)
+        cache.clear(StorageNamespace.REMOTE_CONFIG)
+        diagnosticLogStore.clear()
+    }
     val campusSessionClient: CampusSessionClient = featureSession(NetworkNamespace.ACADEMIC)
     private val academicRepository = DefaultAcademicRepository(campusSessionClient, platformDependencies.cache, diagnostics = diagnosticLogStore)
     val gradeReleaseMonitor = GradeReleaseMonitor(academicRepository, scope)

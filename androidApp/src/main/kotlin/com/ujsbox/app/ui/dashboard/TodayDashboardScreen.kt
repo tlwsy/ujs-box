@@ -21,6 +21,9 @@ import com.ujsbox.app.R
 import com.ujsbox.app.design.*
 import com.ujsbox.app.ui.ServiceShortcuts
 import com.ujsbox.app.ui.serviceBadges
+import com.ujsbox.app.ui.settings.OnboardingGuideSheet
+import com.ujsbox.app.ui.settings.TodayFirstRunCard
+import com.ujsbox.app.ui.settings.TodaySignedOutCard
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicUiState
 import com.ujsbox.feature.academic.AcademicViewModel
@@ -41,11 +44,13 @@ import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelTab
 import com.ujsbox.feature.parcel.ParcelUiEvent
 import com.ujsbox.feature.parcel.ParcelViewModel
+import com.ujsbox.feature.portal.AppUxPreferencesViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.CampusService
 import com.ujsbox.feature.portal.DashboardCard
 import com.ujsbox.feature.quzhi.BathUiEvent
 import com.ujsbox.feature.quzhi.BathViewModel
+import com.ujsbox.feature.quzhi.QuzhiAccountState
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.quzhi.WaterSessionUiState
 import com.ujsbox.feature.volunteer.VolunteerViewModel
@@ -80,16 +85,24 @@ internal fun TodayDashboardScreen(
     onOpen: (CampusService) -> Unit,
     onNative: (String) -> Unit,
     initialEditing: Boolean = false,
+    uxPrefs: AppUxPreferencesViewModel? = null,
+    onOpenExams: () -> Unit = onAcademic,
+    onOpenPaymentCode: () -> Unit = { onNative("card") },
+    onOpenScan: () -> Unit = {},
 ) {
     var editing by rememberSaveable(initialEditing) { mutableStateOf(initialEditing) }
+    var showGuideSheet by remember { mutableStateOf(false) }
     BackHandler(enabled = editing) { editing = false }
 
     val prefs by hub.state.collectAsStateWithLifecycle()
+    val uxState = uxPrefs?.state?.collectAsStateWithLifecycle()?.value
     val classes by academic.state.collectAsStateWithLifecycle()
+    val examSnapshot by academic.examWidgetSnapshot.collectAsStateWithLifecycle()
     val studyState by study.state.collectAsStateWithLifecycle()
     val hours by volunteer.state.collectAsStateWithLifecycle()
     val inbox by mail.state.collectAsStateWithLifecycle()
     val session by water.state.collectAsStateWithLifecycle()
+    val waterAccount by water.accountState.collectAsStateWithLifecycle()
     val devices by laundry.state.collectAsStateWithLifecycle()
     val laundryAuth by laundry.authState.collectAsStateWithLifecycle()
     val routes by bus.state.collectAsStateWithLifecycle()
@@ -279,15 +292,53 @@ internal fun TodayDashboardScreen(
             }
             if (offline) {
                 item(key = "offline") {
-                    TextButton(onClick = onReconnect, modifier = Modifier.fillMaxWidth().heightIn(min = UjsTouchTarget.minimum)) {
-                        Text("正在显示离线缓存 · 重新连接")
+                    Surface(
+                        onClick = onReconnect,
+                        shape = UjsRadius.cardShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = UjsTouchTarget.minimum),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_warning),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(UjsSpacing.xl),
+                            )
+                            Text(
+                                text = "当前离线 · 展示本机缓存数据",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "重新连接",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 }
             } else if (!signedIn) {
                 item(key = "login") {
-                    DashboardCardView("江苏大学统一身份认证", R.drawable.ic_person, onLogin) {
-                        Text("登录后同步课表、志愿时长和校园邮件。")
-                        Text("去登录", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                    if (uxState != null && !uxState.onboardingDismissed) {
+                        TodayFirstRunCard(
+                            onLogin = onLogin,
+                            onOpenGuide = { showGuideSheet = true },
+                            onSkip = { uxPrefs.dismissOnboarding() },
+                            onOpenScan = onOpenScan,
+                            onOpenNative = onNative,
+                        )
+                    } else {
+                        TodaySignedOutCard(
+                            onLogin = onLogin,
+                            onOpenGuide = { showGuideSheet = true },
+                            onOpenScan = onOpenScan,
+                            onOpenNative = onNative,
+                        )
                     }
                 }
             }
@@ -320,10 +371,27 @@ internal fun TodayDashboardScreen(
                         StudyOverview(study, todayDate, dashboardCard.density, enterEditMode, onLogin) { onNative("study") }
                     }
                     "academic" -> item(key = dashboardCard.key) {
-                        CourseOverview(classes, now.toEpochSecond(), academic, dashboardCard.density, enterEditMode, onLogin, onAcademic)
+                        CourseOverview(
+                            state = classes,
+                            now = now.toEpochSecond(),
+                            viewModel = academic,
+                            density = dashboardCard.density,
+                            onLongClick = enterEditMode,
+                            onLogin = onLogin,
+                            onOpen = onAcademic,
+                            examSnapshot = examSnapshot,
+                            onOpenExams = onOpenExams,
+                        )
                     }
                     "card" -> item(key = dashboardCard.key) {
-                        CardOverview(card, dashboardCard.density, enterEditMode, onLogin) { onNative("card") }
+                        CardOverview(
+                            viewModel = card,
+                            density = dashboardCard.density,
+                            onLongClick = enterEditMode,
+                            onLogin = onLogin,
+                            onOpen = { onNative("card") },
+                            onOpenPaymentCode = onOpenPaymentCode,
+                        )
                     }
                     in metricKeys -> {
                         if (visibleCards.getOrNull(index - 1)?.key in metricKeys) return@forEachIndexed
@@ -352,6 +420,37 @@ internal fun TodayDashboardScreen(
                 }
             }
         }
+    }
+
+    if (showGuideSheet) {
+        val waterStatus = when (waterAccount) {
+            is QuzhiAccountState.SignedIn -> "已登录"
+            is QuzhiAccountState.SmsCodeSent -> "待验证"
+            is QuzhiAccountState.Error -> "需检查"
+            QuzhiAccountState.SignedOut -> "未登录"
+        }
+        val laundryStatus = when (laundryAuth) {
+            PangguaiAuthState.SignedIn -> "已登录"
+            PangguaiAuthState.CodeSent -> "待验证"
+            is PangguaiAuthState.Error -> "需检查"
+            PangguaiAuthState.SignedOut -> "未登录"
+        }
+        val parcelStatus = when {
+            parcelHeadline.pendingCount > 0 -> "${parcelHeadline.pendingCount} 件待取"
+            parcelHeadline.inTransitCount > 0 -> "${parcelHeadline.inTransitCount} 件在途"
+            else -> "独立授权"
+        }
+        OnboardingGuideSheet(
+            campusStatus = if (signedIn) "已连接" else if (offline) "离线缓存" else "未登录",
+            campusSignedIn = signedIn,
+            waterStatus = waterStatus,
+            laundryStatus = laundryStatus,
+            parcelStatus = parcelStatus,
+            onLoginCampus = onLogin,
+            onOpenService = onNative,
+            onSkip = { uxPrefs?.dismissOnboarding() },
+            onDismiss = { showGuideSheet = false },
+        )
     }
 }
 

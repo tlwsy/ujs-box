@@ -34,6 +34,7 @@ import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.app.design.toReadableMessage
+import com.ujsbox.core.common.DomainError
 import com.ujsbox.feature.card.BillDirectionFilter
 import com.ujsbox.feature.card.CardBill
 import com.ujsbox.feature.card.CardUiEvent
@@ -44,6 +45,7 @@ import java.time.YearMonth
 internal fun BillsTabContent(
     state: CardUiState.Content,
     onEvent: (CardUiEvent) -> Unit,
+    onLogin: () -> Unit = {},
 ) {
     val semantic = LocalUjsSemanticColors.current
     val recentMonths = remember {
@@ -101,10 +103,16 @@ internal fun BillsTabContent(
         if (state.billsLoading && state.bills.isEmpty()) {
             item(key = "bills-loading") { UjsLoadingSkeleton(itemCount = 3) }
         } else if (state.billsError != null && state.bills.isEmpty()) {
+            val err = state.billsError!!
+            val isAuth = err is DomainError.AuthExpired
             item(key = "bills-error") {
                 UjsErrorStateView(
-                    error = state.billsError!!,
-                    onRetry = { onEvent(CardUiEvent.SetBillFilter(state.billFilter, state.billMonth)) },
+                    error = err,
+                    retryLabel = if (isAuth) "重新登录" else "重试",
+                    onRetry = {
+                        if (isAuth) onLogin()
+                        else onEvent(CardUiEvent.SetBillFilter(state.billFilter, state.billMonth))
+                    },
                 )
             }
         } else if (state.bills.isEmpty()) {

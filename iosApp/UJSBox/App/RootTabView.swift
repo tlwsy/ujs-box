@@ -20,6 +20,14 @@ struct RootTabView: View {
     @State private var offlineAccess = false
     @State private var privateScope: String?
     @State private var hubState: CampusHubState?
+    @State private var uxPrefsState: AppUxPreferencesState = AppUxPreferencesState(
+        onboardingDismissed: false,
+        appearanceMode: .system,
+        dndEnabled: false,
+        dndStartHour: 23,
+        dndEndHour: 7,
+        preferenceError: false
+    )
     @State private var showDiagnosticsSheet = false
     @State private var showAuthSheet = false
     @State private var scanPresentation: ScanPresentation?
@@ -38,6 +46,7 @@ struct RootTabView: View {
         @Bindable var bindableSession = session
         let context = RootTabContext(
             hub: hubState,
+            uxPrefs: uxPrefsState,
             hasLocalCampusScope: previousCacheScope != nil,
             autoSyncCourse: $autoSyncCourseLiveActivity,
             onLogin: { showAuthSheet = true },
@@ -100,6 +109,13 @@ struct RootTabView: View {
                 hubState = next
             }
         }
+        .task {
+            for await next in session.appUxPreferencesViewModel.state {
+                guard !Task.isCancelled else { return }
+                uxPrefsState = next
+            }
+        }
+        .preferredColorScheme(uxPrefsState.appearanceMode.preferredColorScheme)
         .onChange(of: busVisible, initial: true) { _, visible in
             session.busViewModel.onEvent(event: BusUiEventSetTrackingVisible(visible: visible))
         }

@@ -15,6 +15,7 @@ private struct PortalLaunchItem: Identifiable {
 /// Portal failures belong to the web entries, never the native service directory.
 struct PortalStatusView: View {
     @Environment(UjsSession.self) private var session
+    var onLogin: (() -> Void)? = nil
     @State private var uiState: PortalUiState?
 
     var body: some View {
@@ -44,8 +45,16 @@ struct PortalStatusView: View {
                         #endif
                     }
                 case .error(let err):
-                    UjsErrorStateView(error: err.error) {
-                        session.portalViewModel.onEvent(event: PortalUiEventRefresh.shared)
+                    let isAuth: Bool = {
+                        if case .authExpired = onEnum(of: err.error) { return onLogin != nil }
+                        return false
+                    }()
+                    UjsErrorStateView(error: err.error, retryLabel: isAuth ? "重新登录" : "重试") {
+                        if isAuth {
+                            onLogin?()
+                        } else {
+                            session.portalViewModel.onEvent(event: PortalUiEventRefresh.shared)
+                        }
                     }
                 case .vpnConflict(let conflict):
                     UjsVpnConflictStateView(

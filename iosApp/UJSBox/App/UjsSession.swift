@@ -26,6 +26,7 @@ final class UjsSession {
     var showUnifiedScanner: Bool = false
     var pendingLoginPromptService: ServiceRoute?
     var pendingReauthFromDeepLink: Bool = false
+    var pendingCardPaymentCode: Bool = false
     var visibleService: ServiceRoute? { paths[selectedTab]?.last }
     @ObservationIgnored var registeredTabs: [RootTabRegistration]
 
@@ -43,6 +44,7 @@ final class UjsSession {
     let emptyClassroomViewModel: EmptyClassroomViewModel
     let portalViewModel: PortalViewModel
     let campusHubViewModel: CampusHubViewModel
+    let appUxPreferencesViewModel: AppUxPreferencesViewModel
     let volunteerViewModel: VolunteerViewModel
     let mailViewModel: MailViewModel
     let pangguaiViewModel: PangguaiViewModel
@@ -109,6 +111,7 @@ final class UjsSession {
         self.emptyClassroomViewModel = useFixtures ? EmptyClassroomViewModel() : appContainer.makeEmptyClassroomViewModel()
         self.portalViewModel = appContainer.makePortalViewModel()
         self.campusHubViewModel = appContainer.makeCampusHubViewModel()
+        self.appUxPreferencesViewModel = appContainer.makeAppUxPreferencesViewModel()
         self.volunteerViewModel = appContainer.makeVolunteerViewModel()
         self.mailViewModel = appContainer.makeMailViewModel()
         self.pangguaiViewModel = useFixtures
@@ -197,12 +200,98 @@ final class UjsSession {
                     parcelViewModel.onEvent(event: ParcelUiEventSelectTab(tab: .pickupCodes))
                 }
             }
+            if route == .card,
+               let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                let queryItems = components.queryItems ?? []
+                let tabParam = queryItems.first(where: { $0.name == "tab" })?.value?.lowercased()
+                let actionParam = queryItems.first(where: { $0.name == "action" })?.value?.lowercased()
+                let openPaycode = actionParam == "paycode" || actionParam == "code"
+                if openPaycode {
+                    cardViewModel.onEvent(event: CardUiEventSelectSection(section: .overview))
+                } else if tabParam == "electricity" {
+                    cardViewModel.onEvent(event: CardUiEventSelectSection(section: .electricity))
+                } else if tabParam == "bills" {
+                    cardViewModel.onEvent(event: CardUiEventSelectSection(section: .bills))
+                } else if tabParam == "overview" {
+                    cardViewModel.onEvent(event: CardUiEventSelectSection(section: .overview))
+                }
+                open(.services, route: .card, in: activeTabs)
+                if openPaycode {
+                    pendingCardPaymentCode = true
+                }
+                return
+            }
             open(.services, route: route, in: activeTabs)
         }
     }
 
     func openUnifiedScanner() {
         showUnifiedScanner = true
+    }
+
+    func openCardPaymentCode() {
+        cardViewModel.onEvent(event: CardUiEventSelectSection(section: .overview))
+        cleanupBeforeNavigating(to: selectedTab, route: .card)
+        pendingCardPaymentCode = true
+        paths[selectedTab] = [.card]
+    }
+
+    func openQuickAction(_ target: CampusActionTarget) {
+        switch target {
+        case .scan:
+            openUnifiedScanner()
+        case .cardPaymentCode:
+            openCardPaymentCode()
+        case .cardElectricity:
+            cardViewModel.onEvent(event: CardUiEventSelectSection(section: .electricity))
+            cleanupBeforeNavigating(to: selectedTab, route: .card)
+            paths[selectedTab] = [.card]
+        case .cardBills:
+            cardViewModel.onEvent(event: CardUiEventSelectSection(section: .bills))
+            cleanupBeforeNavigating(to: selectedTab, route: .card)
+            paths[selectedTab] = [.card]
+        case .parcelIdentityCode:
+            parcelViewModel.onEvent(event: ParcelUiEventSelectTab(tab: .identityCode))
+            cleanupBeforeNavigating(to: selectedTab, route: .parcel)
+            paths[selectedTab] = [.parcel]
+        case .parcelPickupCodes:
+            parcelViewModel.onEvent(event: ParcelUiEventSelectTab(tab: .pickupCodes))
+            cleanupBeforeNavigating(to: selectedTab, route: .parcel)
+            paths[selectedTab] = [.parcel]
+        case .academicTimetable:
+            open(.academic)
+            academicViewModel.onEvent(event: AcademicUiEventSelectTab(tab: .timetable))
+            academicViewModel.onEvent(event: AcademicUiEventJumpToToday.shared)
+        case .academicGrades:
+            open(.academic)
+            academicViewModel.onEvent(event: AcademicUiEventSelectTab(tab: .grades))
+        case .academicExams:
+            open(.academic)
+            academicViewModel.onEvent(event: AcademicUiEventSelectTab(tab: .exams))
+        case .waterControl:
+            cleanupBeforeNavigating(to: selectedTab, route: .water)
+            paths[selectedTab] = [.water]
+        case .bathCode:
+            cleanupBeforeNavigating(to: selectedTab, route: .bath)
+            paths[selectedTab] = [.bath]
+        case .laundryReminder:
+            cleanupBeforeNavigating(to: selectedTab, route: .laundry)
+            paths[selectedTab] = [.laundry]
+        case .studyClassroom:
+            cleanupBeforeNavigating(to: selectedTab, route: .study)
+            paths[selectedTab] = [.study]
+        case .busMap:
+            cleanupBeforeNavigating(to: selectedTab, route: .bus)
+            paths[selectedTab] = [.bus]
+        case .mailInbox:
+            cleanupBeforeNavigating(to: selectedTab, route: .mail)
+            paths[selectedTab] = [.mail]
+        case .volunteerHours:
+            cleanupBeforeNavigating(to: selectedTab, route: .volunteer)
+            paths[selectedTab] = [.volunteer]
+        case .accountCenter, .settings:
+            open(.me)
+        }
     }
 
     func openServiceFromScan(_ route: ServiceRoute, needsLoginPrompt: Bool) {
@@ -226,6 +315,7 @@ final class UjsSession {
         requestedScanner = nil
         showUnifiedScanner = false
         pendingLoginPromptService = nil
+        pendingCardPaymentCode = false
         portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
         let leavingBath = (paths[tab]?.contains(.bath) == true || visibleService == .bath) && route != .bath
         if route != .card {

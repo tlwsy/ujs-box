@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct RootTabContext {
     let hub: CampusHubState?
+    let uxPrefs: AppUxPreferencesState
     let hasLocalCampusScope: Bool
     let autoSyncCourse: Binding<Bool>
     let onLogin: () -> Void
@@ -24,7 +25,7 @@ struct RootTabRegistration: Identifiable {
 
     static let all: [Self] = [
         Self(id: .today, title: "今日", symbol: "sun.max") { context in
-            AnyView(TodayDashboardView(hub: context.hub, onLogin: context.onLogin))
+            AnyView(TodayDashboardView(hub: context.hub, uxPrefs: context.uxPrefs, onLogin: context.onLogin))
         },
         Self(
             id: .academic, title: "课表", symbol: "calendar", aliases: ["schedule"],
@@ -43,11 +44,12 @@ struct RootTabRegistration: Identifiable {
                 if route == nil { session.campusHubViewModel.search(query: "") }
             }
         ) { context in
-            AnyView(ServicesHubView(hub: context.hub))
+            AnyView(ServicesHubView(hub: context.hub, onLogin: context.onLogin))
         },
         Self(id: .me, title: "我的", symbol: "person.crop.circle", showsDiagnostics: false) { context in
             AnyView(MeView(
                 hub: context.hub,
+                uxPrefs: context.uxPrefs,
                 autoSyncCourse: context.autoSyncCourse,
                 onLogin: context.onLogin,
                 onDiagnostics: context.onDiagnostics

@@ -62,6 +62,8 @@ internal fun CardScreen(
     viewModel: CardViewModel,
     onLogin: () -> Unit,
     modifier: Modifier = Modifier,
+    openPaymentCodeOnEntry: Boolean = false,
+    onPaymentCodeEntryConsumed: () -> Unit = {},
     launchGuard: CardLaunchGuardViewModel = remember { CardLaunchGuardViewModel() },
     isolationEngine: CardWebIsolationEngine = AndroidXProfileWebIsolationEngine,
 ) {
@@ -91,10 +93,25 @@ internal fun CardScreen(
         }
     }
 
+    val contentState = state as? CardUiState.Content
+    val paymentCodeReady = contentState != null &&
+        !contentState.isRefreshing &&
+        !contentState.isFromCache &&
+        !contentState.isBlocked
+    val paymentCodeUnavailable = contentState != null &&
+        !contentState.isRefreshing &&
+        (contentState.isFromCache || contentState.isBlocked)
+
     // Close modal state if the user leaves Content (sign-out, account switch, error, auth required).
-    LaunchedEffect(state is CardUiState.Content) {
+    LaunchedEffect(state is CardUiState.Content, openPaymentCodeOnEntry, paymentCodeReady, paymentCodeUnavailable) {
         if (state !is CardUiState.Content) {
             paymentCodeModalOpen = false
+        } else if (openPaymentCodeOnEntry && paymentCodeReady) {
+            onPaymentCodeEntryConsumed()
+            paymentCodeModalOpen = true
+            viewModel.onEvent(CardUiEvent.OpenPaymentCode)
+        } else if (openPaymentCodeOnEntry && paymentCodeUnavailable) {
+            onPaymentCodeEntryConsumed()
         }
     }
 
@@ -177,6 +194,7 @@ internal fun CardScreen(
                     },
                     onOpenBalanceAlertSettings = { showBalanceAlertDialog = true },
                     onOpenElectricityAlertSettings = { showElectricityAlertDialog = true },
+                    onLogin = onLogin,
                 )
 
                 val showPaymentCodeModal = paymentCodeModalOpen || current.paymentCode !is PaymentCodeUiState.Hidden
@@ -306,6 +324,7 @@ private fun CardContentBody(
     onEvent: (CardUiEvent) -> Unit,
     onOpenBalanceAlertSettings: () -> Unit,
     onOpenElectricityAlertSettings: () -> Unit,
+    onLogin: () -> Unit,
 ) {
     val semantic = LocalUjsSemanticColors.current
 
@@ -374,6 +393,7 @@ private fun CardContentBody(
                 CardSection.BILLS -> BillsTabContent(
                     state = state,
                     onEvent = onEvent,
+                    onLogin = onLogin,
                 )
 
                 CardSection.ELECTRICITY -> ElectricityTabContent(
@@ -383,6 +403,7 @@ private fun CardContentBody(
                     rechargeNotice = state.rechargeNotice,
                     onEvent = onEvent,
                     onOpenAlertSettings = onOpenElectricityAlertSettings,
+                    onLogin = onLogin,
                 )
             }
         }

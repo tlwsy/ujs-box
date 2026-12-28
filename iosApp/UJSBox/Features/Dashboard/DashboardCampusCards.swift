@@ -171,6 +171,43 @@ struct DashboardCourseCard: View {
                         course(content)
                     }
                     .buttonStyle(.plain)
+                    if let snapshot = dashboard.examSnapshot,
+                       let nextExam = ExamCountdownPresenter.shared.nextExam(
+                           snapshot: snapshot,
+                           nowEpochSeconds: Int64(Date().timeIntervalSince1970)
+                       ),
+                       !(content.todaySummary?.isExam == true &&
+                         content.todaySummary?.phase != .noClassToday &&
+                         content.todaySummary?.phase != .finished) {
+                        Divider()
+                        Button {
+                            session.open(.academic)
+                            session.academicViewModel.onEvent(event: AcademicUiEventSelectTab(tab: .exams))
+                        } label: {
+                            HStack(spacing: UjsSpacing.sm) {
+                                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                                    Text("下一场考试 · \(nextExam.countdownText)")
+                                        .font(.caption)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                    let examMeta = [
+                                        nextExam.exam.courseName.isEmpty ? nil : nextExam.exam.courseName,
+                                        nextExam.exam.location.isEmpty ? nil : nextExam.exam.location,
+                                    ].compactMap { $0 }.joined(separator: " · ")
+                                    Text(examMeta)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.forward")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(minHeight: UjsTouchTarget.minimum)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                     if content.needsReauth {
                         Button(action: onLogin) { Text("重新登录").frame(minHeight: UjsTouchTarget.minimum) }
                     }
@@ -261,7 +298,11 @@ struct DashboardCourseCard: View {
                 Text("暂无今日日程").foregroundStyle(.secondary)
             }
             if content.isRefreshing { Text("正在同步课表…").font(.caption) }
-            else if content.isOfflineCached { Text("离线课表").font(.caption).foregroundStyle(.secondary) }
+            else if content.isOfflineCached {
+                let synced = ujsFormatCacheFreshness(content.cachedAtEpochMillis?.int64Value)
+                let label = ["离线课表", synced].compactMap { $0 }.joined(separator: " · ")
+                Text(label).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
             if let notice = content.inlineNotice, !notice.isEmpty {
                 Text(notice).font(.footnote).foregroundStyle(.secondary)
             }
@@ -443,10 +484,19 @@ struct DashboardCardOverview: View {
                             .foregroundStyle(.secondary)
                     }
                     if let headline = dashboard.card, headline.available {
+                        let lastSyncedMillis: Int64? = {
+                            if let state = dashboard.cardState, case .content(let value) = onEnum(of: state) {
+                                return value.lastSyncedEpochMillis?.int64Value
+                            }
+                            return nil
+                        }()
                         Text(headline.balanceFen.map { "¥ \(cardFormatYuan($0.int64Value))" } ?? "—")
                             .font(.title2.bold())
                             .monospacedDigit()
                             .privacySensitive()
+                        let cacheTag: String? = headline.fromCache
+                            ? ["离线缓存", ujsFormatCacheFreshness(lastSyncedMillis)].compactMap { $0 }.joined(separator: " · ")
+                            : nil
                         let details = [
                             headline.isLowBalance ? "余额偏低" : nil,
                             (density == .detailed || headline.isLowElectricity)
@@ -455,7 +505,7 @@ struct DashboardCardOverview: View {
                                     return "\(dorm) \(cardFormatKwh(kwh.doubleValue)) kWh" + (headline.isLowElectricity ? " · 偏低" : "")
                                 }
                                 : nil,
-                            headline.fromCache ? "离线缓存" : nil
+                            cacheTag
                         ].compactMap { $0 }.joined(separator: " · ")
                         if !details.isEmpty {
                             Text(details)
@@ -490,6 +540,16 @@ struct DashboardCardOverview: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            if dashboard.card?.available == true {
+                Button {
+                    session.openCardPaymentCode()
+                } label: {
+                    Label("付款码", systemImage: "qrcode")
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                }
+                .ujsGlassButton(prominent: false)
+            }
 
             if let state = dashboard.cardState {
                 switch onEnum(of: state) {
