@@ -119,6 +119,16 @@ internal object GradeWatchBridge {
         }
     }
 
+    fun cancelSchedule(context: Context) {
+        val appContext = context.applicationContext
+        val scheduler = appContext.getSystemService(JobScheduler::class.java)
+        scheduler?.cancel(GRADE_WATCH_JOB_ID)
+        appContext.getSharedPreferences(GRADE_WATCH_SCHEDULER_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+    }
+
     fun clearDeliveredNotifications(context: Context) {
         val manager = context.applicationContext.getSystemService(NotificationManager::class.java) ?: return
         runCatching {

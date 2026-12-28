@@ -39,7 +39,19 @@ class NamespacedCacheStore(private val driver: SqlDriver) {
     fun close() { driver.close() }
     private val queries = UjsBoxCache(driver).ujsBoxCacheQueries
     fun read(namespace: StorageNamespace, key: String): String? = queries.selectByKey(namespace.name, key).executeAsOneOrNull()
-    fun write(namespace: StorageNamespace, key: String, value: String) = queries.upsertEntry(namespace.name, key, value)
+    private val retired = MutableStateFlow(false)
+    fun write(namespace: StorageNamespace, key: String, value: String) = transaction {
+        check(!retired.value) { "Cache retired after data wipe" }
+        queries.upsertEntry(namespace.name, key, value)
+    }
+
+    /** After a full wipe, stale view models must never repopulate the database. */
+    @OptIn(kotlin.experimental.ExperimentalObjCRefinement::class)
+    @kotlin.native.HiddenFromObjC
+    fun retireAndClear() {
+        retired.value = true
+        transaction { StorageNamespace.entries.forEach(::clear) }
+    }
     fun clear(namespace: StorageNamespace) = queries.deleteByNamespace(namespace.name)
     fun delete(namespace: StorageNamespace, key: String) = queries.deleteByKey(namespace.name, key)
     fun transaction(block: () -> Unit) = queries.transaction { block() }

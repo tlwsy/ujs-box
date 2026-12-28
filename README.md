@@ -123,10 +123,22 @@
 
 ## 📦 获取与体验
 
-项目当前处于持续打磨阶段，暂未上架应用商店：
+项目当前正在筹备首个公开预览版（**`v0.5.0`**，变更记录见 [CHANGELOG.md](CHANGELOG.md)），推送发布 Tag 后将通过以下渠道分发：
 
-- 🏷️ **正式发行版**：后续稳定版本将统一发布于 **[GitHub Releases](https://github.com/tlwsy/ujs-box/releases)**。
-- 🛠️ **开发者抢先体验**：欢迎按下方 [🚀 快速上手](#-快速上手) 从源码自行编译安装到 Android / iOS 真机或模拟器。
+- 🏷️ **GitHub Releases（主通道）**：在 **[GitHub Releases](https://github.com/tlwsy/ujs-box/releases)** 下载对应平台的 `UJSBox-v*-android-release.apk`（使用固定签名证书构建的正式 Release 包，后续覆盖升级可保留本机数据与凭据）或 `UJSBox-v*-ios-release-unsigned.ipa`（未签名包，需通过自签工具 / TrollStore / Xcode 签名安装）。
+- 🇨🇳 **Gitee 国内镜像（可选配置）**：若仓库配置了 Gitee 镜像，国内校园网与移动网络可直接从镜像下载同份产物（应用内「关于 → 检查更新」也会在配置镜像后展示国内下载入口）。
+- 🔐 **SHA-256 完整性校验**：每次 Release 均附带 `SHA256SUMS.txt`，安装前建议核对文件哈希：
+  ```powershell
+  # Windows PowerShell
+  Get-FileHash .\UJSBox-v0.5.0-android-release.apk -Algorithm SHA256
+  ```
+  ```bash
+  # macOS / Linux
+  sha256sum --check SHA256SUMS.txt
+  # 或 macOS 无 sha256sum 时：
+  shasum -a 256 -c SHA256SUMS.txt
+  ```
+- 🛠️ **从源码编译体验**：按下方 [🚀 快速上手](#-快速上手) 即可在本地编译安装到 Android / iOS 真机或模拟器。
 
 ---
 
@@ -209,7 +221,7 @@ flowchart TB
 
 ### 环境前置
 
-- **共享层与 Android 端**：**JDK 21**、**Android SDK 37**（`platforms;android-37` 与 `build-tools;36.0.0`）
+- **共享层与 Android 端**：**JDK 21**、**Android SDK 36**（`platforms;android-36` 与 `build-tools;36.0.0`）
 - **iOS 端（仅 macOS）**：**Xcode**（支持 Swift 6 / iOS 17+ 部署目标，建议 Xcode 26 SDK 以编译 Liquid Glass 路径）、**XcodeGen**（`brew install xcodegen`）
 
 ### 1. 克隆仓库
@@ -223,12 +235,12 @@ cd ujs-box
 
 ```bash
 # macOS / Linux
-./gradlew verifyModuleBoundaries testAndroidHostTest :androidApp:testDebugUnitTest :androidApp:assembleDebug
+./gradlew verifyModuleBoundaries detekt testAndroidHostTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug :androidApp:assembleRelease
 ```
 
 ```powershell
 # Windows PowerShell
-.\gradlew.bat verifyModuleBoundaries testAndroidHostTest :androidApp:testDebugUnitTest :androidApp:assembleDebug
+.\gradlew.bat verifyModuleBoundaries detekt testAndroidHostTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug :androidApp:assembleRelease
 ```
 
 > [!TIP]
@@ -284,8 +296,9 @@ cd iosApp && xcodegen generate
 
 | 检查项 | 运行环境 | 校验内容与产物 |
 | :--- | :--- | :--- |
-| **`Shared Tests & Android Debug Build`** | `ubuntu-latest` (JDK 21 + SDK 37) | 执行 `verifyModuleBoundaries`、KMP 共享层 `testAndroidHostTest`、`:androidApp:testDebugUnitTest`（含 UI 快照校验）及 `:androidApp:assembleDebug`，上传 CI 校验用 Debug APK 产物（失败时附带测试报告与 UI 差异快照） |
-| **`iOS SwiftUI & SKIE Build Check`** | `macos-26` (JDK 21 + XcodeGen) | 拉取 AlipaySDK、生成 Xcode 工程、无签名真机构建 `arm64`（含 KMP/SKIE + WidgetKit + Live Activities），在 iPhone 模拟器运行单测与 UI 快照测试，上传 CI 校验用未签名 IPA 产物（支持 `workflow_dispatch` 勾选 `record_ios_snapshots` 录制快照基线） |
+| **`Shared Tests & Android Build`** | `ubuntu-latest` (JDK 21 + SDK 36) | 执行 `verifyModuleBoundaries`、`detekt`、KMP 共享层 `testAndroidHostTest`、`:androidApp:testDebugUnitTest`（含 UI 快照校验）、`:androidApp:lintDebug`、`:androidApp:assembleDebug` 及 R8 混淆 `:androidApp:assembleRelease`，上传 CI 校验用 Debug APK 产物（失败时附带测试报告、Lint 与 UI 差异快照） |
+| **`iOS SwiftUI & SKIE Build Check`** | `macos-26` (JDK 21 + XcodeGen + SwiftLint) | 运行 `SwiftLint` 静态检查、拉取 AlipaySDK、生成 Xcode 工程、无签名真机构建 `arm64`（含 KMP/SKIE + WidgetKit + Live Activities），在 iPhone 模拟器运行单测与 UI 快照测试，上传 CI 校验用未签名 IPA 产物（支持 `workflow_dispatch` 勾选 `record_ios_snapshots` 录制快照基线） |
+| **`Release`**（[release.yml](.github/workflows/release.yml)） | `ubuntu-latest` + `macos-26` | 监听 `v*` Tag 或手动触发：运行全量验证门禁，产出签名 Android Release APK、未签名 iOS Release IPA 与 `SHA256SUMS.txt` 并发布至 GitHub Release；检测到 Gitee 镜像配置时自动同步 Tag 与 Gitee Release |
 | **`license/cla`** | CLA Assistant | 所有 PR 合并前的必检项，验证贡献者已完成一次性 [CLA.md](CLA.md) 电子签署 |
 
 仓库同时配置了自动 Issue/PR 标签、Release Notes 草稿生成与陈旧议题清理等辅助工作流（见 `.github/workflows/`）。
@@ -302,9 +315,15 @@ cd iosApp && xcodegen generate
 - 🗂️ **[docs/archive/README.md](docs/archive/README.md)**：早期 `phase-1` ~ `phase-4` 交接与重构基线归档（共 10 份，仅作历史溯源）
 
 <details>
-<summary>📑 <strong>展开查看当前有效的 16 份跨端共享契约索引（<code>docs/</code>）</strong></summary>
+<summary>📑 <strong>展开查看当前有效的 20 份跨端共享契约与发布文档索引（<code>docs/</code>）</strong></summary>
 
 <br />
+
+### 发布、配置、反馈与体验（`shared-umbrella` / `:feature:feedback` / `:feature:portal`）
+- [docs/release-v0.5-contracts.md](docs/release-v0.5-contracts.md) — v0.5.0 公开版共享契约（离线合规文档、远程配置同步、应用更新检查、账号登出与安全全清）
+- [docs/release-config-hosting.md](docs/release-config-hosting.md) — 远程熔断配置与版本清单自定义域名托管与回退部署指南
+- [docs/feedback-contracts.md](docs/feedback-contracts.md) — 应用内匿名意见反馈与离线同步契约
+- [docs/ux-audit-issue-19.md](docs/ux-audit-issue-19.md) — 使用体验走查与设置中心演进记录
 
 ### 教务、课表与成绩（`:feature:academic`）
 - [docs/timetable-offline-first-contracts.md](docs/timetable-offline-first-contracts.md) — 教务离线优先与缓存刷新契约

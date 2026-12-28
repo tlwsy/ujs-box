@@ -121,6 +121,19 @@ class PangguaiRepository internal constructor(
         }
     }
 
+    suspend fun signOut() = lock.withLock {
+        revision++
+        signOutLocked()
+    }
+
+    private suspend fun signOutLocked() {
+        pendingScan = null
+        // Keep pending merchant orders across an ordinary sign-out.
+        store.deleteAccount()
+        reset()
+        auth.value = PangguaiAuthState.SignedOut
+    }
+
     private suspend fun handleLocal(event: PangguaiUiEvent) = lock.withLock {
         revision++
         try {
@@ -129,13 +142,7 @@ class PangguaiRepository internal constructor(
                 event != PangguaiUiEvent.Refresh
             ) return@withLock
             when (event) {
-                PangguaiUiEvent.SignOut -> {
-                    pendingScan = null
-                    // A pending merchant order outlives the login. Never let logout cause a duplicate.
-                    store.deleteAccount()
-                    reset()
-                    auth.value = PangguaiAuthState.SignedOut
-                }
+                PangguaiUiEvent.SignOut -> signOutLocked()
                 is PangguaiUiEvent.SendSmsCode -> {
                     api.sendSms(event.phone)
                     auth.value = PangguaiAuthState.CodeSent

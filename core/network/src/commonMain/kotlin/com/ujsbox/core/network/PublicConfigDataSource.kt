@@ -14,9 +14,7 @@ class PublicConfigDataSource(private val transport: IsolatedHttpClient) : Remote
     override suspend fun fetch(sourceUrls: List<String>, previousSourceUrl: String?, etag: String?): RemoteConfigFetchResult {
         var failure: DomainError = DomainError.NetworkUnavailable
         for (source in sourceUrls) {
-            val url = try { Url(source) } catch (e: IllegalArgumentException) { continue }
-            if (url.protocol != URLProtocol.HTTPS || url.user != null || url.password != null ||
-                url.parameters.names().isNotEmpty() || url.fragment.isNotEmpty()) continue
+            val url = publicEndpoint(source) ?: continue
             val validator = etag?.takeIf { source == previousSourceUrl && it.none { c -> c < ' ' || c == 127.toChar() } }
             val result = try {
                 withTimeoutOrNull(10_000L) {
@@ -37,4 +35,16 @@ class PublicConfigDataSource(private val transport: IsolatedHttpClient) : Remote
         }
         return RemoteConfigFetchResult.Failed(failure)
     }
+}
+
+private fun publicEndpoint(source: String): Url? = try {
+    val authority = source.removePrefix("https://").takeWhile { it !in "/?#" }
+    require(source.startsWith("https://") && authority.isNotEmpty())
+    require(source.none { it.isISOControl() || it.isWhitespace() || it == '\\' })
+    Url(source).also {
+        require(it.host.isNotBlank() && it.user == null && it.password == null)
+        require(it.parameters.names().isEmpty() && it.fragment.isEmpty())
+    }
+} catch (_: IllegalArgumentException) {
+    null
 }

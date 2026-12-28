@@ -83,14 +83,19 @@ class QuzhiAccountRepository(private val api: QzxyCloudClient, private val secur
         val new = authenticate()
         if (old?.accountId != new.accountId || old.projectId != new.projectId || old.telephone != new.telephone) {
             if (active) throw VendorError(DomainError.Unknown("请先核对原账号订单"))
+            checkSignOutAllowed()
             cache.clear(quzhi)
         }
         secure.write(quzhi,"account",Json.encodeToString(new))
         sessionRevision.update { it + 1 }
     }
+    private fun checkSignOutAllowed() {
+        cache.waterSignOutBlock()?.let { throw VendorError(DomainError.Unknown(it.message)) }
+    }
     internal suspend fun signOut() {
-        cache.clear(quzhi)
+        checkSignOutAllowed()
         secure.clear(quzhi)
+        cache.clear(quzhi)
         sessionRevision.update { it + 1 }
     }
     internal suspend fun balance(): String? = (api.get("account/wallet",requiredSession()) as? JsonObject)?.let { it.text("accountRealMoney") ?: it.text("money") }

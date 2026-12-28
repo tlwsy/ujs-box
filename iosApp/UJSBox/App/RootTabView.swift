@@ -20,6 +20,7 @@ struct RootTabView: View {
     @State private var offlineAccess = false
     @State private var privateScope: String?
     @State private var hubState: CampusHubState?
+    @State private var updateState: AppUpdateUiState?
     @State private var uxPrefsState: AppUxPreferencesState = AppUxPreferencesState(
         onboardingDismissed: false,
         appearanceMode: .system,
@@ -47,6 +48,7 @@ struct RootTabView: View {
         let context = RootTabContext(
             hub: hubState,
             uxPrefs: uxPrefsState,
+            updateState: updateState,
             hasLocalCampusScope: previousCacheScope != nil,
             autoSyncCourse: $autoSyncCourseLiveActivity,
             onLogin: { showAuthSheet = true },
@@ -63,6 +65,7 @@ struct RootTabView: View {
                     showAuthSheet: $showAuthSheet
                 )
                 .tabItem { Label(registration.title, systemImage: registration.symbol) }
+                .badge(registration.id == .me && updateState?.hasUnreadUpdateBadge == true ? "新" : nil)
                 .tag(registration.id)
             }
         }
@@ -113,6 +116,12 @@ struct RootTabView: View {
             for await next in session.appUxPreferencesViewModel.state {
                 guard !Task.isCancelled else { return }
                 uxPrefsState = next
+            }
+        }
+        .task {
+            for await next in session.appUpdateViewModel.state {
+                guard !Task.isCancelled else { return }
+                updateState = next
             }
         }
         .preferredColorScheme(uxPrefsState.appearanceMode.preferredColorScheme)

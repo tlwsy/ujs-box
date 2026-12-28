@@ -31,7 +31,16 @@ class PlatformDependencies(
     val laundryOrderAuthority: WasherOrderAuthority? = null,
     val laundryPhoneBrand: String = "Android",
     val feedbackRelayEndpoint: FeedbackRelayEndpointConfig? = null,
+    val remoteConfigEndpoint: RemoteConfigEndpointConfig? = null,
+    val updateFeedUrl: String? = null,
 ) {
+    constructor(cache: NamespacedCacheStore, secureStorage: SecureStorage, networkSignalProvider: PlatformNetworkSignalProvider,
+        bleClient: BleClient, waterGateway: WaterGateway?, busEndpoint: BusRealtimeEndpointConfig?,
+        laundrySigner: QiekjRequestSigner?, settlementPort: WaterSettlementPort?,
+        laundryOrderAuthority: WasherOrderAuthority?, laundryPhoneBrand: String, feedbackRelayEndpoint: FeedbackRelayEndpointConfig?) :
+        this(cache, secureStorage, networkSignalProvider, bleClient, waterGateway, busEndpoint, laundrySigner,
+            settlementPort, laundryOrderAuthority, laundryPhoneBrand, feedbackRelayEndpoint, null, null)
+
     constructor(cache: NamespacedCacheStore, secureStorage: SecureStorage, networkSignalProvider: PlatformNetworkSignalProvider,
         bleClient: BleClient, waterGateway: WaterGateway?, busEndpoint: BusRealtimeEndpointConfig?,
         laundrySigner: QiekjRequestSigner?, settlementPort: WaterSettlementPort?,
@@ -54,12 +63,19 @@ class PlatformDependencies(
 
     constructor(database: DatabaseDriverFactory, network: NetworkPlatformContext,
         laundrySigner: QiekjRequestSigner?, laundryOrderAuthority: WasherOrderAuthority?,
-        laundryPhoneBrand: String, feedbackRelayEndpoint: FeedbackRelayEndpointConfig?) : this(
+        laundryPhoneBrand: String, feedbackRelayEndpoint: FeedbackRelayEndpointConfig?) :
+        this(database, network, laundrySigner, laundryOrderAuthority, laundryPhoneBrand, feedbackRelayEndpoint, null, null)
+
+    constructor(database: DatabaseDriverFactory, network: NetworkPlatformContext,
+        laundrySigner: QiekjRequestSigner?, laundryOrderAuthority: WasherOrderAuthority?,
+        laundryPhoneBrand: String, feedbackRelayEndpoint: FeedbackRelayEndpointConfig?,
+        remoteConfigEndpoint: RemoteConfigEndpointConfig?, updateFeedUrl: String?) : this(
         NamespacedCacheStore(database.createDriver()), database.createSecureStorage(),
         createNetworkSignalProvider(network), createPlatformBleClient(network), null,
         laundrySigner = laundrySigner, laundryOrderAuthority = laundryOrderAuthority,
         laundryPhoneBrand = laundryPhoneBrand,
         feedbackRelayEndpoint = feedbackRelayEndpoint,
+        remoteConfigEndpoint = remoteConfigEndpoint, updateFeedUrl = updateFeedUrl,
     )
 }
 internal expect fun createPlatformBleClient(network: NetworkPlatformContext): BleClient
@@ -68,14 +84,16 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     val scanRouter: ScanRouter = defaultScanRouter()
     val diagnosticLogStore = DiagnosticLogStore()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val schoolCookies = SecureCookiesStorage(platformDependencies.secureStorage, StorageNamespace.SCHOOL_AUTH,
+    private val cache = platformDependencies.cache
+    private val secureStorage = ContainerSecureStorage(platformDependencies.secureStorage)
+    private val schoolCookies = SecureCookiesStorage(secureStorage, StorageNamespace.SCHOOL_AUTH,
         sharedCookieDomains = setOf("ujs.edu.cn"), persistSessionCookiesTtlMillis = 7L * 24 * 3600 * 1000L)
     private val factory = HttpClientFactory()
     private val schoolClient = factory.createClient(NetworkNamespace.SCHOOL_AUTH, schoolCookies)
     private val rewriter = WrdWebVpnUrlRewriter()
     private val campusHttp = CampusHttpExecutor(schoolClient,
         platformDependencies.networkSignalProvider, VpnConflictProbe(), rewriter, diagnosticLogStore)
-    val campusAuthRepository: CampusAuthRepository = DefaultCampusAuthRepository(campusHttp, schoolCookies, platformDependencies.secureStorage, diagnosticLogStore)
+    val campusAuthRepository: CampusAuthRepository = DefaultCampusAuthRepository(campusHttp, schoolCookies, secureStorage, diagnosticLogStore)
     private val featureCookies = mapOf(
         NetworkNamespace.ACADEMIC to CampusFeatureCookies(schoolCookies, StorageNamespace.ACADEMIC, campusAuthRepository),
         NetworkNamespace.PORTAL to CampusFeatureCookies(schoolCookies, StorageNamespace.PORTAL, campusAuthRepository),
@@ -83,7 +101,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         NetworkNamespace.VOLUNTEER to CampusFeatureCookies(schoolCookies, StorageNamespace.VOLUNTEER, campusAuthRepository),
         NetworkNamespace.MAIL to CampusFeatureCookies(schoolCookies, StorageNamespace.MAIL, campusAuthRepository),
     )
-    private val parcelCookies = SecureCookiesStorage(platformDependencies.secureStorage, StorageNamespace.PARCEL,
+    private val parcelCookies = SecureCookiesStorage(secureStorage, StorageNamespace.PARCEL,
         key = "parcel_mtop_cookies", sharedCookieDomains = setOf("taobao.com", "cainiao.com"),
         persistSessionCookiesTtlMillis = 7L * 24 * 3600 * 1000L)
     internal val clients = NetworkNamespace.entries.associateWith { namespace ->
@@ -95,7 +113,6 @@ class AppContainer(platformDependencies: PlatformDependencies) {
             else -> null
         })
     }
-    private val secureStorage = platformDependencies.secureStorage
     private val signals = platformDependencies.networkSignalProvider
     private fun featureSession(namespace: NetworkNamespace) = DefaultCampusSessionClient(
         CampusHttpExecutor(clients.getValue(namespace), signals, VpnConflictProbe(), rewriter,
@@ -114,7 +131,12 @@ class AppContainer(platformDependencies: PlatformDependencies) {
      *  Never touches credentials, user timetables, dashboard preferences, or unsettled water sessions. */
     fun clearNonEssentialCaches() {
         cache.clear(StorageNamespace.BUS)
-        cache.clear(StorageNamespace.REMOTE_CONFIG)
+        cache.transaction {
+            val ns = StorageNamespace.REMOTE_CONFIG
+            val settings = listOf("updates.ignored", "updates.checked", "updates.release").associateWith { cache.read(ns, it) }
+            cache.clear(ns)
+            settings.forEach { (key, value) -> if (value != null) cache.write(ns, key, value) }
+        }
         diagnosticLogStore.clear()
     }
     val campusSessionClient: CampusSessionClient = featureSession(NetworkNamespace.ACADEMIC)
@@ -128,6 +150,13 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     fun makeCampusAuthViewModel(): CampusAuthViewModel = CampusAuthViewModel(campusAuthRepository)
     val remoteConfigDataSource: RemoteConfigDataSource = PublicConfigDataSource(clients.getValue(NetworkNamespace.REMOTE_CONFIG))
     val remoteConfigStore = RemoteConfigStore()
+    private val remoteSync = RemoteConfigSyncCoordinator(cache, remoteConfigStore, remoteConfigDataSource,
+        platformDependencies.remoteConfigEndpoint ?: RemoteConfigEndpointConfig(null))
+    suspend fun refreshRemoteConfig() = withContext(Dispatchers.Main.immediate) { remoteSync.refresh() }
+    fun triggerRemoteConfigRefresh() { scope.launch { refreshRemoteConfig() } }
+
+    val appUpdateViewModel = AppUpdateViewModel(cache,
+        AppReleaseFeed(remoteConfigDataSource, platformDependencies.updateFeedUrl), scope)
     private val academic = AcademicModuleEntry(remoteConfigStore)
     private val portal = PortalModuleEntry(remoteConfigStore)
     private val laundry = PangguaiModuleEntry(remoteConfigStore)
@@ -151,7 +180,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         campusEntry(ModuleId.VOLUNTEER), campusEntry(ModuleId.MAIL), campusEntry(ModuleId.CARD),
     )
     private val quzhiCloud = QzxyCloudClient(clients.getValue(NetworkNamespace.QUZHI))
-    private val quzhiAccounts = QuzhiAccountRepository(quzhiCloud, platformDependencies.secureStorage, platformDependencies.cache)
+    private val quzhiAccounts = QuzhiAccountRepository(quzhiCloud, secureStorage, platformDependencies.cache)
     private val bathRepository = BathRepository(clients.getValue(NetworkNamespace.QUZHI_LOGISTICS),
         secureStorage, platformDependencies.cache, quzhiCloud, quzhiAccounts)
     private val gateway = platformDependencies.waterGateway ?: QuzhiWaterGateway(quzhiCloud, quzhiAccounts, platformDependencies.cache,
@@ -159,7 +188,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val laundryRepository = PangguaiRepository(QiekjApiClient(clients.getValue(NetworkNamespace.PANGGUAI),
         platformDependencies.laundrySigner, platformDependencies.laundryOrderAuthority,
         platformDependencies.laundryPhoneBrand, diagnostics = diagnosticLogStore),
-        platformDependencies.secureStorage, platformDependencies.cache)
+        secureStorage, platformDependencies.cache)
     private val busRepository = DefaultBusRepository(clients.getValue(NetworkNamespace.BUS), platformDependencies.cache, platformDependencies.busEndpoint, diagnosticLogStore)
     // Intentionally hidden from UI until a convenient sign-in flow is available; initialize lazily to avoid startup overhead.
     // LIBRARY uses the factory's stateless cookie jar and no-redirect, no-replay engine directly.
@@ -170,6 +199,14 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     }
     private val waterController = WaterSessionController(platformDependencies.cache, water,
         platformDependencies.bleClient, gateway, scope, quzhiAccounts, diagnosticLogStore)
+    val accountManagement = AppAccountManagementCoordinator(
+        waterController, campusAuthRepository, cardRepository, bathRepository, laundryRepository,
+        parcelRepository, parcelNativeGateway, featureCookies.values.toList(), cache, secureStorage,
+        remoteSync, appUpdateViewModel, feedbackReplyMonitor, diagnosticLogStore, scope,
+    )
+    fun hasUnsettledWaterSession(): Boolean = accountManagement.hasUnsettledWaterSession()
+    suspend fun wipeAllLocalData(): AppDataWipeResult = accountManagement.wipeAllLocalData()
+
     fun makeAcademicViewModel(): AcademicViewModel = AcademicViewModel(academicRepository, gradeReleaseMonitor)
     fun makeEmptyClassroomViewModel(): EmptyClassroomViewModel = EmptyClassroomViewModel(classroomRepository)
     fun makePortalViewModel(): PortalViewModel = PortalViewModel(portalRepository)
@@ -184,7 +221,6 @@ class AppContainer(platformDependencies: PlatformDependencies) {
         busRepository.fetchLiveActivitySnapshot(lineId, boardingStop)
     fun httpClientIdentityMap(): Map<NetworkNamespace, Int> = clients.mapValues { it.value.client.hashCode() }
     // The container takes ownership of the cache. Let outstanding recovery finish canceling first.
-    private val cache = platformDependencies.cache
     init {
         scope.coroutineContext.job.invokeOnCompletion { cache.close() }
         scope.launch { cardRepository.monitorSession() }

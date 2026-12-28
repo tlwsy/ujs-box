@@ -100,6 +100,10 @@ final class ParcelWebSessionStore {
         }
     }
 
+    func clearIsolatedStore() async -> (Bool, String?) {
+        await runSerializedClear()
+    }
+
     private func runSerializedClear() async -> (Bool, String?) {
         if let existing = activeClearTask {
             _ = await existing.value

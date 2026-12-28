@@ -1,7 +1,16 @@
+import BackgroundTasks
 import Foundation
 import Observation
 import UserNotifications
+import WebKit
+import WidgetKit
 @preconcurrency import UJSBoxShared
+
+enum AppFullWipeOutcome: Sendable {
+    case success
+    case blockedByUnsettledWater(String)
+    case failed(String)
+}
 
 @MainActor
 @Observable
@@ -31,6 +40,9 @@ final class UjsSession {
     @ObservationIgnored var registeredTabs: [RootTabRegistration]
 
     let container: AppContainer
+    var appUpdateViewModel: AppUpdateViewModel { container.appUpdateViewModel }
+    var accountManagement: AppAccountManagementCoordinator { container.accountManagement }
+    @ObservationIgnored var onRequestFullWipe: (@MainActor () async -> AppFullWipeOutcome)?
     let campusAuthViewModel: CampusAuthViewModel
     // Lazily created so cold background BGAppRefreshTask wakes never trigger a full AcademicViewModel term sync.
     @ObservationIgnored private let useFixtures: Bool
@@ -87,13 +99,21 @@ final class UjsSession {
             fallbackGitHubIssuesUrl: FeedbackPresentation.fallbackGitHubIssuesUrl,
             allowDebugLocalHttp: allowDebugLocalHttp
         )
+        let remoteConfigURL = (Bundle.main.object(forInfoDictionaryKey: "UJSBoxRemoteConfigURL") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let updateFeedURL = (Bundle.main.object(forInfoDictionaryKey: "UJSBoxUpdateFeedURL") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         self.init(dependencies: PlatformDependencies(
             database: DatabaseDriverFactory(),
             network: NetworkPlatformContext(),
             laundrySigner: QiekjRequestSigner.companion.defaultClient(),
             laundryOrderAuthority: PangguaiLocationAuthorizer.makeAuthority(),
             laundryPhoneBrand: "Apple",
-            feedbackRelayEndpoint: feedbackConfig
+            feedbackRelayEndpoint: feedbackConfig,
+            remoteConfigEndpoint: RemoteConfigEndpointConfig(
+                primaryUrl: remoteConfigURL?.isEmpty == false ? remoteConfigURL : nil
+            ),
+            updateFeedUrl: updateFeedURL?.isEmpty == false ? updateFeedURL : nil
         ), tabs: tabs)
     }
 
@@ -134,7 +154,60 @@ final class UjsSession {
             self.feedbackNetworkMonitor = FeedbackNetworkMonitor { [weak self] in
                 self?.feedbackViewModel.onEvent(event: FeedbackUiEventNetworkRestored.shared)
             }
+            appContainer.triggerRemoteConfigRefresh()
+            checkUpdateOnLaunchIfDue()
         }
+    }
+
+    func checkUpdateOnLaunchIfDue() {
+        guard !useFixtures else { return }
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+        let nowMillis = Int64(Date().timeIntervalSince1970 * 1000)
+        appUpdateViewModel.checkOnLaunchIfDue(currentVersion: version, nowEpochMillis: nowMillis)
+    }
+
+    func clearPlatformDataAfterWipe() async -> String? {
+        pendingHighlightTask?.cancel()
+        pendingHighlightTask = nil
+        feedbackNetworkMonitor?.stop()
+        feedbackNetworkMonitor = nil
+
+        await WKWebsiteDataStore.default().removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+            modifiedSince: .distantPast
+        )
+        let (parcelCleared, parcelError) = await ParcelWebSessionStore.shared.clearIsolatedStore()
+
+        let center = UNUserNotificationCenter.current()
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+        BGTaskScheduler.shared.cancelAllTaskRequests()
+
+        await liveActivities.endAllActivities()
+
+        _ = TimetableWidgetBridge.clearSnapshot()
+        _ = ExamCountdownWidgetBridge.clearSnapshot()
+        _ = ParcelWidgetBridge.clearSnapshot()
+        AcademicCalendarBridge.clearLocalExportFilesAndMetadata()
+
+        if let groupID = Bundle.main.object(forInfoDictionaryKey: "UJSBoxAppGroupID") as? String, !groupID.isEmpty {
+            UserDefaults(suiteName: groupID)?.removePersistentDomain(forName: groupID)
+        } else {
+            UserDefaults(suiteName: "group.com.ujsbox.app")?.removePersistentDomain(forName: "group.com.ujsbox.app")
+        }
+        UserDefaults.standard.removeObject(forKey: "ujs_academic_auto_live_activity")
+        UserDefaults.standard.removeObject(forKey: "ujs_academic_view_mode")
+        UserDefaults.standard.removeObject(forKey: "ujs_diagnostics_entry_enabled")
+        UserDefaults.standard.removeObject(forKey: "ujs_developer_mode_enabled")
+
+        WidgetCenter.shared.reloadAllTimelines()
+        UjsCrashReporter.shared.clearAll()
+
+        if !parcelCleared {
+            let detail = parcelError ?? "驿站隔离网页会话未完全清除"
+            return "本机账号与业务数据已重置，但部分系统网页缓存未完全确认清理：\(detail)。建议彻底关闭并重启应用。"
+        }
+        return nil
     }
 
     func handleDeepLink(_ url: URL, in tabs: [RootTabRegistration]? = nil) {
@@ -432,6 +505,21 @@ final class UjsSession {
         pendingHighlightTask = nil
         feedbackNetworkMonitor?.stop()
         feedbackNetworkMonitor = nil
+        AppViewModelLifetime.shared.clear(model: campusAuthViewModel)
+        AppViewModelLifetime.shared.clear(model: _academicViewModel)
+        AppViewModelLifetime.shared.clear(model: emptyClassroomViewModel)
+        AppViewModelLifetime.shared.clear(model: portalViewModel)
+        AppViewModelLifetime.shared.clear(model: campusHubViewModel)
+        AppViewModelLifetime.shared.clear(model: appUxPreferencesViewModel)
+        AppViewModelLifetime.shared.clear(model: volunteerViewModel)
+        AppViewModelLifetime.shared.clear(model: mailViewModel)
+        AppViewModelLifetime.shared.clear(model: pangguaiViewModel)
+        AppViewModelLifetime.shared.clear(model: quzhiViewModel)
+        AppViewModelLifetime.shared.clear(model: bathViewModel)
+        AppViewModelLifetime.shared.clear(model: busViewModel)
+        AppViewModelLifetime.shared.clear(model: parcelViewModel)
+        AppViewModelLifetime.shared.clear(model: cardViewModel)
+        AppViewModelLifetime.shared.clear(model: feedbackViewModel)
         container.close()
     }
 

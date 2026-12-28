@@ -30,6 +30,16 @@ class ParcelRepository internal constructor(
     internal val snapshot = current.asStateFlow()
     private val data get() = checkNotNull(current.value)
 
+    fun signOutOfficial() {
+        reload()
+        setHint(false)
+        clearOfficialParcels()
+    }
+
+    fun resetAfterWipe() {
+        current.value = ParcelSnapshot(emptyList(), false)
+    }
+
     internal fun reload() {
         val rawRecords = read("parcels.v1")?.let { json.decodeFromString<List<ParcelRecord>>(it) }.orEmpty()
         val records = rawRecords.map { record ->

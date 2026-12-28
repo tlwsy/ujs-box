@@ -1,0 +1,244 @@
+name: UJS Box Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Release tag (defaults to selected tag or v0.5.0)
+        required: false
+        type: string
+      dry_run:
+        description: Build unsigned artifacts without publishing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag_name || github.ref }}
+  cancel-in-progress: false
+
+env:
+  REMOTE_CONFIG_URL: ${{ vars.REMOTE_CONFIG_URL }}
+  UPDATE_FEED_URL: ${{ vars.UPDATE_FEED_URL }}
+  FEEDBACK_RELAY_URL: ${{ vars.FEEDBACK_RELAY_URL }}
+  UJSBOX_VERSION_CODE: ${{ vars.UJSBOX_VERSION_CODE || '1' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      mirror: ${{ steps.mirror.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        env:
+          TAG: ${{ inputs.tag_name || (github.ref_type == 'tag' && github.ref_name) || 'v0.5.0' }}
+        run: |
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo "::error::Invalid release tag"; exit 1; }
+          [[ "$UJSBOX_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            [[ "$(git rev-list -1 "refs/tags/$TAG")" == "$(git rev-parse HEAD)" ]] || { echo "::error::Tag points to another commit"; exit 1; }
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - id: mirror
+        if: ${{ !inputs.dry_run }}
+        env:
+          TOKEN: ${{ secrets.GITEE_TOKEN }}
+          REPO: ${{ vars.GITEE_REPO || secrets.GITEE_REPO }}
+        run: |
+          if [[ -n "$TOKEN" && -n "$REPO" ]]; then echo "enabled=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-java@v6
+        with: { distribution: zulu, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Verify shared and Android code
+        env:
+          UJSBOX_VERSION_NAME: ${{ steps.version.outputs.version }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          chmod +x gradlew
+          ./gradlew verifyModuleBoundaries detekt testAndroidHostTest :androidApp:testDebugUnitTest :androidApp:lintDebug --build-cache
+
+  android:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@v6
+        with: { distribution: zulu, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v6
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          chmod +x gradlew
+      - name: Assemble and verify APK
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          UJSBOX_VERSION_NAME: ${{ needs.verify.outputs.version }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          KEYSTORE: ${{ !inputs.dry_run && secrets.ANDROID_RELEASE_KEYSTORE_BASE64 || '' }}
+          ANDROID_RELEASE_STORE_PASSWORD: ${{ !inputs.dry_run && secrets.ANDROID_RELEASE_STORE_PASSWORD || '' }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ !inputs.dry_run && secrets.ANDROID_RELEASE_KEY_ALIAS || '' }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ !inputs.dry_run && secrets.ANDROID_RELEASE_KEY_PASSWORD || '' }}
+        run: |
+          apk=androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk
+          if [[ "$DRY_RUN" != true ]]; then
+            for key in KEYSTORE ANDROID_RELEASE_STORE_PASSWORD ANDROID_RELEASE_KEY_ALIAS ANDROID_RELEASE_KEY_PASSWORD; do
+              [[ -n "${!key}" ]] || { echo "::error::Missing Android release signing secret $key"; exit 1; }
+            done
+            umask 077
+            export ANDROID_RELEASE_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+            trap 'rm -f "$ANDROID_RELEASE_KEYSTORE_PATH"' EXIT
+            printf %s "$KEYSTORE" | base64 --decode > "$ANDROID_RELEASE_KEYSTORE_PATH"
+            unset KEYSTORE
+            apk=androidApp/build/outputs/apk/release/androidApp-release.apk
+          fi
+          ./gradlew :androidApp:assembleRelease --no-daemon
+          if [[ "$DRY_RUN" != true ]]; then "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"; fi
+          cp "$apk" "UJSBox-$TAG-android-release.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-android
+          path: UJSBox-*.apk
+          if-no-files-found: error
+
+  ios:
+    needs: verify
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@v6
+        with: { distribution: zulu, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build unsigned device archive
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          command -v xcodegen >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          chmod +x gradlew
+          bash iosApp/scripts/fetch_alipay_sdk.sh
+          (cd iosApp && xcodegen generate)
+          xcodebuild -project iosApp/UJSBox.xcodeproj -scheme UJSBox \
+            -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/device" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="${VERSION%%-*}" CURRENT_PROJECT_VERSION="$UJSBOX_VERSION_CODE" \
+            REMOTE_CONFIG_URL="$REMOTE_CONFIG_URL" UPDATE_FEED_URL="$UPDATE_FEED_URL" FEEDBACK_RELAY_URL="$FEEDBACK_RELAY_URL" build
+          mkdir Payload
+          cp -R "$RUNNER_TEMP/device/Build/Products/Release-iphoneos/UJSBox.app" Payload/
+          zip -qry "UJSBox-$TAG-ios-release-unsigned.ipa" Payload
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-ios
+          path: UJSBox-*.ipa
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, android, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums and release notes
+        run: |
+          (cd dist && sha256sum "UJSBox-$TAG-android-release.apk" "UJSBox-$TAG-ios-release-unsigned.ipa" > SHA256SUMS.txt)
+          python3 - <<'PY'
+          import os, pathlib, re
+          tag = os.environ["TAG"]
+          log = pathlib.Path("CHANGELOG.md")
+          text = log.read_text(encoding="utf-8") if log.exists() else ""
+          heading = r"^##[ \t]+\[?v?" + re.escape(tag[1:]) + r"(?=\]|\s|$)[^\n]*\n(.*?)(?=^##[ \t]|\Z)"
+          match = re.search(heading, text, re.M | re.S)
+          body = (match and match[1].strip()) or f"UJS Box {tag}"
+          pathlib.Path("dist/notes.md").write_text(body + "\n\niOS IPA 未签名，安装前需自行签名。\n", encoding="utf-8")
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: distribution
+          path: dist/
+          if-no-files-found: error
+      - name: Create or update GitHub Release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "UJS Box $TAG" --notes-file dist/notes.md "${flags[@]}"
+            gh release upload "$TAG" dist/*.apk dist/*.ipa dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/*.apk dist/*.ipa dist/SHA256SUMS.txt --target "$GITHUB_SHA" \
+              --title "UJS Box $TAG" --notes-file dist/notes.md "${flags[@]}"
+          fi
+
+  gitee:
+    needs: [verify, publish]
+    if: ${{ !inputs.dry_run && needs.verify.outputs.mirror == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with: { name: distribution, path: dist }
+      - name: Mirror the verified tag and release
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          TOKEN: ${{ secrets.GITEE_TOKEN }}
+          REPO: ${{ vars.GITEE_REPO || secrets.GITEE_REPO }}
+        run: |
+          [[ "$REPO" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$ ]] || exit 1
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+          git show-ref --verify --quiet "refs/tags/$TAG" || git tag "$TAG" HEAD
+          [[ "$(git rev-list -1 "refs/tags/$TAG")" == "$(git rev-parse HEAD)" ]]
+          auth=$(printf '%s:%s' "${REPO%/*}" "$TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c http.extraHeader="Authorization: Basic $auth" -c http.followRedirects=false \
+            push "https://gitee.com/$REPO.git" "refs/tags/$TAG:refs/tags/$TAG"
+          api="https://gitee.com/api/v5/repos/$REPO/releases"
+          request() { curl -sS -H "Authorization: token $TOKEN" "$@"; }
+          status=$(request -o existing.json -w '%{http_code}' "$api/tags/$TAG")
+          pre=false
+          if [[ "$TAG" == *-* ]]; then pre=true; fi
+          args=(--data-urlencode "tag_name=$TAG" --data-urlencode "name=UJS Box $TAG" --data-urlencode "body@dist/notes.md" -d "prerelease=$pre")
+          case "$status" in
+            200) id=$(jq -er '.id' existing.json)
+                 request -f -X PATCH "${args[@]}" "$api/$id" > /dev/null ;;
+            404) id=$(request -f "${args[@]}" -d "target_commitish=$(git rev-parse HEAD)" "$api" | jq -er '.id') ;;
+            *) echo "::error::Gitee release lookup returned $status"; exit 1 ;;
+          esac
+          [[ "$id" =~ ^[0-9]+$ ]]
+          files="$api/$id/attach_files"
+          request -f "$files?per_page=100" > files.json
+          for f in dist/*.apk dist/*.ipa dist/SHA256SUMS.txt; do
+            previous=$(jq -r --arg name "${f##*/}" '.[] | select(.name == $name) | .id' files.json)
+            if [[ -n "$previous" ]]; then
+              [[ "$previous" =~ ^[0-9]+$ ]]
+              request -f -X DELETE "$files/$previous" > /dev/null
+            fi
+            request -f -F "file=@$f" "$files" > /dev/null
+          done

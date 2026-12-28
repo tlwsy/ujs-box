@@ -57,6 +57,14 @@ internal class FeedbackStore(private val cache: NamespacedCacheStore, private va
         return parts.size
     }
 
+    suspend fun resetAfterWipe() = mutex.withLock {
+        chunkCount = 0
+        data = LocalData()
+        settings.value = settings(null)
+        records.value = Records()
+        draft.value = data.draft
+    }
+
     private fun readHistory(): LocalData {
         chunkCount = cache.read(ns, key)?.toInt() ?: return LocalData()
         require(chunkCount > 0)

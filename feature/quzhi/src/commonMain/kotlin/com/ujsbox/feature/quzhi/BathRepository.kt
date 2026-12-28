@@ -251,6 +251,15 @@ class BathRepository(
         }
     }
 
+    suspend fun signOutLogistics(resetPreferences: Boolean) {
+        lock.withLock {
+            if (!resetPreferences) alerts.value = cached<BathAlerts>("alerts") ?: BathAlerts()
+            else alerts.value = BathAlerts()
+            invalidate(null)
+        }
+        if (resetPreferences) dryer.clear()
+    }
+
     internal suspend fun handle(event: BathUiEvent) {
         val request = lock.withLock {
             hydrate()

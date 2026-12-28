@@ -1,4 +1,5 @@
 [versions]
+detekt = "2.0.0-alpha.8"
 kotlin = "2.4.21"
 skie = "0.10.16"
 agp = "9.1.0"
@@ -9,13 +10,13 @@ lifecycle = "2.10.0"
 coroutines = "1.11.0"
 serialization = "1.12.0"
 datetime = "0.8.0"
-composeBom = "2026.11.01"
+composeBom = "2026.06.00"
 activity = "1.13.0"
 webkit = "1.18.0"
 datastore = "1.2.1"
 tink = "1.24.0"
 maplibre = "13.8.0"
-okhttp = "5.5.1"
+okhttp = { strictly = "5.4.0" }
 camerax = "1.7.0"
 zxingCore = "3.5.4"
 glance = "1.2.0"
@@ -68,6 +69,7 @@ sql-native-driver = { module = "app.cash.sqldelight:native-driver", version.ref 
 sql-sqlite-driver = { module = "app.cash.sqldelight:sqlite-driver", version.ref = "sqldelight" }
 
 [plugins]
+detekt = { id = "dev.detekt", version.ref = "detekt" }
 skie = { id = "co.touchlab.skie", version.ref = "skie" }
 sqldelight = { id = "app.cash.sqldelight", version.ref = "sqldelight" }
 application = { id = "com.android.application", version.ref = "agp" }

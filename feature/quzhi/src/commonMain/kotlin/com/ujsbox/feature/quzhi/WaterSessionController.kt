@@ -23,7 +23,7 @@ private val WaterSessionUiEvent.interruptsPolling: Boolean
         WaterSessionUiEvent.Stop, WaterSessionUiEvent.SyncDeviceStop, WaterSessionUiEvent.Reconcile,
         is WaterSessionUiEvent.BindVendorOrder, is WaterSessionUiEvent.RequestArchive,
         is WaterSessionUiEvent.ConfirmArchive,
-        WaterSessionUiEvent.DismissSettled, WaterSessionUiEvent.SignOut -> true
+        WaterSessionUiEvent.DismissSettled -> true
         else -> false
     }
 
@@ -51,6 +51,23 @@ private val WaterSessionUiState.settling: Boolean
     get() = this is WaterSessionUiState.StoppingConfirming ||
         (this is WaterSessionUiState.ReconcilingUnsettled && isAutoReconciling)
 
+data class WaterSignOutBlock(val orderId: String?, val message: String)
+
+internal fun NamespacedCacheStore.waterSignOutBlock(): WaterSignOutBlock? = try {
+    val disk = read(quzhi, "water-session")?.takeUnless { it == "null" }
+        ?.let { Json.decodeFromString<WaterSessionSnapshot>(it) }
+    when {
+        disk != null && disk.phase != WaterPhase.SETTLED -> WaterSignOutBlock(disk.orderId, WATER_PENDING)
+        read(quzhi, "pending-settlement")?.takeUnless { it == "null" } != null ->
+            WaterSignOutBlock(disk?.orderId, "设备结算记录待同步，请先核对用水订单。")
+        else -> null
+    }
+} catch (_: Exception) {
+    WaterSignOutBlock(null, "无法确认本机用水记录，请先恢复并核对订单。")
+}
+
+private const val WATER_PENDING = "用水订单尚未结算，请先停水并核对订单。"
+
 /** One controller per app container. View recreation does not cancel an in-flight order. */
 class WaterSessionController(
     private val cache: NamespacedCacheStore, private val entry: QuzhiModuleEntry,
@@ -63,7 +80,37 @@ class WaterSessionController(
     internal var pollDelay: suspend (Long) -> Unit = { delay(it) }
     // Cancel from dispatch even while lookup holds the order lock for the gateway's local journal.
     private val polling = MutableStateFlow<Job?>(null)
-    private var session: WaterSessionSnapshot? = null
+    private val live = MutableStateFlow<WaterSessionSnapshot?>(null)
+    private var session: WaterSessionSnapshot?
+        get() = live.value
+        set(value) { live.value = value }
+    private var retired = false
+
+    fun signOutBlock(): WaterSignOutBlock? =
+        live.value?.takeUnless { it.phase == WaterPhase.SETTLED }?.let { WaterSignOutBlock(it.orderId, WATER_PENDING) }
+            ?: cache.waterSignOutBlock()
+
+    // Recheck under the same lock as Start. A wiped container cannot accept queued water commands.
+    suspend fun signOutIfIdle(retire: Boolean): WaterSignOutBlock? {
+        signOutBlock()?.let { return it }
+        return lock.withLock {
+            signOutBlock()?.let { return@withLock it }
+            signOutLocked()
+            if (retire) retired = true
+            null
+        }
+    }
+
+    private suspend fun signOutLocked() {
+        accounts?.signOut()
+        pendingScanMac = null
+        balanceText = null
+        session = null
+        account.value = QuzhiAccountState.SignedOut
+        scanJob?.cancelAndJoin()
+        results.value = emptyList()
+        screen.value = WaterSessionUiState.Idle(emptyList())
+    }
     private var restored = false
     private val screen = MutableStateFlow<WaterSessionUiState>(WaterSessionUiState.Loading)
     internal val state = screen.asStateFlow()
@@ -106,6 +153,12 @@ class WaterSessionController(
             is WaterSessionUiState.StoppingConfirming, is WaterSessionUiState.ReconcilingUnsettled,
             is WaterSessionUiState.BlePermissionNeeded -> return
             else -> Unit
+        }
+        if (event == WaterSessionUiEvent.SignOut) {
+            signOutBlock()?.let {
+                account.value = QuzhiAccountState.Error(DomainError.Unknown(it.message))
+                return
+            }
         }
         if (event.interruptsPolling) polling.value?.cancel()
         scope.launch { perform(event) }
@@ -154,6 +207,7 @@ class WaterSessionController(
         }
     }
     private suspend fun perform(event: WaterSessionUiEvent, restoring: Boolean = false) = lock.withLock {
+        if (retired) return@withLock
         try {
             if (event.interruptsPolling) {
                 fallbackCheck?.cancel()
@@ -200,10 +254,8 @@ class WaterSessionController(
                                 }
                             }
                             WaterSessionUiEvent.SignOut -> {
-                                pendingScanMac = null
-                                if (active != null) throw VendorError(DomainError.Unknown("订单尚未结算，请先核对订单后再退出"))
-                                accounts.signOut(); balanceText = null; session = null; account.value = QuzhiAccountState.SignedOut
-                                scanJob?.cancelAndJoin(); results.value = emptyList()
+                                signOutBlock()?.let { throw VendorError(DomainError.Unknown(it.message)) }
+                                signOutLocked()
                             }
                             WaterSessionUiEvent.RefreshAccount -> {
                                 val signedIn = accounts.session() != null

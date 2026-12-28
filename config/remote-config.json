@@ -1,0 +1,16 @@
+{
+  "modules": [
+    {"key": "academic", "active": true},
+    {"key": "volunteer", "active": true},
+    {"key": "mail", "active": true},
+    {"key": "portal", "active": true},
+    {"key": "card", "active": true},
+    {"key": "pangguai", "active": true},
+    {"key": "quzhi", "active": true},
+    {"key": "bath", "active": true},
+    {"key": "bus", "active": true},
+    {"key": "library", "active": true},
+    {"key": "parcel", "active": true},
+    {"key": "feedback", "active": true}
+  ]
+}

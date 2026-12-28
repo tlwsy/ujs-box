@@ -2,12 +2,15 @@ package com.ujsbox.app.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.view.View
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.captureToImage
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Deterministic JVM Compose screenshot baseline recorder and verifier powered by Robolectric Native Graphics.
@@ -32,7 +35,7 @@ internal object ComposeScreenshotVerifier {
         maxChannelDelta: Int = 12,
         maxDiffPixelRatio: Double = 0.005,
     ) {
-        val actual = node.captureToImage().asAndroidBitmap()
+        val actual = captureBitmap(node)
         val baselineFile = File(snapshotDir, "$name.png")
 
         if (recordMode) {
@@ -99,6 +102,32 @@ internal object ComposeScreenshotVerifier {
                     "(limit ${"%.2f".format(maxDiffPixelRatio * 100)}%, channel tolerance $maxChannelDelta). " +
                     "Artifacts written to '${reportDir.absolutePath}'.",
             )
+        }
+    }
+
+    private fun captureBitmap(node: SemanticsNodeInteraction): Bitmap {
+        val semanticsNode = node.fetchSemanticsNode()
+        val rootView = semanticsNode.root as? View ?: return node.captureToImage().asAndroidBitmap()
+        val bounds = semanticsNode.boundsInRoot
+        val viewWidth = rootView.width
+        val viewHeight = rootView.height
+        require(viewWidth > 0 && viewHeight > 0) {
+            "Root view has invalid dimensions ${viewWidth}x${viewHeight} during snapshot capture."
+        }
+        val fullBitmap = Bitmap.createBitmap(viewWidth, viewHeight, Bitmap.Config.ARGB_8888)
+        rootView.draw(Canvas(fullBitmap))
+
+        val left = bounds.left.roundToInt().coerceIn(0, viewWidth - 1)
+        val top = bounds.top.roundToInt().coerceIn(0, viewHeight - 1)
+        val right = bounds.right.roundToInt().coerceIn(left + 1, viewWidth)
+        val bottom = bounds.bottom.roundToInt().coerceIn(top + 1, viewHeight)
+        val cropWidth = right - left
+        val cropHeight = bottom - top
+        if (left == 0 && top == 0 && cropWidth == viewWidth && cropHeight == viewHeight) {
+            return fullBitmap
+        }
+        return Bitmap.createBitmap(fullBitmap, left, top, cropWidth, cropHeight).also {
+            fullBitmap.recycle()
         }
     }
 

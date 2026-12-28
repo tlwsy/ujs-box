@@ -90,6 +90,10 @@
 	<string>group.com.ujsbox.app</string>
 	<key>UJSBoxFeedbackRelayURL</key>
 	<string>$(FEEDBACK_RELAY_URL)</string>
+	<key>UJSBoxRemoteConfigURL</key>
+	<string>$(REMOTE_CONFIG_URL)</string>
+	<key>UJSBoxUpdateFeedURL</key>
+	<string>$(UPDATE_FEED_URL)</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.ujsbox.app.grade-watch</string>

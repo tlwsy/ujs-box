@@ -40,6 +40,12 @@ class FeedbackReplyMonitor(
         }
     }
 
+    suspend fun resetAfterWipe() = sync.withLock {
+        store.resetAfterWipe()
+        problem.value = null
+        refreshing.value = false
+    }
+
     internal suspend fun setEndpoint(url: String?) = sync.withLock { store.setEndpoint(url) }
 
     private fun relay(): FeedbackRelay {

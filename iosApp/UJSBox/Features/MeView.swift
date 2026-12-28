@@ -13,19 +13,31 @@ struct MeView: View {
         var id: Self { self }
     }
 
+    private struct PendingLogoutItem: Identifiable {
+        let service: AppAccountService
+        let title: String
+        let hint: String
+        var id: String { service.name }
+    }
+
     @Environment(UjsSession.self) private var session
     @Environment(DashboardSnapshot.self) private var dashboard
     @Environment(\.dynamicTypeSize) private var typeSize
     let hub: CampusHubState?
     let uxPrefs: AppUxPreferencesState
+    let updateState: AppUpdateUiState?
     @Binding var autoSyncCourse: Bool
     let onLogin: () -> Void
     let onDiagnostics: (() -> Void)?
     @State private var activeSheet: ActiveSheet?
     @State private var pendingSheet: ActiveSheet?
     @State private var pendingLoginAfterSheet = false
+    @State private var pendingRouteAfterSheet: UjsSession.ServiceRoute?
     @State private var editingGoal = false
     @State private var hours = ""
+    @State private var pendingLogout: PendingLogoutItem?
+    @State private var logoutBlockedMessage: String?
+    @State private var logoutNotice: String?
 
     var body: some View {
         List {
@@ -41,12 +53,57 @@ struct MeView: View {
                     }
                 }
             }
-            Section("账号中心") {
-                account(.card, name: "校园一卡通", symbol: "creditcard", status: cardStatus, alert: cardNeedsAttention)
-                account(.water, name: "趣智饮水", symbol: "drop", status: waterStatus, alert: waterNeedsAttention)
-                account(.bath, name: "洗浴热水", symbol: "shower", status: bathStatus, alert: false)
-                account(.laundry, name: "胖乖洗衣", symbol: "washer", status: laundryStatus, alert: laundryNeedsAttention)
-                account(.parcel, name: "驿站取件", symbol: "shippingbox", status: parcelStatus, alert: false)
+            Section {
+                campusAccountRow
+                account(
+                    .card,
+                    name: "校园一卡通",
+                    symbol: "creditcard",
+                    status: cardStatus,
+                    alert: cardNeedsAttention,
+                    logoutService: dashboard.card?.available == true ? .card : nil
+                )
+                account(
+                    .water,
+                    name: "趣智饮水",
+                    symbol: "drop",
+                    status: waterStatus,
+                    alert: waterNeedsAttention,
+                    logoutService: isWaterSignedIn ? .quzhi : nil
+                )
+                account(
+                    .bath,
+                    name: "洗浴热水",
+                    symbol: "shower",
+                    status: bathStatus,
+                    alert: false,
+                    logoutService: dashboard.bath?.available == true ? .bath : nil
+                )
+                account(
+                    .laundry,
+                    name: "胖乖洗衣",
+                    symbol: "washer",
+                    status: laundryStatus,
+                    alert: laundryNeedsAttention,
+                    logoutService: isLaundrySignedIn ? .pangguai : nil
+                )
+                account(
+                    .parcel,
+                    name: "驿站取件",
+                    symbol: "shippingbox",
+                    status: parcelStatus,
+                    alert: false,
+                    logoutService: parcelHasOfficialSession ? .parcel : nil
+                )
+            } header: {
+                Text("账号中心")
+            } footer: {
+                if let logoutNotice {
+                    Text(logoutNotice)
+                        .foregroundStyle(.tint)
+                } else {
+                    Text("左滑或长按已登录服务可快捷退出单个账号。")
+                }
             }
             Section("个性化") {
                 Button { activeSheet = .editingCards } label: {
@@ -94,8 +151,21 @@ struct MeView: View {
                 .buttonStyle(.plain)
 
                 Button { activeSheet = .about } label: {
-                    Label("关于 UJS Box", systemImage: "info.circle")
-                        .frame(minHeight: UjsTouchTarget.minimum)
+                    LabeledContent {
+                        HStack(spacing: UjsSpacing.xs) {
+                            if updateState?.hasUnreadUpdateBadge == true {
+                                Circle()
+                                    .fill(UjsSemanticColors.successTint)
+                                    .frame(width: UjsSpacing.sm, height: UjsSpacing.sm)
+                                Text("有新版本")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    } label: {
+                        Label("关于 UJS Box", systemImage: "info.circle")
+                    }
+                    .frame(minHeight: UjsTouchTarget.minimum)
                 }
                 .buttonStyle(.plain)
             }
@@ -131,6 +201,9 @@ struct MeView: View {
             if pendingLoginAfterSheet {
                 pendingLoginAfterSheet = false
                 onLogin()
+            } else if let route = pendingRouteAfterSheet {
+                pendingRouteAfterSheet = nil
+                session.paths[.me] = [route]
             } else if let next = pendingSheet {
                 pendingSheet = nil
                 activeSheet = next
@@ -150,10 +223,17 @@ struct MeView: View {
                     onReopenOnboarding: {
                         session.appUxPreferencesViewModel.resetOnboarding()
                         pendingSheet = .guide
+                    },
+                    onOpenWater: {
+                        pendingRouteAfterSheet = .water
                     }
                 )
             case .about:
-                SettingsAboutSheetView(onOpenGuide: { pendingSheet = .guide })
+                SettingsAboutSheetView(
+                    updateState: updateState,
+                    onOpenFeedback: { pendingRouteAfterSheet = .feedback },
+                    onOpenGuide: { pendingSheet = .guide }
+                )
             case .guide:
                 OnboardingGuideSheetView(
                     campusStatus: dashboard.connected ? "已连接" : (dashboard.offline ? "离线缓存" : "未登录"),
@@ -166,6 +246,42 @@ struct MeView: View {
                     onSkip: { session.appUxPreferencesViewModel.dismissOnboarding() }
                 )
             }
+        }
+        .alert(
+            "退出\(pendingLogout?.title ?? "账号")？",
+            isPresented: Binding(
+                get: { pendingLogout != nil },
+                set: { if !$0 { pendingLogout = nil } }
+            ),
+            presenting: pendingLogout
+        ) { item in
+            Button("取消", role: .cancel) {
+                pendingLogout = nil
+            }
+            Button("退出登录", role: .destructive) {
+                pendingLogout = nil
+                performQuickLogout(item)
+            }
+        } message: { item in
+            Text(item.hint)
+        }
+        .alert(
+            "暂不可退出趣智饮水",
+            isPresented: Binding(
+                get: { logoutBlockedMessage != nil },
+                set: { if !$0 { logoutBlockedMessage = nil } }
+            ),
+            presenting: logoutBlockedMessage
+        ) { _ in
+            Button("前往趣智饮水核对") {
+                logoutBlockedMessage = nil
+                session.paths[.me] = [.water]
+            }
+            Button("知道了", role: .cancel) {
+                logoutBlockedMessage = nil
+            }
+        } message: { message in
+            Text(message)
         }
         .alert("志愿目标时长", isPresented: $editingGoal) {
             TextField("小时", text: $hours).keyboardType(.decimalPad)
@@ -204,6 +320,39 @@ struct MeView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private var campusAccountRow: some View {
+        Button(action: onLogin) {
+            LabeledContent {
+                Text(dashboard.connected ? "已连接" : (dashboard.offline ? "离线缓存" : dashboard.accountLabel))
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(dashboard.authConflict != nil ? UjsSemanticColors.dangerTint : .secondary)
+            } label: {
+                Label("统一身份认证", systemImage: "graduationcap")
+            }
+            .frame(minHeight: UjsTouchTarget.minimum)
+        }
+        .buttonStyle(.plain)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if dashboard.hasCampusAccess {
+                Button(role: .destructive) {
+                    promptLogout(.campus)
+                } label: {
+                    Label("退出", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+            }
+        }
+        .contextMenu {
+            if dashboard.hasCampusAccess {
+                Button(role: .destructive) {
+                    promptLogout(.campus)
+                } label: {
+                    Label("退出统一身份认证", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+            }
+        }
     }
 
     private var assets: some View {
@@ -279,7 +428,8 @@ struct MeView: View {
         name: String,
         symbol: String,
         status: String,
-        alert: Bool = false
+        alert: Bool = false,
+        logoutService: AppAccountService? = nil
     ) -> some View {
         NavigationLink(value: route) {
             LabeledContent {
@@ -292,6 +442,207 @@ struct MeView: View {
             }
             .frame(minHeight: UjsTouchTarget.minimum)
         }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if let logoutService {
+                Button(role: .destructive) {
+                    promptLogout(logoutService)
+                } label: {
+                    Label("退出", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+            }
+        }
+        .contextMenu {
+            if let logoutService {
+                Button(role: .destructive) {
+                    promptLogout(logoutService)
+                } label: {
+                    Label("退出\(name)", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+            }
+        }
+    }
+
+    private func promptLogout(_ service: AppAccountService) {
+        let title: String
+        let hint: String
+        switch service {
+        case .campus:
+            title = "统一身份认证"
+            hint = "将退出江苏大学统一身份认证及关联的校内与校园卡会话，不影响趣智、胖乖或驿站取件登录。"
+        case .card:
+            title = "校园一卡通"
+            hint = "仅清除校园一卡通授权与缓存，保留统一身份认证登录状态。"
+        case .quzhi:
+            title = "趣智饮水"
+            hint = "将退出趣智饮水账号并清除本机饮水设备缓存；若存在未结算用水订单，系统将阻止退出。"
+        case .bath:
+            title = "洗浴热水"
+            hint = "仅退出后勤洗浴账号，不影响趣智饮水与提醒设置。"
+        case .pangguai:
+            title = "胖乖洗衣"
+            hint = "将退出胖乖生活账号，保留用于防重复下单的商户订单上下文。"
+        case .parcel:
+            title = "驿站取件"
+            hint = "将清除淘宝/菜鸟官方网页会话与同步包裹，保留手动录入和短信导入的取件码。"
+        }
+        pendingLogout = PendingLogoutItem(service: service, title: title, hint: hint)
+    }
+
+    private func performQuickLogout(_ item: PendingLogoutItem) {
+        logoutNotice = nil
+        if item.service == .parcel {
+            Task { @MainActor in
+                logoutNotice = await performParcelTwoPhaseLogout()
+            }
+            return
+        }
+        Task { @MainActor in
+            do {
+                let result = try await session.accountManagement.signOut(service: item.service)
+                switch onEnum(of: result) {
+                case .success:
+                    switch item.service {
+                    case .bath:
+                        session.bathViewModel.onEvent(event: BathUiEventRefresh.shared)
+                    case .pangguai:
+                        session.pangguaiViewModel.onEvent(event: PangguaiUiEventRefresh.shared)
+                    case .card, .campus, .quzhi, .parcel:
+                        break
+                    }
+                    logoutNotice = "已退出\(item.title)"
+                case .blockedByUnsettledWater(let blocked):
+                    logoutBlockedMessage = blocked.message
+                case .failed(let failed):
+                    logoutNotice = failed.message
+                }
+            } catch {
+                logoutNotice = "退出\(item.title)失败，请重试。"
+            }
+        }
+    }
+
+    private func performParcelTwoPhaseLogout() async -> String {
+        let activeSession = session
+        let model = activeSession.parcelViewModel
+        let token: Int64
+        if case .content(let content) = onEnum(of: model.state.value),
+           content.isLoggingOutOfficialSession,
+           content.logoutRequestToken != 0 {
+            token = content.logoutRequestToken
+        } else {
+            let previousToken: Int64
+            if case .content(let content) = onEnum(of: model.state.value) {
+                previousToken = content.logoutRequestToken
+            } else {
+                previousToken = 0
+            }
+            model.onEvent(event: ParcelUiEventRequestLogoutOfficialSession.shared)
+
+            let tokenOutcome = await awaitParcelToken(
+                activeSession: activeSession,
+                previousToken: previousToken,
+                timeoutSeconds: 4
+            )
+            switch tokenOutcome {
+            case .token(let resolved):
+                token = resolved
+            case .failed(let message):
+                return message
+            }
+        }
+        ParcelWebSessionStore.shared.requestLogoutCleanup(for: model, token: token)
+        return await awaitParcelLogoutCompletion(
+            activeSession: activeSession,
+            token: token,
+            timeoutSeconds: 10
+        )
+    }
+
+    private enum ParcelTokenWaitOutcome: Sendable {
+        case token(Int64)
+        case failed(String)
+    }
+
+    private func awaitParcelToken(
+        activeSession: UjsSession,
+        previousToken: Int64,
+        timeoutSeconds: Int
+    ) async -> ParcelTokenWaitOutcome {
+        await withTaskGroup(of: ParcelTokenWaitOutcome.self) { group in
+            group.addTask { @MainActor in
+                for await state in activeSession.parcelViewModel.state {
+                    guard !Task.isCancelled else { return .failed("已取消退出驿站取件") }
+                    switch onEnum(of: state) {
+                    case .content(let content):
+                        if content.logoutRequestToken != 0 && content.logoutRequestToken != previousToken {
+                            return .token(content.logoutRequestToken)
+                        }
+                    case .maintenance:
+                        return .failed("驿站服务维护中，暂无法退出官方会话")
+                    case .error:
+                        return .failed("驿站服务暂不可用，请进入驿站取件页重试")
+                    case .loading:
+                        break
+                    }
+                }
+                return .failed("驿站账号退出请求未能启动，请进入驿站取件页重试")
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(timeoutSeconds))
+                return .failed("驿站账号退出请求超时，请进入驿站取件页重试")
+            }
+            let first = await group.next() ?? .failed("驿站账号退出请求未能启动，请进入驿站取件页重试")
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private func awaitParcelLogoutCompletion(
+        activeSession: UjsSession,
+        token: Int64,
+        timeoutSeconds: Int
+    ) async -> String {
+        await withTaskGroup(of: String.self) { group in
+            group.addTask { @MainActor in
+                for await state in activeSession.parcelViewModel.state {
+                    guard !Task.isCancelled else { return "已取消退出驿站取件" }
+                    switch onEnum(of: state) {
+                    case .content(let content):
+                        if content.logoutRequestToken == token && !content.isLoggingOutOfficialSession {
+                            let err = content.inlineError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if !err.isEmpty {
+                                return err
+                            }
+                            if !content.hasNativeSession && !content.hasOfficialSessionHint {
+                                do {
+                                    let confirmed = try await activeSession.parcelViewModel.confirmOfficialLogout(token: token)
+                                    if ((confirmed as Any) as? NSNumber)?.boolValue == true {
+                                        return "已退出驿站取件"
+                                    }
+                                } catch {
+                                    return "清理官方网页会话失败，请重试"
+                                }
+                            }
+                            return "清理官方网页会话失败，请重试"
+                        }
+                    case .maintenance:
+                        return "驿站服务维护中，清理状态未确认"
+                    case .error:
+                        return "驿站服务暂不可用，请进入驿站取件页核对会话状态"
+                    case .loading:
+                        break
+                    }
+                }
+                return "清理官方网页会话失败，请重试"
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(timeoutSeconds))
+                return "清理驿站官方网页会话超时，请进入驿站取件页重试"
+            }
+            let first = await group.next() ?? "清理官方网页会话失败，请重试"
+            group.cancelAll()
+            return first
+        }
     }
 
     private var notificationSummary: String {
@@ -299,6 +650,25 @@ struct MeView: View {
             return String(format: "免打扰 %02d:00–%02d:00", Int(uxPrefs.dndStartHour), Int(uxPrefs.dndEndHour))
         }
         return "提醒矩阵"
+    }
+
+    private var isWaterSignedIn: Bool {
+        guard let account = dashboard.waterAccount else { return false }
+        if case .signedIn = onEnum(of: account) { return true }
+        return false
+    }
+
+    private var isLaundrySignedIn: Bool {
+        guard let account = dashboard.laundryAccount else { return false }
+        if case .signedIn = onEnum(of: account) { return true }
+        return false
+    }
+
+    private var parcelHasOfficialSession: Bool {
+        if case .content(let content) = onEnum(of: session.parcelViewModel.state.value) {
+            return content.hasNativeSession || content.hasOfficialSessionHint
+        }
+        return false
     }
 
     private var cardNeedsAttention: Bool {
@@ -330,7 +700,7 @@ struct MeView: View {
 
     private var parcelStatus: String {
         if let badge = dashboard.badge(for: "parcel") { return badge }
-        return "独立授权"
+        return parcelHasOfficialSession ? "已授权" : "独立授权"
     }
 
     private var waterNeedsAttention: Bool {

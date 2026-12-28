@@ -22,11 +22,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlin.time.Clock
 
 private const val SOON_MS = 48L * 3_600_000
 private const val OVERDUE_MS = 72L * 3_600_000
+private const val LOGOUT_CONFIRMATION_TIMEOUT_MS = 4_000L
+
+private class ParcelLogoutReceipt(val token: Long) {
+    var nativeCleared = false
+    var webCleared = false
+}
 
 class ParcelViewModel internal constructor(
     private val entry: ParcelModuleEntry,
@@ -71,6 +79,7 @@ class ParcelViewModel internal constructor(
     private var bootstrapJob: Job? = null
 
     private var logoutToken = 0L
+    private var logoutReceipt: ParcelLogoutReceipt? = null
 
     // The native clear operation outlives Content when maintenance or a read error interrupts it.
     private var pendingLogoutToken: Long? = null
@@ -413,7 +422,9 @@ class ParcelViewModel internal constructor(
                     waybillSearch.invalidateSilentResult(clearQuery = true)
                     pendingLogoutToken = ++logoutToken
                     // A collector can complete web logout and reauthorize as soon as we publish.
-                    clearNativeSession(logoutToken)
+                    val receipt = ParcelLogoutReceipt(logoutToken)
+                    logoutReceipt = receipt
+                    clearNativeSession(receipt)
                     screen.value = current.withoutIdentity().copy(
                         logoutRequestToken = logoutToken,
                         isLoggingOutOfficialSession = true,
@@ -452,7 +463,20 @@ class ParcelViewModel internal constructor(
         }
     }
 
-    private fun clearNativeSession(token: Long) {
+    /** Called after web completion. A timeout only stops waiting, never the secure-store operation. */
+    suspend fun confirmOfficialLogout(token: Long): Boolean = withContext(scope.coroutineContext.minusKey(Job)) {
+        val receipt = logoutReceipt?.takeIf { it.token == token && it.webCleared }
+        if (receipt == null) return@withContext false
+        withTimeoutOrNull(LOGOUT_CONFIRMATION_TIMEOUT_MS) {
+            clearSessionJob?.join()
+            val current = screen.value as? Content
+            val signedOut = current != null && !current.hasNativeSession && !current.hasOfficialSessionHint
+            logoutReceipt === receipt && receipt.nativeCleared && signedOut
+        } == true
+    }
+
+    private fun clearNativeSession(receipt: ParcelLogoutReceipt) {
+        val token = receipt.token
         // Web logout can finish before this coroutine even acquires the session lock.
         // Keep repeated logouts ordered, and let subsequent imports wait for the last clear.
         val previousClear = clearSessionJob
@@ -460,6 +484,8 @@ class ParcelViewModel internal constructor(
             previousClear?.join()
             try {
                 sessionMutex.withLock { nativeGateway.clearSession() }
+                ensureActive()
+                receipt.nativeCleared = true
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -477,6 +503,8 @@ class ParcelViewModel internal constructor(
 
     private fun handleCookieSync(cookies: List<ParcelSessionCookie>) {
         if (nativeGateway === NoOpParcelNativeGateway || cookies.isEmpty()) return
+        // Reauthorization supersedes the old confirmation, even while it waits for native clear.
+        logoutReceipt = null
         cookieImportJob?.cancel()
         cookieImportJob = scope.launch {
             clearSessionJob?.join()
@@ -550,6 +578,7 @@ class ParcelViewModel internal constructor(
         } catch (_: Exception) {
             "官方网页已退出，本地登录提示未能更新"
         }
+        logoutReceipt?.takeIf { it.token == event.token }?.webCleared = event.success && failure == null
         val content = screen.value as? Content
         if (content == null) {
             deferredLogoutError = failure

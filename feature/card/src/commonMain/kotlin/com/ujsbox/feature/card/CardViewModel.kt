@@ -40,12 +40,14 @@ class CardViewModel internal constructor(
         if (repository != null) viewModelScope.launch {
             try {
                 withContext(Dispatchers.Default) { repository.owners }.collect { next ->
+                    val revoked = next != null && repository.requiresAuthorization(next)
                     val switchedAccount = owner != null && next != null && owner != next
                     reset()
                     if (switchedAccount) desiredSection = CardSection.OVERVIEW
                     owner = next
                     render(if (next == null) CardUiState.SignedOut else CardUiState.Loading)
-                    if (next != null) refresh()
+                    if (revoked) render(CardUiState.CardAuthRequired("请重新授权校园卡", true))
+                    else if (next != null) refresh()
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { fail(DomainError.Unknown("无法读取校园登录状态")) }

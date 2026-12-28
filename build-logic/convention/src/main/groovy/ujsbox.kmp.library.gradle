@@ -7,7 +7,7 @@ kotlin {
     androidLibrary {
         def suffix = project.path == ':shared-umbrella' ? 'shared' : project.path.substring(1).replace(':', '.').replace('-', '')
         namespace = 'com.ujsbox.' + suffix
-        compileSdk = 37
+        compileSdk = 36
         minSdk = 26
         withHostTestBuilder {}
     }

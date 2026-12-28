@@ -105,6 +105,7 @@ internal interface CardProfileRuntime {
 internal interface CardProfileStoreGateway {
     fun isMultiProfileSupported(): Boolean
     fun allProfileNames(): List<String>
+    fun tryListOwnedProfileNames(): List<String>? = if (isMultiProfileSupported()) allProfileNames() else emptyList()
     fun getOrCreateProfile(name: String): CardProfileRuntime?
     fun deleteProfile(name: String): Boolean
 }
@@ -115,6 +116,17 @@ private object AndroidXProfileStoreGateway : CardProfileStoreGateway {
 
     override fun allProfileNames(): List<String> =
         runCatching { ProfileStore.getInstance().allProfileNames }.getOrDefault(emptyList())
+
+    override fun tryListOwnedProfileNames(): List<String>? {
+        val supported = runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        }.getOrNull()
+        return when (supported) {
+            null -> null
+            false -> emptyList()
+            true -> runCatching { ProfileStore.getInstance().allProfileNames }.getOrNull()
+        }
+    }
 
     override fun getOrCreateProfile(name: String): CardProfileRuntime? {
         val store = runCatching { ProfileStore.getInstance() }.getOrNull() ?: return null
@@ -184,6 +196,30 @@ internal class ProfileBackedCardWebIsolationEngine(
         coldStartSwept.set(true)
         return removed
     }
+
+    suspend fun wipeOwnedProfiles(): Boolean {
+        val names = gateway.tryListOwnedProfileNames() ?: return false
+        var allCleared = true
+        for (name in names.filter { it.startsWith(CARD_PROFILE_PREFIX) }) {
+            if (!wipeSingleProfile(name)) allCleared = false
+        }
+        return allCleared
+    }
+
+    private suspend fun wipeSingleProfile(name: String): Boolean =
+        if (runCatching { gateway.deleteProfile(name) }.getOrDefault(false)) {
+            true
+        } else {
+            val runtime = runCatching { gateway.getOrCreateProfile(name) }.getOrNull()
+            if (runtime == null) {
+                false
+            } else {
+                val cookiesOk = runCatching { runtime.clearCookies() }.getOrDefault(false)
+                val storageOk = runCatching { runtime.clearWebStorage() }.getOrDefault(false)
+                runCatching { gateway.deleteProfile(name) }
+                cookiesOk && storageOk
+            }
+        }
 
     override fun createEphemeralProfile(): CardIsolatedProfileHandle? {
         if (!gateway.isMultiProfileSupported()) return null

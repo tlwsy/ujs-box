@@ -21,7 +21,7 @@ class HttpClientFactoryTest {
     private val factory = HttpClientFactory()
 
     @Test fun redirectAndReplayPoliciesReachTheEngine() = runBlocking {
-        val singleUse = setOf(NetworkNamespace.QUZHI, NetworkNamespace.PANGGUAI, NetworkNamespace.FEEDBACK,
+        val singleUse = setOf(NetworkNamespace.REMOTE_CONFIG, NetworkNamespace.QUZHI, NetworkNamespace.PANGGUAI, NetworkNamespace.FEEDBACK,
             NetworkNamespace.QUZHI_LOGISTICS, NetworkNamespace.LIBRARY, NetworkNamespace.CARD)
         for (namespace in NetworkNamespace.entries) {
             val isolated = factory.createClient(namespace)

@@ -1,6 +1,7 @@
 plugins {
     id("ujsbox.kmp.library")
     alias(libs.plugins.skie)
+    alias(libs.plugins.serialization)
 }
 
 kotlin.sourceSets {
@@ -26,6 +27,7 @@ kotlin.sourceSets {
         api(project(":feature:parcel"))
         api(project(":feature:feedback"))
         api(libs.lifecycle.viewmodel)
+        implementation(libs.serialization.json)
     }
 }
 

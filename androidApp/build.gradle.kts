@@ -3,23 +3,47 @@ plugins {
     alias(libs.plugins.compose)
 }
 
+fun setting(name: String): String? = providers.gradleProperty(name)
+    .orElse(providers.environmentVariable(name)).orNull?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.ujsbox.app"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.ujsbox.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.4.0"
-        val feedbackRelayUrl = (project.findProperty("FEEDBACK_RELAY_URL") as? String)
-            ?: System.getenv("FEEDBACK_RELAY_URL")
-            ?: ""
-        val escapedRelayUrl = feedbackRelayUrl
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-        buildConfigField("String", "FEEDBACK_RELAY_URL", "\"$escapedRelayUrl\"")
+        versionCode = setting("UJSBOX_VERSION_CODE")?.toInt() ?: 1
+        versionName = setting("UJSBOX_VERSION_NAME") ?: "0.5.0"
+        for (key in listOf("FEEDBACK_RELAY_URL", "REMOTE_CONFIG_URL", "UPDATE_FEED_URL")) {
+            val value = setting(key).orEmpty().trim()
+            require(value.none { it.isISOControl() }) { "Invalid $key" }
+            val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+            buildConfigField("String", key, "\"$escaped\"")
+        }
+    }
+
+    val releaseSigning = setting("ANDROID_RELEASE_KEYSTORE_PATH")?.let { path ->
+        signingConfigs.create("release") {
+            storeFile = rootProject.file(path)
+            storePassword = requireNotNull(setting("ANDROID_RELEASE_STORE_PASSWORD"))
+            keyAlias = requireNotNull(setting("ANDROID_RELEASE_KEY_ALIAS"))
+            keyPassword = requireNotNull(setting("ANDROID_RELEASE_KEY_PASSWORD"))
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig = releaseSigning
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+    lint {
+        lintConfig = file("lint.xml")
+        abortOnError = true
+        checkReleaseBuilds = true
     }
 
     compileOptions {
@@ -68,6 +92,7 @@ dependencies {
     implementation(libs.androidx.webkit)
     implementation(libs.alipay)
     implementation(libs.maplibre.android)
+    // Newer Android variants require compileSdk 37, including transitive requests.
     implementation(libs.okhttp)
     implementation(libs.camerax.core)
     implementation(libs.camerax.camera2)

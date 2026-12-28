@@ -29,6 +29,9 @@ import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.volunteer.VolunteerViewModel
 import com.ujsbox.schoolauth.CampusAuthUiEvent
 import com.ujsbox.schoolauth.CampusAuthViewModel
+import com.ujsbox.shared.AppAccountManagementCoordinator
+import com.ujsbox.shared.AppDataWipeResult
+import com.ujsbox.shared.AppUpdateViewModel
 
 // IDs also serve as canonical hosts and saved-state keys. Only cross-tab targets need constants.
 internal const val ACADEMIC_TAB_ID = "academic"
@@ -55,7 +58,12 @@ internal class RootTabScope(
     val dynamicColorEnabled: Boolean = true,
     val onSetDynamicColor: (Boolean) -> Unit = {},
     val onClearCaches: () -> Unit = { models.clearNonEssentialCaches() },
+    val onWipeAllData: suspend () -> AppDataWipeResult = { models.wipeAllLocalData() },
 ) {
+    val appUpdateViewModel: AppUpdateViewModel get() = models.appUpdateViewModel
+    val accountManagement: AppAccountManagementCoordinator get() = models.accountManagement
+    fun hasUnsettledWaterSession(): Boolean = models.hasUnsettledWaterSession()
+
     fun <T : ViewModel> get(modelClass: Class<T>): T = models.get(modelClass)
 
     inline fun <reified T : ViewModel> viewModel(): T = get(T::class.java)
@@ -143,6 +151,10 @@ internal val rootTabs = listOf(
             dynamicColorEnabled = dynamicColorEnabled,
             onSetDynamicColor = onSetDynamicColor,
             onClearCaches = onClearCaches,
+            appUpdate = appUpdateViewModel,
+            accountManagement = accountManagement,
+            hasUnsettledWaterSession = ::hasUnsettledWaterSession,
+            onWipeAllData = onWipeAllData,
             onLogin = onLogin,
             onTimetable = { navigation.openAcademic(AcademicTab.TIMETABLE, access.canViewRecords) },
             onGrades = { navigation.openAcademic(AcademicTab.GRADES, access.canViewRecords) },

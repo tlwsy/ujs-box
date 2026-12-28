@@ -92,6 +92,7 @@ class DashboardCustomizationUiTest {
         try {
             val hub = CampusHubViewModel(cache)
             hub.toggleCard("mail")
+            val snapshotPrefs = hub.state.value
             composeRule.setContent {
                 UjsBoxTheme(darkTheme = false, dynamicColor = false) {
                     Surface(
@@ -107,7 +108,7 @@ class DashboardCustomizationUiTest {
                                 .padding(UjsSpacing.lg),
                         ) {
                             DashboardEditorContent(
-                                prefs = hub.state.value,
+                                prefs = snapshotPrefs,
                                 onAddShortcut = {},
                                 onRemoveShortcut = {},
                                 onMoveShortcut = { _, _ -> },

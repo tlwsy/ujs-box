@@ -28,6 +28,8 @@ internal class PortalWebIsolationEngine(
 
     fun sweepStaleProfiles(): Int = profiles.sweepStaleProfiles()
 
+    suspend fun wipeOwnedProfiles(): Boolean = profiles.wipeOwnedProfiles()
+
     fun acquireSession(): PortalWebSessionAcquisition {
         val session = profiles.acquire() ?: return PortalWebSessionAcquisition.Failed
         return PortalWebSessionAcquisition.Ready(PortalWebSessionHandle(session))

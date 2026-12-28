@@ -24,6 +24,7 @@ internal actual fun platformClient(cookies: CookiesStorage, disableRedirects: Bo
         configureSession {
             setHTTPShouldSetCookies(false)
             setHTTPCookieStorage(null)
+            if (disableReplay) setURLCredentialStorage(null)
             // Keep authenticated responses, including water commands, out of the shared NSURLCache.
             if (disableRedirects) setURLCache(null)
         }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <issue id="NewApi" severity="error" />
+    <!-- Both private location helpers check permissions in their callers and catch
+         SecurityException across the callback boundary. Keep all other checks on. -->
+    <issue id="MissingPermission" severity="error">
+        <ignore path="src/main/kotlin/com/ujsbox/app/ui/bus/BusLocationEffect.kt" />
+        <ignore path="src/main/kotlin/com/ujsbox/app/PangguaiOrderAuthority.kt" />
+    </issue>
+    <issue id="UseKtx" severity="ignore" />
+</lint>

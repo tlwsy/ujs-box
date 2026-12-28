@@ -59,7 +59,24 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) consumeDeepLink(intent)
 
         val app = application as UjsBoxApplication
-        val models = RootModels.forOwner(this, app.container)
+        val boundEpoch = app.containerEpoch.value
+        val activeContainer = app.container
+        activeContainer.triggerRemoteConfigRefresh()
+        activeContainer.appUpdateViewModel.checkOnLaunchIfDue(
+            currentVersion = BuildConfig.VERSION_NAME,
+            nowEpochMillis = System.currentTimeMillis(),
+        )
+        val models = RootModels.forOwner(this, activeContainer)
+        lifecycleScope.launch {
+            app.containerEpoch.collect { epoch ->
+                if (epoch != boundEpoch) {
+                    unregisterFeedbackNetworkCallback?.invoke()
+                    unregisterFeedbackNetworkCallback = null
+                    viewModelStore.clear()
+                    recreate()
+                }
+            }
+        }
 
         val academicViewModel = models.viewModel<AcademicViewModel>()
         val pangguaiViewModel = models.viewModel<PangguaiViewModel>()
@@ -96,19 +113,19 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
-            app.container.gradeReleaseMonitor.state.collect { watchState ->
+            activeContainer.gradeReleaseMonitor.state.collect { watchState ->
                 GradeWatchBridge.reconcileSchedule(app, watchState)
             }
         }
         lifecycleScope.launch {
-            app.container.feedbackReplyMonitor.state.collect { watchState ->
+            activeContainer.feedbackReplyMonitor.state.collect { watchState ->
                 FeedbackWatchBridge.reconcileSchedule(app, watchState)
             }
         }
         lifecycleScope.launch {
             var observedScope = false
             var lastScope: String? = null
-            app.container.campusSessionClient.cacheScope.collect { scope ->
+            activeContainer.campusSessionClient.cacheScope.collect { scope ->
                 val changed = observedScope && lastScope != scope
                 val signedOutAtLaunch = !observedScope && scope == null
                 observedScope = true
@@ -144,6 +161,10 @@ class MainActivity : ComponentActivity() {
                 academicViewModel.onEvent(AcademicUiEvent.SyncGradeWatchOnForeground)
                 parcelViewModel.onEvent(ParcelUiEvent.Refresh)
                 feedbackViewModel.onEvent(FeedbackUiEvent.LoadInitial)
+                activeContainer.appUpdateViewModel.checkOnLaunchIfDue(
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    nowEpochMillis = System.currentTimeMillis(),
+                )
                 val academicPlan = academicViewModel.reminderPlan.value
                 if (academicPlan.ready && academicPlan.alerts.isNotEmpty()) {
                     app.academicAlarms.reconcile(academicPlan)
@@ -167,6 +188,7 @@ class MainActivity : ComponentActivity() {
                 AppAppearanceMode.LIGHT -> false
                 AppAppearanceMode.DARK -> true
             }
+            val postWipeWarning by app.postWipeWarning.collectAsStateWithLifecycle()
             UjsBoxTheme(darkTheme = darkTheme, dynamicColor = dynamicColorEnabled) {
                 UjsBoxRootScreen(
                     models = models,
@@ -181,6 +203,9 @@ class MainActivity : ComponentActivity() {
                         dynamicColorEnabled = enabled
                         androidUxPrefs.edit { putBoolean(KEY_DYNAMIC_COLOR, enabled) }
                     },
+                    onWipeAllData = { app.executeFullWipe() },
+                    postWipeWarning = postWipeWarning,
+                    onDismissPostWipeWarning = app::dismissPostWipeWarning,
                 )
             }
         }

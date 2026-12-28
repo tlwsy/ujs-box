@@ -14,7 +14,7 @@ import kotlinx.serialization.json.*
 import kotlin.io.encoding.Base64
 import kotlin.time.Clock
 
-internal data class Owner(val scope: String, val mode: CampusNetworkMode)
+internal data class Owner(val scope: String, val mode: CampusNetworkMode, val revision: Long = 0)
 
 @Serializable
 internal data class CardCache(
@@ -72,11 +72,24 @@ class CardRepository(
     private val mutex = Mutex()
     private val tokenKey = "bearer.v1"
     private val cacheOwner = "owner.v1"
+    private val revision = MutableStateFlow(0L)
+    private val revokedOwner = MutableStateFlow<Owner?>(null)
+    internal fun requiresAuthorization(owner: Owner) = revokedOwner.value == owner
+    suspend fun signOut() {
+        mutex.withLock {
+            revokedOwner.value = owner()?.copy(revision = revision.value + 1)
+            revision.value++
+            secure.clear(ns)
+            cache.clear(ns)
+        }
+        cookies.invalidate()
+    }
+
     internal fun owner(): Owner? {
         if (session.sessionState.value != CampusAuthSessionState.Authenticated) return null
-        return session.cacheScope.value?.let { Owner(it, session.networkMode.value) }
+        return session.cacheScope.value?.let { Owner(it, session.networkMode.value, revision.value) }
     }
-    internal val owners get() = combine(session.sessionState, session.cacheScope, session.networkMode) { _, _, _ ->
+    internal val owners get() = combine(session.sessionState, session.cacheScope, session.networkMode, revision) { _, _, _, _ ->
         owner()
     }.distinctUntilChanged()
     internal fun check(owner: Owner) {
@@ -155,6 +168,7 @@ class CardRepository(
             mutex.withLock {
                 check(owner)
                 if (stored != token) secure.write(ns, tokenKey, owner.scope + "\n" + token)
+                revokedOwner.value = null
             }
             CardApi(this@CardRepository, client, owner, token, signals, ignore)
         }

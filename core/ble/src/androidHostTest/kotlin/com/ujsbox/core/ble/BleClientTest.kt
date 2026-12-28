@@ -7,6 +7,18 @@ import kotlin.test.*
 class BleClientTest {
     private val unavailable = listOf(BleState.PermissionRequired, BleState.BluetoothDisabled, BleState.Unsupported)
 
+    @Test fun failedProbeDoesNotAttemptConnectionAndRetryCanRecover() = runBlocking {
+        var calls = 0
+        val client = KableBleClient {
+            if (++calls == 1) error("probe failed")
+            BleState.BluetoothDisabled
+        }
+        assertFailsWith<IllegalStateException> { client.connect("missing") }
+        assertEquals(BleState.Unsupported, client.state.value)
+        assertEquals(BleState.BluetoothDisabled, client.refreshState())
+        assertEquals(2, calls)
+    }
+
     @Test fun stubReportsItsConfiguredStateAndNeverInventsDevices() = runBlocking {
         for (initial in unavailable + BleState.Ready) {
             val client = StubBleClient(initial)

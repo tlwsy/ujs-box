@@ -22,7 +22,10 @@ import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.volunteer.VolunteerViewModel
 import com.ujsbox.schoolauth.CampusAuthViewModel
 import com.ujsbox.schoolauth.CampusSessionClient
+import com.ujsbox.shared.AppAccountManagementCoordinator
 import com.ujsbox.shared.AppContainer
+import com.ujsbox.shared.AppDataWipeResult
+import com.ujsbox.shared.AppUpdateViewModel
 import com.ujsbox.shared.ScanRouter
 
 /**
@@ -39,8 +42,12 @@ internal class RootModels private constructor(
     val remoteConfigStore: RemoteConfigStore get() = container.remoteConfigStore
     val campusSessionClient: CampusSessionClient get() = container.campusSessionClient
     val scanRouter: ScanRouter get() = container.scanRouter
+    val appUpdateViewModel: AppUpdateViewModel get() = container.appUpdateViewModel
+    val accountManagement: AppAccountManagementCoordinator get() = container.accountManagement
 
     fun clearNonEssentialCaches() = container.clearNonEssentialCaches()
+    fun hasUnsettledWaterSession(): Boolean = container.hasUnsettledWaterSession()
+    suspend fun wipeAllLocalData(): AppDataWipeResult = container.wipeAllLocalData()
 
     @Suppress("UNCHECKED_CAST")
     fun <T : ViewModel> get(modelClass: Class<T>): T = resolver(modelClass) as T

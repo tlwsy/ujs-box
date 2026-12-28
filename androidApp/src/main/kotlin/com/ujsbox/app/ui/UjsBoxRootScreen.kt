@@ -33,6 +33,7 @@ import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.feedback.FeedbackUiEvent
 import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.schoolauth.CampusAuthViewModel
+import com.ujsbox.shared.AppDataWipeResult
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -65,6 +66,9 @@ internal fun UjsBoxRootScreen(
     tabs: List<RootTab> = rootTabs,
     dynamicColorEnabled: Boolean = true,
     onSetDynamicColor: (Boolean) -> Unit = {},
+    onWipeAllData: suspend () -> AppDataWipeResult = { models.wipeAllLocalData() },
+    postWipeWarning: String? = null,
+    onDismissPostWipeWarning: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val devPrefs = remember(context) {
@@ -86,6 +90,7 @@ internal fun UjsBoxRootScreen(
     var scanPresentation by remember { mutableStateOf<UnifiedScanPresentation?>(null) }
     var pendingTimetableImport by remember { mutableStateOf<Pair<String, String?>?>(null) }
     val pendingCrash = crashReporter?.unacknowledgedCrash?.collectAsStateWithLifecycle()?.value
+    val updateState by models.appUpdateViewModel.state.collectAsStateWithLifecycle()
     val onLogin = { showAuthSheet = true }
 
     LaunchedEffect(pendingTimetableImport) {
@@ -163,6 +168,7 @@ internal fun UjsBoxRootScreen(
         developerModeEnabled = developerModeEnabled,
         onUnlock = { setPanelVisible(true) },
         onLogin = onLogin,
+        hasUpdateBadge = updateState.hasUnreadUpdateBadge,
     ) {
         val page = navigation.page
         if (page != null) {
@@ -184,6 +190,7 @@ internal fun UjsBoxRootScreen(
                             Context.MODE_PRIVATE,
                         ).edit { clear() }
                     },
+                    onWipeAllData = onWipeAllData,
                 )
                 selectedTab.content(scope)
             }
@@ -300,6 +307,20 @@ internal fun UjsBoxRootScreen(
             report = inspectedCrash!!,
             crashReporter = crashReporter,
             onDismiss = { inspectedCrash = null },
+        )
+    }
+
+    if (postWipeWarning != null) {
+        AlertDialog(
+            onDismissRequest = onDismissPostWipeWarning,
+            shape = UjsRadius.cardShape,
+            title = { Text("部分网页缓存未完全确认清理") },
+            text = { Text(postWipeWarning) },
+            confirmButton = {
+                TextButton(onClick = onDismissPostWipeWarning) {
+                    Text("知道了")
+                }
+            },
         )
     }
 }

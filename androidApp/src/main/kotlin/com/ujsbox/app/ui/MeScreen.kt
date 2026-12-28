@@ -1,14 +1,17 @@
 package com.ujsbox.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -18,6 +21,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.R
+import com.ujsbox.app.design.LocalUjsSemanticColors
 import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
@@ -27,6 +31,7 @@ import com.ujsbox.app.ui.academic.grades.formatGradeCredits
 import com.ujsbox.app.ui.bath.formatBathYuanFromFen
 import com.ujsbox.app.ui.card.formatYuanFromFen
 import com.ujsbox.app.ui.dashboard.DashboardCustomizationSheet
+import com.ujsbox.app.ui.parcel.ParcelWebSessionCoordinator
 import com.ujsbox.app.ui.settings.AboutUjsBoxSheet
 import com.ujsbox.app.ui.settings.AppearanceSettingsSheet
 import com.ujsbox.app.ui.settings.DataAndCacheSheet
@@ -40,15 +45,28 @@ import com.ujsbox.feature.card.CardViewModel
 import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiAuthState
+import com.ujsbox.feature.pangguai.PangguaiUiEvent
 import com.ujsbox.feature.pangguai.PangguaiViewModel
+import com.ujsbox.feature.parcel.ParcelUiEvent
+import com.ujsbox.feature.parcel.ParcelUiState
 import com.ujsbox.feature.parcel.ParcelViewModel
 import com.ujsbox.feature.portal.AppUxPreferencesViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
+import com.ujsbox.feature.quzhi.BathUiEvent
 import com.ujsbox.feature.quzhi.BathViewModel
 import com.ujsbox.feature.quzhi.QuzhiAccountState
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.volunteer.VolunteerViewModel
 import com.ujsbox.schoolauth.CampusAuthUiState
+import com.ujsbox.shared.AppAccountManagementCoordinator
+import com.ujsbox.shared.AppAccountService
+import com.ujsbox.shared.AppDataWipeResult
+import com.ujsbox.shared.AppSignOutResult
+import com.ujsbox.shared.AppUpdateViewModel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 internal fun MeScreen(
@@ -69,13 +87,20 @@ internal fun MeScreen(
     dynamicColorEnabled: Boolean,
     onSetDynamicColor: (Boolean) -> Unit,
     onClearCaches: () -> Unit,
+    appUpdate: AppUpdateViewModel,
+    accountManagement: AppAccountManagementCoordinator,
+    hasUnsettledWaterSession: () -> Boolean,
+    onWipeAllData: suspend () -> AppDataWipeResult,
     onLogin: () -> Unit,
     onTimetable: () -> Unit,
     onGrades: () -> Unit,
     onNative: (String) -> Unit,
     onDiagnostics: (() -> Unit)?,
 ) {
+    val scope = rememberCoroutineScope()
+    val semantic = LocalUjsSemanticColors.current
     val uxState by uxPrefs.state.collectAsStateWithLifecycle()
+    val updateState by appUpdate.state.collectAsStateWithLifecycle()
     val hours by volunteer.state.collectAsStateWithLifecycle()
     val inbox by mail.headline.collectAsStateWithLifecycle()
     val classes by academic.state.collectAsStateWithLifecycle()
@@ -86,6 +111,7 @@ internal fun MeScreen(
     val laundryAccount by laundry.authState.collectAsStateWithLifecycle()
     val feedbackSummary by feedback.summaryState.collectAsStateWithLifecycle()
     val parcelHeadline by parcel.headline.collectAsStateWithLifecycle()
+    val parcelState by parcel.state.collectAsStateWithLifecycle()
     val summary = hours.summary.takeIf { signedIn || offline }
     val grades = (classes as? AcademicUiState.Content)?.gradesState
     val metrics = grades?.autoSummary?.allCourses
@@ -97,6 +123,14 @@ internal fun MeScreen(
     var showDataCache by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var showGuide by remember { mutableStateOf(false) }
+    var confirmLogoutService by remember { mutableStateOf<AppAccountService?>(null) }
+    var logoutBusy by remember { mutableStateOf(false) }
+    var logoutBlockedMessage by remember { mutableStateOf<String?>(null) }
+    var logoutFeedback by remember { mutableStateOf<String?>(null) }
+
+    val parcelContent = parcelState as? ParcelUiState.Content
+    val parcelHasOfficialSession = parcelContent != null &&
+        (parcelContent.hasNativeSession || parcelContent.hasOfficialSessionHint)
     val campusNeedsRelogin = auth is CampusAuthUiState.Error ||
         auth is CampusAuthUiState.VpnConflict ||
         auth is CampusAuthUiState.CaptchaRequired ||
@@ -144,6 +178,7 @@ internal fun MeScreen(
         parcelHeadline.isMaintenance -> "维护中"
         parcelHeadline.pendingCount > 0 -> "已连接 · ${parcelHeadline.pendingCount} 件待取"
         parcelHeadline.inTransitCount > 0 -> "已连接 · ${parcelHeadline.inTransitCount} 件在途"
+        parcelHasOfficialSession -> "已授权 · 淘宝 / 菜鸟身份码"
         else -> "独立授权 · 淘宝 / 菜鸟身份码"
     }
     Column(
@@ -204,6 +239,7 @@ internal fun MeScreen(
                 title = "江苏大学统一身份认证",
                 detail = if (signedIn) "已连接 · 切换网络或退出登录" else identity,
                 alert = campusNeedsRelogin,
+                onSignOut = if (signedIn || offline) ({ confirmLogoutService = AppAccountService.CAMPUS }) else null,
                 onOpen = onLogin,
             )
             SettingsRow(
@@ -211,6 +247,7 @@ internal fun MeScreen(
                 title = "校园一卡通",
                 detail = cardStatus,
                 alert = cardState is CardUiState.CardAuthRequired || cardState is CardUiState.Error || cardState is CardUiState.VpnConflict,
+                onSignOut = if (cardHeadline.available) ({ confirmLogoutService = AppAccountService.CARD }) else null,
                 onOpen = { onNative("card") },
             )
             SettingsRow(
@@ -218,12 +255,14 @@ internal fun MeScreen(
                 title = "趣智饮水",
                 detail = waterStatus,
                 alert = waterAccount is QuzhiAccountState.Error,
+                onSignOut = if (waterAccount is QuzhiAccountState.SignedIn) ({ confirmLogoutService = AppAccountService.QUZHI }) else null,
                 onOpen = { onNative("water") },
             )
             SettingsRow(
                 icon = R.drawable.ic_shower,
                 title = "洗浴热水",
                 detail = bathStatus,
+                onSignOut = if (bathHeadline.available) ({ confirmLogoutService = AppAccountService.BATH }) else null,
                 onOpen = { onNative("bath") },
             )
             SettingsRow(
@@ -231,13 +270,23 @@ internal fun MeScreen(
                 title = "胖乖生活",
                 detail = laundryStatus,
                 alert = laundryAccount is PangguaiAuthState.Error,
+                onSignOut = if (laundryAccount == PangguaiAuthState.SignedIn) ({ confirmLogoutService = AppAccountService.PANGGUAI }) else null,
                 onOpen = { onNative("laundry") },
             )
             SettingsRow(
                 icon = R.drawable.ic_inventory_2,
                 title = "驿站取件",
                 detail = parcelStatus,
+                onSignOut = if (parcelHasOfficialSession) ({ confirmLogoutService = AppAccountService.PARCEL }) else null,
                 onOpen = { onNative("parcel") },
+            )
+        }
+        logoutFeedback?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = UjsSpacing.xs),
             )
         }
         SettingsGroup("个性化") {
@@ -279,7 +328,7 @@ internal fun MeScreen(
             SettingsRow(
                 icon = R.drawable.ic_delete,
                 title = "数据与缓存",
-                detail = "安全清理非凭据缓存与布局重置",
+                detail = "清理缓存、布局重置与一键清除本地数据",
             ) { showDataCache = true }
             SettingsRow(
                 icon = R.drawable.ic_school,
@@ -289,7 +338,13 @@ internal fun MeScreen(
             SettingsRow(
                 icon = R.drawable.ic_tune,
                 title = "关于 UJS Box",
-                detail = "版本 ${BuildConfig.VERSION_NAME}",
+                detail = if (updateState.hasUnreadUpdateBadge) {
+                    "版本 ${BuildConfig.VERSION_NAME} · 有新版本"
+                } else {
+                    "版本 ${BuildConfig.VERSION_NAME}"
+                },
+                showBadgeDot = updateState.hasUnreadUpdateBadge,
+                badgeDotColor = semantic.onSuccessContainer,
             ) { showAbout = true }
         }
         SettingsGroup("支持与反馈") {
@@ -332,17 +387,22 @@ internal fun MeScreen(
     }
     if (showDataCache) {
         DataAndCacheSheet(
+            hasUnsettledWaterSession = hasUnsettledWaterSession,
             onClearCaches = onClearCaches,
             onResetDashboard = hub::resetDashboardPreferences,
             onReopenOnboarding = {
                 uxPrefs.resetOnboarding()
                 showGuide = true
             },
+            onWipeAllData = onWipeAllData,
+            onOpenWater = { onNative("water") },
             onDismiss = { showDataCache = false },
         )
     }
     if (showAbout) {
         AboutUjsBoxSheet(
+            appUpdate = appUpdate,
+            onOpenFeedback = { onNative("feedback") },
             onOpenGuide = { showGuide = true },
             onDismiss = { showAbout = false },
         )
@@ -376,6 +436,141 @@ internal fun MeScreen(
             editGoal = false
         }
     }
+    confirmLogoutService?.let { service ->
+        AlertDialog(
+            onDismissRequest = { if (!logoutBusy) confirmLogoutService = null },
+            shape = UjsRadius.cardShape,
+            title = { Text("退出${service.displayTitle()}？") },
+            text = { Text(service.logoutHint()) },
+            confirmButton = {
+                TextButton(
+                    enabled = !logoutBusy,
+                    onClick = {
+                        logoutBusy = true
+                        scope.launch {
+                            if (service == AppAccountService.PARCEL) {
+                                logoutFeedback = performParcelTwoPhaseLogout(parcel)
+                                logoutBusy = false
+                                confirmLogoutService = null
+                                return@launch
+                            }
+                            val result = accountManagement.signOut(service)
+                            logoutBusy = false
+                            confirmLogoutService = null
+                            when (result) {
+                                AppSignOutResult.Success -> {
+                                    when (service) {
+                                        AppAccountService.BATH -> bath.onEvent(BathUiEvent.Refresh)
+                                        AppAccountService.PANGGUAI -> laundry.onEvent(PangguaiUiEvent.Refresh)
+                                        AppAccountService.CARD,
+                                        AppAccountService.CAMPUS,
+                                        AppAccountService.QUZHI,
+                                        AppAccountService.PARCEL -> Unit
+                                    }
+                                    logoutFeedback = "已退出${service.displayTitle()}"
+                                }
+                                is AppSignOutResult.BlockedByUnsettledWater -> {
+                                    logoutBlockedMessage = result.message
+                                }
+                                is AppSignOutResult.Failed -> {
+                                    logoutFeedback = result.message
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
+                ) {
+                    Text(if (logoutBusy) "退出中…" else "退出登录", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !logoutBusy,
+                    onClick = { confirmLogoutService = null },
+                    modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
+                ) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+    logoutBlockedMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { logoutBlockedMessage = null },
+            shape = UjsRadius.cardShape,
+            title = { Text("暂不可退出趣智饮水") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        logoutBlockedMessage = null
+                        onNative("water")
+                    },
+                    modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
+                ) {
+                    Text("前往趣智饮水核对")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { logoutBlockedMessage = null },
+                    modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
+                ) {
+                    Text("知道了")
+                }
+            },
+        )
+    }
+}
+
+private suspend fun performParcelTwoPhaseLogout(parcel: ParcelViewModel): String {
+    val current = parcel.state.value as? ParcelUiState.Content
+    val token = if (current != null && current.isLoggingOutOfficialSession && current.logoutRequestToken != 0L) {
+        current.logoutRequestToken
+    } else {
+        val previousToken = current?.logoutRequestToken ?: 0L
+        parcel.onEvent(ParcelUiEvent.RequestLogoutOfficialSession)
+        withTimeoutOrNull(4_000L) {
+            parcel.state.mapNotNull { it as? ParcelUiState.Content }.first { content ->
+                content.logoutRequestToken != 0L && content.logoutRequestToken != previousToken
+            }
+        }?.logoutRequestToken
+    }
+    return if (token == null) {
+        "驿站账号退出请求未能启动，请进入驿站取件页重试"
+    } else {
+        ParcelWebSessionCoordinator.requestLogoutCleanup(parcel, token)
+        val settled = withTimeoutOrNull(10_000L) {
+            parcel.state.mapNotNull { it as? ParcelUiState.Content }.first { content ->
+                content.logoutRequestToken == token && !content.isLoggingOutOfficialSession
+            }
+        }
+        when {
+            settled == null -> "清理驿站官方网页会话超时，请进入驿站取件页重试"
+            !settled.inlineError.isNullOrBlank() -> settled.inlineError.orEmpty()
+            !settled.hasNativeSession && !settled.hasOfficialSessionHint && parcel.confirmOfficialLogout(token) ->
+                "已退出驿站取件"
+            else -> "清理官方网页会话失败，请重试"
+        }
+    }
+}
+
+private fun AppAccountService.displayTitle(): String = when (this) {
+    AppAccountService.CAMPUS -> "统一身份认证"
+    AppAccountService.CARD -> "校园一卡通"
+    AppAccountService.QUZHI -> "趣智饮水"
+    AppAccountService.BATH -> "洗浴热水"
+    AppAccountService.PANGGUAI -> "胖乖生活"
+    AppAccountService.PARCEL -> "驿站取件"
+}
+
+private fun AppAccountService.logoutHint(): String = when (this) {
+    AppAccountService.CAMPUS -> "将退出江苏大学统一身份认证及关联的校内与校园卡会话，不影响趣智、胖乖或驿站取件登录。"
+    AppAccountService.CARD -> "仅清除校园一卡通授权与缓存，保留统一身份认证登录状态。"
+    AppAccountService.QUZHI -> "将退出趣智饮水账号并清除本机饮水设备缓存；若存在未结算用水订单，系统将阻止退出。"
+    AppAccountService.BATH -> "仅退出后勤洗浴账号，不影响趣智饮水与提醒设置。"
+    AppAccountService.PANGGUAI -> "将退出胖乖生活账号，保留用于防重复下单的商户订单上下文。"
+    AppAccountService.PARCEL -> "将清除淘宝/菜鸟官方网页会话与同步包裹，保留手动录入和短信导入的取件码。"
 }
 
 @Composable
@@ -407,6 +602,9 @@ private fun SettingsRow(
     title: String,
     detail: String,
     alert: Boolean = false,
+    showBadgeDot: Boolean = false,
+    badgeDotColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary,
+    onSignOut: (() -> Unit)? = null,
     onOpen: () -> Unit,
 ) {
     Row(
@@ -421,12 +619,37 @@ private fun SettingsRow(
             tint = if (alert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+            ) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                if (showBadgeDot) {
+                    Box(
+                        modifier = Modifier
+                            .size(UjsSpacing.sm)
+                            .clip(CircleShape)
+                            .background(badgeDotColor),
+                    )
+                }
+            }
             if (detail.isNotBlank()) {
                 Text(
                     detail,
                     style = MaterialTheme.typography.bodySmall.tabularNumbers(),
                     color = if (alert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (onSignOut != null) {
+            IconButton(
+                onClick = onSignOut,
+                modifier = Modifier.size(UjsTouchTarget.minimum),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_logout),
+                    contentDescription = "退出$title",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }

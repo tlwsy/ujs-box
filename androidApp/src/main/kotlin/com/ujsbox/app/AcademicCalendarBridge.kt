@@ -315,6 +315,15 @@ object AcademicCalendarBridge {
             .apply()
     }
 
+    fun clearLocalExportFilesAndMetadata(context: Context) {
+        val appContext = context.applicationContext
+        val exportDir = File(appContext.cacheDir, EXPORTS_SUBDIR)
+        if (exportDir.exists()) {
+            runCatching { exportDir.deleteRecursively() }
+        }
+        clearMetadata(appContext)
+    }
+
     private fun clearMetadata(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
     }

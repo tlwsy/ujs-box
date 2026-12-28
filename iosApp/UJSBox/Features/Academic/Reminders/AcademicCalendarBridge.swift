@@ -257,6 +257,15 @@ enum AcademicCalendarBridge {
         try? store.commit()
     }
 
+    static func clearLocalExportFilesAndMetadata() {
+        let fileManager = FileManager.default
+        let exportDir = fileManager.temporaryDirectory.appendingPathComponent(exportsDirectoryName, isDirectory: true)
+        if fileManager.fileExists(atPath: exportDir.path) {
+            try? fileManager.removeItem(at: exportDir)
+        }
+        clearMetadata()
+    }
+
     private static func clearMetadata() {
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: keyCalendarIdentifier)

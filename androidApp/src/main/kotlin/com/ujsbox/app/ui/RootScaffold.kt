@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -38,6 +40,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import com.ujsbox.app.R
+import com.ujsbox.app.design.LocalUjsSemanticColors
 import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
@@ -57,6 +60,7 @@ internal fun RootScaffold(
     developerModeEnabled: Boolean,
     onUnlock: () -> Unit,
     onLogin: () -> Unit,
+    hasUpdateBadge: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val page = navigation.page
@@ -167,16 +171,31 @@ internal fun RootScaffold(
         },
         bottomBar = {
             if (page == null) NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                val semantic = LocalUjsSemanticColors.current
                 tabs.forEach { destination ->
                     val label = stringResource(destination.labelRes)
+                    val showBadge = destination.id == ME_TAB_ID && hasUpdateBadge
                     NavigationBarItem(
                         selected = selectedTab == destination,
                         onClick = { navigation.selectedId = destination.id },
                         icon = {
-                            Icon(
-                                painter = painterResource(destination.iconRes),
-                                contentDescription = null,
-                            )
+                            if (showBadge) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge(containerColor = semantic.onSuccessContainer)
+                                    },
+                                ) {
+                                    Icon(
+                                        painter = painterResource(destination.iconRes),
+                                        contentDescription = null,
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    painter = painterResource(destination.iconRes),
+                                    contentDescription = null,
+                                )
+                            }
                         },
                         label = { Text(label) },
                     )

@@ -116,6 +116,16 @@ internal object FeedbackWatchBridge {
         }
     }
 
+    fun cancelSchedule(context: Context) {
+        val appContext = context.applicationContext
+        val scheduler = appContext.getSystemService(JobScheduler::class.java)
+        scheduler?.cancel(FEEDBACK_WATCH_JOB_ID)
+        appContext.getSharedPreferences(FEEDBACK_WATCH_SCHEDULER_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+    }
+
     fun clearDeliveredNotifications(context: Context) {
         val manager = context.applicationContext.getSystemService(NotificationManager::class.java) ?: return
         runCatching {

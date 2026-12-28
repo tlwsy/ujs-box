@@ -10,6 +10,22 @@ class BleAuthorizationTest {
     private val manager by lazy { starts++ }
     private suspend fun inspect(timeout: Long = 2_000) = monitor.inspect("usage", timeout) { manager }
 
+    @Test fun newPermissionPromptForgetsPriorReadyAndDisabledCallbacks() = runBlocking {
+        authorization = BleAuthorization.ALLOWED
+        monitor.didUpdateState(BleManagerState.POWERED_ON)
+        assertEquals(BleState.Ready, inspect())
+        authorization = BleAuthorization.NOT_DETERMINED
+        assertEquals(BleState.PermissionRequired, inspect(0))
+        val waiting = async(start = CoroutineStart.UNDISPATCHED) { inspect() }
+        monitor.didUpdateState(BleManagerState.POWERED_OFF)
+        assertTrue(waiting.isActive)
+        authorization = BleAuthorization.ALLOWED
+        monitor.didUpdateState(BleManagerState.POWERED_OFF)
+        assertEquals(BleState.BluetoothDisabled, waiting.await())
+        authorization = BleAuthorization.RESTRICTED
+        assertEquals(BleState.PermissionRequired, inspect())
+    }
+
     @Test fun missingDescriptionAndExplicitRefusalsNeverAccessTheManager() = runBlocking {
         for (description in listOf(null, "", "  ")) {
             val guarded = BleAuthorizationMonitor { error("Read authorization without a usage description") }

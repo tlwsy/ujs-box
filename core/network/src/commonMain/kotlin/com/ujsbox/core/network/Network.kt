@@ -16,7 +16,7 @@ class HttpClientFactory {
             namespace in setOf(NetworkNamespace.LIBRARY, NetworkNamespace.QUZHI_LOGISTICS, NetworkNamespace.FEEDBACK) -> ConstantCookiesStorage()
             else -> cookiesStorage ?: AcceptAllCookiesStorage()
         }
-        val disableReplay = namespace == NetworkNamespace.PANGGUAI ||
+        val disableReplay = isPublicConfig || namespace == NetworkNamespace.PANGGUAI ||
             namespace == NetworkNamespace.QUZHI ||
             namespace == NetworkNamespace.FEEDBACK ||
             namespace == NetworkNamespace.QUZHI_LOGISTICS ||

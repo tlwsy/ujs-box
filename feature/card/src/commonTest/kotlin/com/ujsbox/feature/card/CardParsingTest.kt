@@ -7,6 +7,20 @@ import kotlin.test.*
 class CardParsingTest {
     private fun card(fields: String) = parseCards(parseResponse("""{"code":200,"data":{"card":[{"account":"a",$fields}]}}""")).single()
 
+    @Test fun invalidCurrencyIsNeverRoundedAndMeterBoundsAreInclusive() {
+        assertNull(card(""""db_balance":"1.02","unsettle_amount":0""").summary("2", "0").displayBalanceFen)
+        val rows = """[{"tranamt":"1.5","cardBalance":"9223372036854775808"},{"tranamt":"0","cardBalance":123}]"""
+        val page = parseBills(parseResponse("""{"code":200,"data":{"pages":1,"records":$rows}}"""), 1)
+        assertFalse(page.hasMore)
+        assertNull(page.bills.first().amountFen)
+        assertNull(page.bills.first().balanceFen)
+        assertEquals(0L, page.bills.last().amountFen)
+        for (kwh in listOf(0, 100000)) {
+            val value = parseElectricity(parseResponse("""{"code":200,"map":{"data":{"lastSd":$kwh}}}"""))
+            assertEquals(kwh.toDouble(), value.remainingKwh)
+        }
+    }
+
     @Test fun nestedConfigAndErrorEnvelopes() {
         val config = parseConfig(parseResponse("""{"code":"200","data":{"getEcardConfig":"{\"type\":\"0\"}","getFrontConfig":{"recharge":"123","codeRefreshTime":1}}}"""))
         assertEquals(CardConfig("0", "123", 5), config)

@@ -135,6 +135,36 @@ class CardIntegrationTest {
     private suspend fun CardViewModel.awaitContent(match: (CardUiState.Content) -> Boolean) =
         state.filterIsInstance<CardUiState.Content>().first(match)
 
+    @Test fun expiredPaymentNeverPublishesAUsableCode() = runBlocking<Unit> {
+        val methods = parseMethods(parseResponse("""{"code":200,"data":[{"status":1,"account":"a","paytype":"1"}]}"""))
+        val states = mutableListOf<PaymentCodeUiState>()
+        displayCodes(methods, methods.single(), { PaymentPayload("expired", 0) }) { states += it }
+        assertEquals(2, states.size)
+        assertIs<PaymentCodeUiState.Loading>(states.first())
+        assertIs<PaymentCodeUiState.Expired>(states.last())
+    }
+
+    @Test fun manualRevocationInvalidatesOldOwnerAndKeepsCampusAuth() = fixture { dispatcher ->
+        automatic = true
+        val old = assertNotNull(repo.owner())
+        val vm = CardViewModel(repo, dispatcher)
+        try {
+            vm.awaitContent { !it.isRefreshing }
+            repo.signOut()
+            vm.state.first { it is CardUiState.CardAuthRequired }
+            assertFalse(vm.headline.value.available)
+            assertNull(saved())
+            assertEquals(CampusAuthSessionState.Authenticated, authState.value)
+            assertFailsWith<CampusFailure> { repo.connect(old, false, token) }
+            apiStatus = 503
+            vm.onEvent(CardUiEvent.Refresh)
+            vm.state.first { it is CardUiState.Error }
+            unreachable = true
+            vm.onEvent(CardUiEvent.Refresh)
+            vm.state.first { it is CardUiState.VpnConflict }
+        } finally { vm.viewModelScope.cancel() }
+    }
+
     @Test fun redirectAllowlistAndHeaderExchange() = fixture {
         val owner = repo.owner()!!
         for (other in listOf("https://other.ujs.edu.cn/", "https://pass.ujs.edu.cn/cas/login?access_token=fixture")) {

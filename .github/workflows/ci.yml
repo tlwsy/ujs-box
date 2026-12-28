@@ -21,9 +21,9 @@ concurrency:
 
 jobs:
   android-and-shared:
-    name: Shared Tests & Android Debug Build
+    name: Shared Tests & Android Debug and Release Builds
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       # API 35 for Robolectric 4.18. Update together with the Maven Central SHA-512 below.
       ROBOLECTRIC_SDK: 15-robolectric-14663667-2-i7
@@ -94,18 +94,20 @@ jobs:
             echo "No ANDROID_DEBUG_KEYSTORE_BASE64 secret configured; using ephemeral debug keystore."
           fi
 
-      - name: Ensure Android SDK 37 and licenses
+      - name: Ensure Android SDK 36 and licenses
         run: |
           SDK_MANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)
           if [ -n "$SDK_MANAGER" ]; then
             yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
-            "$SDK_MANAGER" "platforms;android-37" "build-tools;36.0.0" > /dev/null 2>&1 || true
+            "$SDK_MANAGER" "platforms;android-36" "build-tools;36.0.0"
           fi
 
-      - name: Verify boundaries, run shared & Android UI tests, and assemble Android Debug APK
+      - name: Run shared and Android checks, lint, debug and release R8
         env:
           FEEDBACK_RELAY_URL: ${{ vars.FEEDBACK_RELAY_URL }}
-        run: ./gradlew verifyModuleBoundaries testAndroidHostTest :androidApp:testDebugUnitTest :androidApp:assembleDebug --build-cache --stacktrace
+          REMOTE_CONFIG_URL: ${{ vars.REMOTE_CONFIG_URL }}
+          UPDATE_FEED_URL: ${{ vars.UPDATE_FEED_URL }}
+        run: ./gradlew verifyModuleBoundaries detekt testAndroidHostTest :androidApp:testDebugUnitTest :androidApp:lintDebug :androidApp:assembleDebug :androidApp:assembleRelease --build-cache --stacktrace
 
       - name: Upload test failure reports and UI screenshots
         if: failure()
@@ -155,6 +157,11 @@ jobs:
           restore-keys: |
             konan-${{ runner.os }}-
 
+      - name: SwiftLint
+        run: |
+          command -v swiftlint >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install swiftlint
+          swiftlint lint --config .swiftlint.yml --quiet
+
       - name: Install XcodeGen
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
@@ -185,6 +192,8 @@ jobs:
       - name: Build unsigned iOS Device app (arm64, KMP/SKIE + WidgetKit + Live Activities)
         env:
           FEEDBACK_RELAY_URL: ${{ vars.FEEDBACK_RELAY_URL }}
+          REMOTE_CONFIG_URL: ${{ vars.REMOTE_CONFIG_URL }}
+          UPDATE_FEED_URL: ${{ vars.UPDATE_FEED_URL }}
         run: |
           set -o pipefail
           xcodebuild \
@@ -195,6 +204,8 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/ios-device" \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
+            REMOTE_CONFIG_URL="${REMOTE_CONFIG_URL:-}" \
+            UPDATE_FEED_URL="${UPDATE_FEED_URL:-}" \
             FEEDBACK_RELAY_URL="${FEEDBACK_RELAY_URL:-}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \

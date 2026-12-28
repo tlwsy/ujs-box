@@ -38,6 +38,22 @@ final class LiveActivityCoordinator {
         }
     }
 
+    func endAllActivities() async {
+        activeCourseId = nil
+        trackedBusLineId = nil
+        courseActivityNotice = nil
+        busActivityNotice = nil
+        waterStartDates.removeAll()
+        lastWaterStates.removeAll()
+        lastBusStates.removeAll()
+        lastCourseState = nil
+        autoSyncedCourseId = nil
+        manuallyDismissedCourseIds.removeAll()
+        await LiveActivityBridgeOps.endAllCourseActivities()
+        await LiveActivityBridgeOps.endAllWaterActivities()
+        await LiveActivityBridgeOps.endAllBusActivities()
+    }
+
     // MARK: - Course Live Activity
 
     func toggleCourseActivity(

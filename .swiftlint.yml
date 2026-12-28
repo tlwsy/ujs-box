@@ -1,0 +1,22 @@
+included:
+  - iosApp/UJSBox
+  - iosApp/UJSBoxWidgets
+  - iosApp/SharedLiveActivities
+  - iosApp/SharedWidgetModels
+only_rules:
+  - force_cast
+  - force_try
+  - duplicate_imports
+  - empty_count
+  - unneeded_override
+  - unhandled_throwing_task
+  - weak_delegate
+  - custom_rules
+force_cast: error
+force_try: error
+custom_rules:
+  unsafe_main_actor:
+    name: Unsafe MainActor
+    regex: '@MainActor\(unsafe\)'
+    message: Use an actor-isolated call or await MainActor.run.
+    severity: error

@@ -179,6 +179,42 @@ class ParcelSessionConcurrencyTest {
         assertNull(vm.content.inlineNotice)
     }
 
+    @Test fun confirmationWaitsForNativeClearAndRejectsLateFailure() {
+        for (succeeds in listOf(true, false)) {
+            val release = CompletableDeferred<Unit>()
+            val vm = model(object : Gateway() {
+                override suspend fun clearSession() {
+                    release.await()
+                    check(succeeds) { "private failure" }
+                }
+            })
+            vm.logout()
+            val token = vm.content.logoutRequestToken
+            var confirmed: Boolean? = null
+            scope.launch { confirmed = vm.confirmOfficialLogout(token) }
+            assertNull(confirmed)
+            release.complete(Unit)
+            assertEquals(succeeds, confirmed)
+        }
+    }
+
+    @Test fun confirmationRequiresMatchingSuccessfulWebCompletion() {
+        val vm = model(object : Gateway() {})
+        vm.onEvent(RequestLogoutOfficialSession)
+        val first = vm.content.logoutRequestToken
+        val results = mutableListOf<Boolean>()
+        fun confirm(token: Long) {
+            scope.launch { results += vm.confirmOfficialLogout(token) }
+        }
+        confirm(first)
+        vm.onEvent(CompleteLogoutOfficialSession(first, false))
+        confirm(first)
+        vm.logout()
+        confirm(first)
+        confirm(vm.content.logoutRequestToken)
+        assertEquals(listOf(false, false, false, true), results)
+    }
+
     @Test fun reauthorizationWaitsForNativeClearAfterWebLogoutCompletes() {
         val release = CompletableDeferred<Unit>()
         val order = mutableListOf<String>()
@@ -198,10 +234,15 @@ class ParcelSessionConcurrencyTest {
             }
         })
         vm.logout()
+        var confirmed: Boolean? = null
+        val token = vm.content.logoutRequestToken
+        scope.launch { confirmed = vm.confirmOfficialLogout(token) }
+        assertNull(confirmed)
         vm.onEvent(authorize)
         assertEquals(listOf("clearing"), order)
         assertFalse(vm.content.hasNativeSession)
         release.complete(Unit)
+        assertEquals(false, confirmed)
         assertEquals(listOf("clearing", "cleared", "import"), order)
         assertEquals("new", session)
         assertTrue(vm.content.hasNativeSession)

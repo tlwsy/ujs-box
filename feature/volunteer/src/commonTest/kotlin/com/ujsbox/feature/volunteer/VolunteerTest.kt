@@ -66,6 +66,36 @@ private fun CampusFake.viewModel(storage: SecureStorage = InMemorySecureStorage(
     VolunteerViewModel(DefaultVolunteerRepository(this, storage, Dispatchers.Unconfined), Dispatchers.Unconfined)
 
 class VolunteerTest {
+    @Test fun invalidGoalAndMalformedRefreshPreserveLastGoodSnapshotAcrossVpnRetry() {
+        val storage = InMemorySecureStorage()
+        val api = CampusFake()
+        val vm = api.viewModel(storage)
+        try {
+            vm.updateGoal("12.25")
+            for (invalid in listOf("0.001", "-1", "1e9", "21474836.48", "NaN")) {
+                vm.updateGoal(invalid)
+                assertIs<DomainError.ParseFailure>(vm.state.value.error)
+                assertEquals(1225, vm.state.value.summary?.targetCentiHours)
+            }
+            api.postResponse = { response(page("null")) }
+            vm.refresh(false)
+            assertIs<DomainError.ParseFailure>(vm.state.value.error)
+            assertEquals(350, vm.state.value.summary?.totalCentiHours)
+        } finally { vm.viewModelScope.cancel() }
+        api.getResponse = { throw CampusFailure(DomainError.VpnConflict("冲突", true)) }
+        val restored = api.viewModel(storage)
+        try {
+            assertIs<DomainError.VpnConflict>(restored.state.value.error)
+            assertTrue(assertNotNull(restored.state.value.summary).fromCache)
+            assertEquals(1225, restored.state.value.summary?.targetCentiHours)
+            api.getResponse = { response() }
+            api.postResponse = { response(page(SECOND)) }
+            restored.refresh(true)
+            assertNull(restored.state.value.error)
+            assertEquals(150, restored.state.value.summary?.totalCentiHours)
+        } finally { restored.viewModelScope.cancel() }
+    }
+
     @Test fun standalonePreviewExercisesAllStatesAndGoalEditsAreEphemeral() {
         val preview = VolunteerPreview(Dispatchers.Unconfined)
         try {

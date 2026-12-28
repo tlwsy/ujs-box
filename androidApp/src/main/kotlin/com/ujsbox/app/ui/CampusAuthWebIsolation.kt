@@ -126,6 +126,39 @@ internal class CampusWebProfilePool(
     fun sweepStaleProfiles(): Int =
         if (support() == CampusAuthMultiProfileSupport.SUPPORTED) sweepOnce() else 0
 
+    suspend fun wipeOwnedProfiles(): Boolean = when (support()) {
+        CampusAuthMultiProfileSupport.UNSUPPORTED -> true
+        CampusAuthMultiProfileSupport.PROBE_FAILED -> false
+        CampusAuthMultiProfileSupport.SUPPORTED -> {
+            val names = runCatching { gateway.allProfileNames() }.getOrNull()
+            if (names == null) {
+                false
+            } else {
+                var allCleared = true
+                for (name in names.filter { it.startsWith(prefix) }) {
+                    if (!wipeSingleProfile(name)) allCleared = false
+                }
+                allCleared
+            }
+        }
+    }
+
+    private suspend fun wipeSingleProfile(name: String): Boolean = if (deleteProfile(name)) {
+        true
+    } else {
+        val runtime = runCatching { gateway.getOrCreateProfile(name) }.getOrNull()
+        if (runtime == null) {
+            false
+        } else {
+            val cookiesOk = runCatching {
+                withTimeoutOrNull(CAMPUS_COOKIE_TIMEOUT_MS) { runtime.clearCookies() } == true
+            }.getOrDefault(false)
+            val storageOk = runCatching { runtime.clearWebStorage() }.getOrDefault(false)
+            deleteProfile(name)
+            cookiesOk && storageOk
+        }
+    }
+
     private fun sweepOnce(): Int {
         if (!coldStartSwept.compareAndSet(false, true)) return 0
         val names = runCatching { gateway.allProfileNames() }.getOrDefault(emptyList())
@@ -244,6 +277,8 @@ internal class CampusAuthWebIsolationEngine(
     private val profiles = CampusWebProfilePool(CAMPUS_AUTH_PROFILE_PREFIX, gateway)
 
     fun sweepStaleProfiles(): Int = profiles.sweepStaleProfiles()
+
+    suspend fun wipeOwnedProfiles(): Boolean = profiles.wipeOwnedProfiles()
 
     fun acquireSession(): CampusAuthWebSessionAcquisition {
         val session = profiles.acquire() ?: return CampusAuthWebSessionAcquisition.Failed

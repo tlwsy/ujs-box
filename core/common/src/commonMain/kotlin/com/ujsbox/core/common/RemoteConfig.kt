@@ -49,6 +49,11 @@ class RemoteConfigStore {
         if (availability == null) overrides.remove(moduleId) else overrides[moduleId] = availability
         publish()
     }
+    fun resetToBundledDefaults() {
+        overrides.clear()
+        base = BundledDefaultConfig.snapshot
+        publish()
+    }
     private fun publish() {
         val effective = base.modules.map { it.copy(availability = overrides[it.moduleId] ?: it.availability) }
         current.value = RemoteConfigSnapshot(effective)

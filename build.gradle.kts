@@ -1,10 +1,21 @@
 plugins {
     base
+    alias(libs.plugins.detekt)
     id("ujsbox.kmp.library") apply false
     alias(libs.plugins.skie) apply false
     alias(libs.plugins.sqldelight) apply false
     alias(libs.plugins.compose) apply false
     alias(libs.plugins.serialization) apply false
+}
+
+detekt {
+    source.setFrom(fileTree(projectDir) {
+        include("core/*/src/**/*.kt", "feature/*/src/**/*.kt", "school-auth/src/**/*.kt",
+            "shared-umbrella/src/**/*.kt", "androidApp/src/**/*.kt")
+    })
+    config.setFrom(files("config/detekt/detekt.yml"))
+    baseline.set(file("config/detekt/baseline.xml"))
+    buildUponDefaultConfig = true
 }
 
 val verifyModuleBoundaries by tasks.registering {

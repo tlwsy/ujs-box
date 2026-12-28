@@ -14,6 +14,8 @@ kotlin.sourceSets {
     }
     getByName("androidMain").dependencies {
         implementation(libs.ktor.client.okhttp)
+        // Ktor also requests OkHttp transitively. Keep its Android variant on API 36.
+        implementation(libs.okhttp)
     }
     maybeCreate("iosMain").dependencies {
         implementation(libs.ktor.client.darwin)

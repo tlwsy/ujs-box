@@ -40,9 +40,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val PARCEL_WEB_PROFILE = "ujsbox_parcel"
 private const val POPUP_PROXY_TIMEOUT_MS = 3_000L
+private const val PARCEL_COOKIE_WIPE_TIMEOUT_MS = 4_000L
 
 internal enum class ParcelWebMode {
     IDENTITY,
@@ -146,6 +148,10 @@ internal object ParcelWebSessionCoordinator {
         }
     }
 
+    suspend fun clearIsolatedSession(): Pair<Boolean, String?> = logoutMutex.withLock {
+        performIsolatedClearOnMain()
+    }
+
     private suspend fun performIsolatedClearOnMain(): Pair<Boolean, String?> = withContext(Dispatchers.Main.immediate) {
         if (!isParcelIsolatedProfileSupported()) {
             return@withContext false to "当前系统 WebView 不支持隔离存储，无法执行会话清理"
@@ -174,13 +180,18 @@ internal object ParcelWebSessionCoordinator {
             val profile = store.getProfile(PARCEL_WEB_PROFILE)
             if (profile != null) {
                 val cookieManager = profile.cookieManager
-                suspendCancellableCoroutine { continuation ->
-                    cookieManager.removeAllCookies {
-                        if (continuation.isActive) continuation.resume(Unit)
+                val cookiesCleared = withTimeoutOrNull(PARCEL_COOKIE_WIPE_TIMEOUT_MS) {
+                    suspendCancellableCoroutine { continuation ->
+                        cookieManager.removeAllCookies {
+                            if (continuation.isActive) continuation.resume(true)
+                        }
                     }
-                }
+                } == true
                 cookieManager.flush()
                 profile.webStorage.deleteAllData()
+                if (!cookiesCleared) {
+                    return@withContext false to "清理官方网页会话超时，请重试"
+                }
             }
             true to null
         } catch (_: Exception) {

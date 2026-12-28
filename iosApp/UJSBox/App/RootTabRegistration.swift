@@ -5,6 +5,7 @@ import SwiftUI
 struct RootTabContext {
     let hub: CampusHubState?
     let uxPrefs: AppUxPreferencesState
+    let updateState: AppUpdateUiState?
     let hasLocalCampusScope: Bool
     let autoSyncCourse: Binding<Bool>
     let onLogin: () -> Void
@@ -50,6 +51,7 @@ struct RootTabRegistration: Identifiable {
             AnyView(MeView(
                 hub: context.hub,
                 uxPrefs: context.uxPrefs,
+                updateState: context.updateState,
                 autoSyncCourse: context.autoSyncCourse,
                 onLogin: context.onLogin,
                 onDiagnostics: context.onDiagnostics
