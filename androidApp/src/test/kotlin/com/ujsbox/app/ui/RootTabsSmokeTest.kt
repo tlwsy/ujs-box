@@ -1,6 +1,9 @@
 package com.ujsbox.app.ui
 
 import android.app.Application
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.provider.Settings
 import androidx.compose.material3.Text
 import androidx.compose.ui.test.assertIsDisplayed
@@ -12,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.ujsbox.app.MainActivity
 import com.ujsbox.app.R
 import com.ujsbox.app.design.UjsBoxTheme
 import com.ujsbox.core.common.MaintenanceNotice
@@ -141,6 +145,22 @@ class RootTabsSmokeTest {
         composeRule.onNodeWithText("去登录").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("返回").performClick()
         composeRule.onNodeWithText("搜索校园服务", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun manifestResolvesEverySupportedDeepLinkToMainActivity() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val hosts = rootTabs.flatMap { it.aliases + it.id } +
+            ServicePage.entries.mapNotNull { it.key } + listOf("life", "scan")
+        for (host in hosts) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("ujsbox://$host"))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+            val activity = checkNotNull(
+                context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo,
+            ) { "No activity for ${intent.data}" }
+            assertEquals(host, MainActivity::class.java.name, activity.name)
+            assertTrue(host, activity.exported)
+        }
     }
 
     @Test

@@ -572,6 +572,35 @@ class MailTest {
         assertEquals("1 < 2 and 3 > 2", MailHtmlSanitizer.plainText("1 < 2 and 3 > 2"))
         assertTrue("<b>hello</b>" in body && "https://example.invalid/" in body)
     }
+
+    @Test fun selfClosingHiddenTagsPreserveTheRestOfTheMessage() {
+        for (tag in listOf(
+            "<svg/>", "<svg />", "<SVG / >", """<svg width="16" height="16"/>""",
+            """<svg title='a > b' onload="run()"/>""", "<iframe/>", "<style/>", "<head/>",
+            """<script src="x.js"/>""", "<object data=https://example.invalid/ />", "<math/>", "<template/>",
+        )) {
+            val raw = "before${tag}after"
+            assertEquals(MailHtmlSanitizer.sanitize("beforeafter"), MailHtmlSanitizer.sanitize(raw), tag)
+            assertEquals("beforeafter", MailHtmlSanitizer.plainText(raw), tag)
+        }
+    }
+
+    @Test fun pairedHiddenTagsKeepTheirContentsHiddenEvenWhenAttributesEndInSlashes() {
+        for (tag in listOf("script", "style", "iframe", "object", "svg", "math", "template", "head")) {
+            for (attributes in listOf("", " src=https://example.invalid/", " src = https://example.invalid/ ", " title='/> '")) {
+                val raw = "before<$tag$attributes><b>hidden</b></$tag>after"
+                assertEquals(MailHtmlSanitizer.sanitize("beforeafter"), MailHtmlSanitizer.sanitize(raw), raw)
+                assertEquals("beforeafter", MailHtmlSanitizer.plainText(raw), raw)
+            }
+        }
+    }
+
+    @Test fun contentFollowingSelfClosingTagsStillUsesTheFormattingAllowlist() {
+        val raw = """<svg onload="run()"/><img src="x" onerror="run()"><script>hidden</script><b onclick="run()">safe</b>"""
+        assertEquals(MailHtmlSanitizer.sanitize("<b>safe</b>"), MailHtmlSanitizer.sanitize(raw))
+        assertEquals("safe", MailHtmlSanitizer.plainText(raw))
+    }
+
     @Test fun retryIsBoundedAndNoInMemoryGrantOrBodyIsCached() = kotlinx.coroutines.runBlocking<Unit> {
         val storage = InMemorySecureStorage()
         val fake = MailFake().apply { expired = true }

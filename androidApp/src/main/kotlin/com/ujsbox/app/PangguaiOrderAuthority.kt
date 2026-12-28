@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Looper
+import android.os.OperationCanceledException
 import androidx.core.content.ContextCompat
 import com.ujsbox.feature.pangguai.WasherOrderAuthority
 import com.ujsbox.feature.pangguai.WasherOrderPermit
@@ -83,32 +84,8 @@ internal class AndroidWasherOrderAuthority(
     ): Location? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val executor = ContextCompat.getMainExecutor(context)
-        return suspendCancellableCoroutine { continuation ->
-            val signals = mutableListOf<CancellationSignal>()
-            var remaining = providers.size
-            continuation.invokeOnCancellation { signals.forEach(CancellationSignal::cancel) }
-            providers.forEach { provider ->
-                val signal = CancellationSignal()
-                signals.add(signal)
-                try {
-                    manager.getCurrentLocation(provider, signal, executor) { location ->
-                        if (location != null && location.latitude.isFinite() && location.longitude.isFinite()) {
-                            if (continuation.isActive) {
-                                signals.forEach { if (it !== signal) it.cancel() }
-                                continuation.resume(location)
-                            }
-                        } else {
-                            remaining -= 1
-                            if (remaining <= 0 && continuation.isActive) {
-                                continuation.resume(null)
-                            }
-                        }
-                    }
-                } catch (_: SecurityException) {
-                    remaining -= 1
-                    if (remaining <= 0 && continuation.isActive) continuation.resume(null)
-                }
-            }
+        return awaitWasherLocation(providers) { provider, signal, callback ->
+            manager.getCurrentLocation(provider, signal, executor, callback)
         }
     }
 
@@ -146,4 +123,43 @@ internal class AndroidWasherOrderAuthority(
 
     private fun formatCoordinate(value: Double): String =
         String.format(Locale.US, "%.6f", value)
+}
+
+internal suspend fun awaitWasherLocation(
+    providers: List<String>,
+    register: (String, CancellationSignal, (Location?) -> Unit) -> Unit,
+): Location? = suspendCancellableCoroutine { continuation ->
+    // Publish every signal before cancellation can run, including those still being registered.
+    val signals = List(providers.size) { CancellationSignal() }
+    val pending = signals.toMutableSet()
+    continuation.invokeOnCancellation {
+        synchronized(pending) { pending.clear() }
+        signals.forEach(CancellationSignal::cancel)
+    }
+
+    fun complete(signal: CancellationSignal, location: Location?) {
+        val valid = location?.takeIf { it.latitude.isFinite() && it.longitude.isFinite() }
+        synchronized(pending) {
+            if (!pending.remove(signal)) return
+            if (valid == null && pending.isNotEmpty()) return
+            pending.clear()
+        }
+        // Cancellation listeners may call back synchronously. Keep them outside the lock.
+        if (valid != null) signals.forEach { if (it !== signal) it.cancel() }
+        continuation.resume(valid)
+    }
+
+    providers.forEachIndexed { index, provider ->
+        val signal = signals[index]
+        if (synchronized(pending) { pending.isEmpty() }) return@suspendCancellableCoroutine
+        try {
+            register(provider, signal) { complete(signal, it) }
+        } catch (_: SecurityException) {
+            complete(signal, null)
+        } catch (e: OperationCanceledException) {
+            // A sibling or the caller can cancel between the check and getCurrentLocation.
+            if (!signal.isCanceled) throw e
+            return@suspendCancellableCoroutine
+        }
+    }
 }
