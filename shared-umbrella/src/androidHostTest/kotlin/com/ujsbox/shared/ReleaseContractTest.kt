@@ -126,8 +126,10 @@ class ReleaseContractTest {
         try {
             val first = model()
             first.checkOnLaunchIfDue("0.5.0", 0)
+            val available = assertIs<AppUpdateStatus.UpdateAvailable>(first.state.value.status)
+            assertEquals("0.5.1", available.releaseInfo.version)
             assertTrue(first.state.value.hasUnreadUpdateBadge)
-            first.ignoreVersion("0.5.1")
+            first.ignoreVersion(available.releaseInfo.version)
             assertFalse(first.state.value.hasUnreadUpdateBadge)
             val next = model()
             next.checkOnLaunchIfDue("0.5.0", 86_399_999)

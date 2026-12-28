@@ -12,7 +12,7 @@ sealed interface AppUpdateStatus {
     data object Idle : AppUpdateStatus
     data object Checking : AppUpdateStatus
     data object UpToDate : AppUpdateStatus
-    data class UpdateAvailable(val release: AppReleaseInfo) : AppUpdateStatus
+    data class UpdateAvailable(val releaseInfo: AppReleaseInfo) : AppUpdateStatus
     data class Failed(val message: String) : AppUpdateStatus
 }
 
@@ -23,7 +23,7 @@ data class AppUpdateUiState(
     val lastCheckedEpochMillis: Long? = null,
 ) {
     val hasUnreadUpdateBadge: Boolean
-        get() = status is AppUpdateStatus.UpdateAvailable && status.release.version != ignoredVersion
+        get() = status is AppUpdateStatus.UpdateAvailable && status.releaseInfo.version != ignoredVersion
 }
 
 private const val CHECK_INTERVAL_MS = 86_400_000L

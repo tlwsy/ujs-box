@@ -85,7 +85,7 @@ internal fun AboutUjsBoxSheet(
                 onCheckUpdate = {
                     val current = updateState.status
                     if (current is AppUpdateStatus.UpdateAvailable) {
-                        dialogRelease = current.release
+                        dialogRelease = current.releaseInfo
                     } else if (current != AppUpdateStatus.Checking) {
                         appUpdate.checkManually(
                             currentVersion = BuildConfig.VERSION_NAME,
@@ -179,7 +179,7 @@ private fun AboutComplianceCard(
         AppUpdateStatus.Idle -> "检查是否有新版本"
         AppUpdateStatus.Checking -> "正在检查更新…"
         AppUpdateStatus.UpToDate -> "已是最新版本"
-        is AppUpdateStatus.UpdateAvailable -> "发现新版本 v${updateStatus.release.version}"
+        is AppUpdateStatus.UpdateAvailable -> "发现新版本 v${updateStatus.releaseInfo.version}"
         is AppUpdateStatus.Failed -> updateStatus.message
     }
     Surface(

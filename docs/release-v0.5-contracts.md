@@ -82,7 +82,7 @@ val ignoredVersion: String?
 val lastCheckedEpochMillis: Long?
 ```
 
-`AppUpdateStatus` 为 sealed interface，分支为 `Idle`、`Checking`、`UpToDate`、`UpdateAvailable(release: AppReleaseInfo)`、`Failed(message: String)`。更新提示红点只读取 `hasUnreadUpdateBadge`。忽略不会隐藏手动检查结果。自动检查按上次尝试时间限频 24 小时，重启恢复时重新比较当前版本和已验证的本地发布信息。手动检查绕过限频，失败给出可展示的文案。所有命令返回 Unit，结果从 state 订阅。
+`AppUpdateStatus` 为 sealed interface，分支为 `Idle`、`Checking`、`UpToDate`、`UpdateAvailable(releaseInfo: AppReleaseInfo)`、`Failed(message: String)`。更新提示红点只读取 `hasUnreadUpdateBadge`。忽略不会隐藏手动检查结果。自动检查按上次尝试时间限频 24 小时，重启恢复时重新比较当前版本和已验证的本地发布信息。手动检查绕过限频，失败给出可展示的文案。所有命令返回 Unit，结果从 state 订阅。
 
 ```kotlin
 AppReleaseInfo(
@@ -92,7 +92,7 @@ AppReleaseInfo(
 )
 ```
 
-JSON 的 `latestVersion` 映射为 `release.version`，移除前缀 v。可选链接缺失时隐藏对应操作，可退回 GitHub 发布页。Swift 的非空 Long 为 Int64，可空 Long 和 Int 分别桥接为 KotlinLong? 和 KotlinInt?，可读取 `.int64Value` 和 `.int32Value`。
+JSON 的 `latestVersion` 映射为 `releaseInfo.version`，移除前缀 v。Kotlin 和 Swift 均使用 `releaseInfo`，避免与 Objective-C 的 `NSObject.release` 冲突。可选链接缺失时隐藏对应操作，可退回 GitHub 发布页。Swift 的非空 Long 为 Int64，可空 Long 和 Int 分别桥接为 KotlinLong? 和 KotlinInt?，可读取 `.int64Value` 和 `.int32Value`。
 
 ```swift
 let model = container.appUpdateViewModel
@@ -103,11 +103,13 @@ model.checkOnLaunchIfDue(currentVersion: version, nowEpochMillis: now)
 for await state in model.state {
     switch onEnum(of: state.status) {
     case .idle, .checking, .upToDate: break
-    case .updateAvailable(let value): print(value.release_.version)
+    case .updateAvailable(let value):
+        print(value.releaseInfo.version)
+        // 用户选择忽略时调用 model.ignoreVersion(version: value.releaseInfo.version)
     case .failed(let value): print(value.message)
     }
 }
-// 忽略与撤销分别为 model.ignoreVersion(version: release.version) 和 model.clearIgnoredVersion()
+// 撤销忽略时调用 model.clearIgnoredVersion()
 ```
 
 ## 账号与清除
