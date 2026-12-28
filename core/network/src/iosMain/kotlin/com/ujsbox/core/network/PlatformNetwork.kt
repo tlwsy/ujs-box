@@ -24,7 +24,7 @@ internal actual fun platformClient(cookies: CookiesStorage, disableRedirects: Bo
         configureSession {
             setHTTPShouldSetCookies(false)
             setHTTPCookieStorage(null)
-            // Authenticated campus responses must not outlive the in-memory session in NSURLCache.
+            // Keep authenticated responses, including water commands, out of the shared NSURLCache.
             if (disableRedirects) setURLCache(null)
         }
     }

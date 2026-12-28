@@ -17,15 +17,14 @@ class HttpClientFactory {
             else -> cookiesStorage ?: AcceptAllCookiesStorage()
         }
         val disableReplay = namespace == NetworkNamespace.PANGGUAI ||
+            namespace == NetworkNamespace.QUZHI ||
             namespace == NetworkNamespace.FEEDBACK ||
             namespace == NetworkNamespace.QUZHI_LOGISTICS ||
             namespace == NetworkNamespace.LIBRARY ||
             namespace == NetworkNamespace.CARD
-        val disableRedirects = isPublicConfig || disableReplay || namespace in setOf(
-            NetworkNamespace.SCHOOL_AUTH, NetworkNamespace.ACADEMIC, NetworkNamespace.PORTAL,
-            NetworkNamespace.VOLUNTEER, NetworkNamespace.MAIL, NetworkNamespace.PARCEL,
-        )
-        return IsolatedHttpClient(namespace, platformClient(cookies, disableRedirects, disableReplay), cookies)
+        // All namespaces, including BUS, must validate any redirect at the protocol layer.
+        val client = platformClient(cookies, disableRedirects = true, disableReplay = disableReplay)
+        return IsolatedHttpClient(namespace, client, cookies)
     }
 }
 private class NoConfigCookies : CookiesStorage {

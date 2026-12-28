@@ -22,7 +22,7 @@ private val WaterSessionUiEvent.interruptsPolling: Boolean
     get() = when (this) {
         WaterSessionUiEvent.Stop, WaterSessionUiEvent.SyncDeviceStop, WaterSessionUiEvent.Reconcile,
         is WaterSessionUiEvent.BindVendorOrder, is WaterSessionUiEvent.RequestArchive,
-        is WaterSessionUiEvent.ConfirmArchive, WaterSessionUiEvent.SwitchToBleFallback,
+        is WaterSessionUiEvent.ConfirmArchive,
         WaterSessionUiEvent.DismissSettled, WaterSessionUiEvent.SignOut -> true
         else -> false
     }
@@ -73,6 +73,7 @@ class WaterSessionController(
     private val results = MutableStateFlow(emptyList<BleAdvertisement>())
     internal val bleScanResults = results.asStateFlow()
     private var scanJob: Job? = null
+    private var fallbackCheck: Job? = null
     private var pendingScanMac: String? = null
 
     private fun clearFocus() {
@@ -112,17 +113,57 @@ class WaterSessionController(
     private fun save(next: WaterSessionSnapshot) {
         cache.write(StorageNamespace.QUZHI, "water-session", Json.encodeToString(next))
         session = next
+        if (next.phase == WaterPhase.SETTLED) fallbackCheck?.cancel()
+    }
+
+    private suspend fun bleFailure(): DomainError? = try {
+        when (ble.refreshState()) {
+            BleState.Ready -> null
+            BleState.PermissionRequired -> DomainError.BluetoothPermissionDenied
+            BleState.BluetoothDisabled -> DomainError.BluetoothOff
+            BleState.Unsupported -> DomainError.Unknown("此设备不支持蓝牙")
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        DomainError.Unknown("蓝牙状态检查失败，请检查系统设置")
+    }
+
+    // Called under lock. Keep cloud polling and stop/recovery available throughout the system prompt.
+    private fun requestBleFallback(requested: WaterSessionSnapshot) {
+        if (fallbackCheck?.isActive == true) return
+        fallbackCheck = scope.launch {
+            val reason = bleFailure()
+            lock.withLock {
+                currentCoroutineContext().ensureActive()
+                fallbackCheck = null
+                val active = session ?: return@withLock
+                if (active.orderId != requested.orderId || active.phase != requested.phase) return@withLock
+                polling.value?.cancel()
+                try {
+                    if (reason != null) screen.value = WaterSessionUiState.BlePermissionNeeded(active, reason)
+                    else if (gateway is QuzhiWaterGateway && !gateway.hasBleSettlement) {
+                        screen.value = WaterSessionUiState.ReconcilingUnsettled(active, DomainError.Unknown("蓝牙结算服务尚未接入，请在趣智完成设备端操作后核对云端账单"))
+                    } else reconcile(active.copy(channel = WaterChannel.BLE_FALLBACK))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    recoveryFailed()
+                }
+            }
+        }
     }
     private suspend fun perform(event: WaterSessionUiEvent, restoring: Boolean = false) = lock.withLock {
         try {
             if (event.interruptsPolling) {
+                fallbackCheck?.cancel()
                 polling.value?.cancel()
                 val current = screen.value
                 if (current is WaterSessionUiState.ReconcilingUnsettled && current.isAutoReconciling)
                     screen.value = current.copy(isAutoReconciling = false)
                 // A duplicate tap or refused sign-out must not leave an unmonitored spinner.
                 if (current is WaterSessionUiState.StoppingConfirming && event != WaterSessionUiEvent.Reconcile &&
-                    event != WaterSessionUiEvent.SyncDeviceStop && event != WaterSessionUiEvent.SwitchToBleFallback)
+                    event != WaterSessionUiEvent.SyncDeviceStop)
                     requireStopCheck(current.session)
             }
             if (!restored) {
@@ -207,12 +248,7 @@ class WaterSessionController(
                     scanJob = scope.launch {
                         results.value = emptyList()
                         try {
-                            val reason = when (ble.refreshState()) {
-                                BleState.Ready -> null
-                                BleState.PermissionRequired -> DomainError.BluetoothPermissionDenied
-                                BleState.BluetoothDisabled -> DomainError.BluetoothOff
-                                BleState.Unsupported -> DomainError.Unknown("此设备不支持蓝牙")
-                            }
+                            val reason = bleFailure()
                             if (reason != null) account.value = QuzhiAccountState.Error(reason)
                             else withTimeoutOrNull(8_000) {
                                 ble.scan(QzxyBtProtocol.DEVICE_NAME_PREFIX).collect { item -> results.update { list -> (list.filterNot { it.identifier == item.identifier } + item).takeLast(64) } }
@@ -250,18 +286,7 @@ class WaterSessionController(
                     if (checkImmediately && next.channel == WaterChannel.BLE_FALLBACK) reconcile(next)
                     else accept(next, reply, afterStop = true, immediate = checkImmediately)
                 }
-                WaterSessionUiEvent.SwitchToBleFallback -> if (active != null) {
-                    val reason = when (ble.refreshState()) {
-                        BleState.Ready -> null
-                        BleState.BluetoothDisabled -> DomainError.BluetoothOff
-                        BleState.PermissionRequired -> DomainError.BluetoothPermissionDenied
-                        BleState.Unsupported -> DomainError.Unknown("此设备不支持蓝牙")
-                    }
-                    if (reason != null) screen.value = WaterSessionUiState.BlePermissionNeeded(active, reason)
-                    else if (gateway is QuzhiWaterGateway && !gateway.hasBleSettlement) {
-                        screen.value = WaterSessionUiState.ReconcilingUnsettled(active, DomainError.Unknown("蓝牙结算服务尚未接入，请在趣智完成设备端操作后核对云端账单"))
-                    } else reconcile(active.copy(channel = WaterChannel.BLE_FALLBACK))
-                }
+                WaterSessionUiEvent.SwitchToBleFallback -> if (active != null) requestBleFallback(active)
                 WaterSessionUiEvent.SyncDeviceStop, WaterSessionUiEvent.Reconcile -> when {
                     active != null -> {
                         // Only an explicit stop sync from a live session can supply a local fallback.

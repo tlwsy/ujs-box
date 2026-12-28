@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 @preconcurrency import UJSBoxShared
 
 struct QuzhiReconcilingPaneView: View {
@@ -183,6 +184,7 @@ struct QuzhiReconcilingPaneView: View {
 }
 
 struct QuzhiBlePermissionPaneView: View {
+    @Environment(\.openURL) private var openURL
     let waterSession: WaterSessionSnapshot
     let reason: DomainError
     let controls: Namespace.ID
@@ -209,6 +211,18 @@ struct QuzhiBlePermissionPaneView: View {
                     Text(domainErrorMessage(reason))
                         .font(.body)
                         .foregroundStyle(.secondary)
+
+                    if case .bluetoothPermissionDenied = onEnum(of: reason),
+                       let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                        Button {
+                            openURL(settingsURL)
+                        } label: {
+                            Text("前往系统设置")
+                                .frame(minHeight: UjsTouchTarget.minimum)
+                        }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(UjsSpacing.lg)

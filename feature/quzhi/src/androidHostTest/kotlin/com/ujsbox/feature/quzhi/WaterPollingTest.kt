@@ -1,6 +1,7 @@
 package com.ujsbox.feature.quzhi
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.ujsbox.core.ble.BleClient
 import com.ujsbox.core.ble.BleState
 import com.ujsbox.core.ble.StubBleClient
 import com.ujsbox.core.common.DomainError
@@ -24,7 +25,7 @@ private fun pending(reason: WaterRecoveryReason) =
 private fun rateLimited() =
     WaterReply.Unconfirmed(DomainError.HttpFailure(429, "请求过于频繁"), WaterRecoveryReason.QUERY_FAILED)
 
-private class PollFixture(private val bleState: BleState) : WaterGateway {
+private class PollFixture(private val ble: BleClient) : WaterGateway {
     private val cache = NamespacedCacheStore(JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY).also {
         UjsBoxCache.Schema.create(it)
     })
@@ -38,7 +39,7 @@ private class PollFixture(private val bleState: BleState) : WaterGateway {
     var onStop: (WaterSessionSnapshot) -> WaterReply = { it.running() }
     var onLookup: suspend (WaterSessionSnapshot) -> WaterReply = { it.receipt() }
     private fun createController() = WaterSessionController(cache, QuzhiModuleEntry(RemoteConfigStore()),
-        StubBleClient(bleState), this, scope).also { controller ->
+        ble, this, scope).also { controller ->
         controller.pollDelay = { ms ->
             nextDelay = ms
             ticks.receive()
@@ -95,8 +96,8 @@ private class PollFixture(private val bleState: BleState) : WaterGateway {
     }
 }
 
-private fun pollingTest(bleState: BleState = BleState.BluetoothDisabled, block: PollFixture.() -> Unit) {
-    val fixture = PollFixture(bleState)
+private fun pollingTest(ble: BleClient = StubBleClient(BleState.BluetoothDisabled), block: PollFixture.() -> Unit) {
+    val fixture = PollFixture(ble)
     try {
         fixture.event(WaterSessionUiEvent.Start("fixture-device"))
         assertIs<WaterSessionUiState.Dispensing>(fixture.state)
@@ -104,6 +105,15 @@ private fun pollingTest(bleState: BleState = BleState.BluetoothDisabled, block: 
         assertEquals(1, fixture.starts)
     } finally {
         fixture.close()
+    }
+}
+
+private class PendingPermission : BleClient by StubBleClient(BleState.Unsupported) {
+    val answer = CompletableDeferred<BleState>()
+    var checks = 0
+    override suspend fun refreshState(): BleState {
+        checks++
+        return answer.await()
     }
 }
 
@@ -360,7 +370,57 @@ class WaterPollingTest {
         assertIs<WaterSessionUiState.Settled>(state)
     }
 
-    @Test fun bleTimeoutKeepsOneRecoveryCheckWithoutPollingTheOutbox() = pollingTest(BleState.Ready) {
+    @Test fun pendingBleSwitchDoesNotBlockStopOrReplaceTheReceipt() {
+        val permission = PendingPermission()
+        pollingTest(permission) {
+            assertEquals(0, permission.checks)
+            event(WaterSessionUiEvent.SwitchToBleFallback)
+            event(WaterSessionUiEvent.SwitchToBleFallback)
+            assertEquals(1, permission.checks)
+            onStop = { it.receipt() }
+            event(WaterSessionUiEvent.Stop)
+            val receipt = assertIs<WaterSessionUiState.Settled>(state).session
+            assertEquals(1, stops)
+            assertEquals(WaterChannel.CLOUD_4G, receipt.channel)
+            permission.answer.complete(BleState.Ready)
+            assertEquals(0, lookups)
+            assertEquals(receipt, saved)
+            assertEquals(receipt, assertIs<WaterSessionUiState.Settled>(state).session)
+            stoppedPolling()
+        }
+    }
+
+    @Test fun cloudPollingStillDetectsPhysicalStopDuringThePrompt() {
+        val permission = PendingPermission()
+        pollingTest(permission) {
+            event(WaterSessionUiEvent.SwitchToBleFallback)
+            tick(3_000)
+            val receipt = assertIs<WaterSessionUiState.Settled>(state).session
+            assertEquals(WaterStopTrigger.DEVICE_PHYSICAL_BUTTON, receipt.stopTrigger)
+            stoppedPolling()
+            permission.answer.complete(BleState.PermissionRequired)
+            assertEquals(receipt, assertIs<WaterSessionUiState.Settled>(state).session)
+            assertEquals(receipt, saved)
+        }
+    }
+
+    @Test fun manualReconcileSupersedesFallbackWhileScanWaitsIndependently() {
+        val permission = PendingPermission()
+        pollingTest(permission) {
+            event(WaterSessionUiEvent.ScanBleDevices)
+            event(WaterSessionUiEvent.SwitchToBleFallback)
+            assertEquals(2, permission.checks)
+            event(WaterSessionUiEvent.Reconcile)
+            val receipt = assertIs<WaterSessionUiState.Settled>(state).session
+            permission.answer.complete(BleState.PermissionRequired)
+            assertEquals(DomainError.BluetoothPermissionDenied, assertIs<QuzhiAccountState.Error>(controller.accountState.value).error)
+            assertEquals(receipt, assertIs<WaterSessionUiState.Settled>(state).session)
+            assertEquals(1, lookups)
+            stoppedPolling()
+        }
+    }
+
+    @Test fun bleTimeoutKeepsOneRecoveryCheckWithoutPollingTheOutbox() = pollingTest(StubBleClient(BleState.Ready)) {
         onLookup = { if (lookups == 1) it.running() else pending(WaterRecoveryReason.WAITING_BILL) }
         event(WaterSessionUiEvent.SwitchToBleFallback)
         assertEquals(WaterChannel.BLE_FALLBACK, assertIs<WaterSessionUiState.Dispensing>(state).session.channel)

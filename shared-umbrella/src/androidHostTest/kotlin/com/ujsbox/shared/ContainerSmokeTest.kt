@@ -14,7 +14,9 @@ import com.ujsbox.feature.parcel.ParcelModuleEntry
 import com.ujsbox.feature.feedback.*
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.DashboardCardDensity
+import io.ktor.client.plugins.HttpRedirect
 import io.ktor.client.plugins.cookies.ConstantCookiesStorage
+import io.ktor.client.plugins.pluginOrNull
 import com.ujsbox.feature.quzhi.*
 import com.ujsbox.schoolauth.*
 import io.ktor.http.*
@@ -112,6 +114,14 @@ class ContainerSmokeTest {
             assertNull(container.remoteConfigStore.applyJson("""{"modules":[{"key":"parcel","active":true}]}"""))
             assertEquals(ModuleAvailability.Active, parcel.availability.value)
             assertEquals(NetworkNamespace.entries.size, container.httpClientIdentityMap().values.toSet().size)
+            assertEquals(NetworkNamespace.entries.size, container.clients.values.map { it.cookies }.toSet().size)
+            for ((namespace, isolated) in container.clients) {
+                assertEquals(namespace, isolated.namespace)
+                assertNull(isolated.client.pluginOrNull(HttpRedirect), namespace.name)
+            }
+            for (namespace in listOf(NetworkNamespace.QUZHI, NetworkNamespace.PANGGUAI, NetworkNamespace.BUS)) {
+                assertIs<ConstantCookiesStorage>(container.clients.getValue(namespace).cookies)
+            }
             val url = Url("https://example.invalid/")
             val auth = container.clients.getValue(NetworkNamespace.SCHOOL_AUTH)
             val card = container.clients.getValue(NetworkNamespace.CARD)

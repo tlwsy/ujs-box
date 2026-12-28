@@ -86,7 +86,7 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val parcelCookies = SecureCookiesStorage(platformDependencies.secureStorage, StorageNamespace.PARCEL,
         key = "parcel_mtop_cookies", sharedCookieDomains = setOf("taobao.com", "cainiao.com"),
         persistSessionCookiesTtlMillis = 7L * 24 * 3600 * 1000L)
-    private val baseClients = NetworkNamespace.entries.associateWith { namespace ->
+    internal val clients = NetworkNamespace.entries.associateWith { namespace ->
         if (namespace == NetworkNamespace.SCHOOL_AUTH) schoolClient else factory.createClient(namespace, when (namespace) {
             NetworkNamespace.ACADEMIC, NetworkNamespace.PORTAL,
             NetworkNamespace.MAIL, NetworkNamespace.VOLUNTEER, NetworkNamespace.CARD -> featureCookies.getValue(namespace)
@@ -94,14 +94,6 @@ class AppContainer(platformDependencies: PlatformDependencies) {
             NetworkNamespace.PANGGUAI, NetworkNamespace.QUZHI, NetworkNamespace.BUS -> io.ktor.client.plugins.cookies.ConstantCookiesStorage()
             else -> null
         })
-    }
-    // These token/form-based APIs have fixed origins. A redirect must never replay their headers or POST bodies.
-    internal val clients = baseClients.mapValues { (namespace, base) ->
-        when (namespace) {
-            NetworkNamespace.PANGGUAI, NetworkNamespace.QUZHI, NetworkNamespace.BUS, NetworkNamespace.PARCEL ->
-                IsolatedHttpClient(namespace, base.client.config { followRedirects = false }, base.cookies)
-            else -> base
-        }
     }
     private val secureStorage = platformDependencies.secureStorage
     private val signals = platformDependencies.networkSignalProvider
@@ -205,6 +197,6 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     }
     fun close() {
         scope.cancel()
-        (clients.values + baseClients.values).distinct().forEach { it.close() }
+        clients.values.forEach { it.close() }
     }
 }

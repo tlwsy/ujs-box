@@ -24,4 +24,7 @@ expect fun createBleClient(context: BlePlatformContext): BleClient
 class StubBleClient(initial: BleState) : BleClient {
     override val state = MutableStateFlow(initial).asStateFlow()
     override suspend fun refreshState(): BleState = state.value
+    override fun scan(namePrefix: String?): Flow<BleAdvertisement> = flow {
+        check(refreshState() == BleState.Ready) { "Bluetooth is unavailable" }
+    }
 }
