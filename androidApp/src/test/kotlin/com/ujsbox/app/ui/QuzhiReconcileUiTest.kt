@@ -74,7 +74,7 @@ class QuzhiReconcileUiTest {
         Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
     }
 
-    private fun seedAccount(secure: InMemorySecureStorage) {
+    private fun seedAccount(secure: InMemorySecureStorage) = kotlinx.coroutines.runBlocking {
         secure.write(
             StorageNamespace.QUZHI,
             "account",

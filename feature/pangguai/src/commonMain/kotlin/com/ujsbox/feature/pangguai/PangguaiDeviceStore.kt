@@ -37,9 +37,9 @@ internal interface PangguaiDeviceStore {
     val recent: PangguaiSnapshot
     val timers: List<LaundryTimer>
 
-    fun readAccount(): PangguaiAccount?
-    fun writeAccount(account: PangguaiAccount)
-    fun deleteAccount()
+    suspend fun readAccount(): PangguaiAccount?
+    suspend fun writeAccount(account: PangguaiAccount)
+    suspend fun deleteAccount()
 
     fun devices(): List<LaundryDeviceSummary>
     fun restore(now: Long): RestoreResult
@@ -85,14 +85,14 @@ internal class DefaultPangguaiDeviceStore(
     override var timers: List<LaundryTimer> = emptyList()
         private set
 
-    override fun readAccount(): PangguaiAccount? =
+    override suspend fun readAccount(): PangguaiAccount? =
         secure.read(pangguaiNamespace, "account")?.let { Json.decodeFromString<PangguaiAccount>(it) }
 
-    override fun writeAccount(account: PangguaiAccount) {
+    override suspend fun writeAccount(account: PangguaiAccount) {
         secure.write(pangguaiNamespace, "account", Json.encodeToString(account))
     }
 
-    override fun deleteAccount() {
+    override suspend fun deleteAccount() {
         secure.delete(pangguaiNamespace, "account")
     }
 

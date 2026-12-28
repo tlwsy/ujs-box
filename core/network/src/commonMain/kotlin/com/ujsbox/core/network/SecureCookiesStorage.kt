@@ -6,6 +6,7 @@ import io.ktor.http.*
 import io.ktor.util.date.GMTDate
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -41,7 +42,7 @@ class SecureCookiesStorage(
     private val revision = MutableStateFlow(0L)
     val changes = revision.asStateFlow()
     private var entries: List<Entry>? = null
-    private fun committed(): List<Entry> = (entries ?: secureStorage?.read(storageNamespace, key)?.let {
+    private suspend fun committed(): List<Entry> = (entries ?: secureStorage?.read(storageNamespace, key)?.let {
         Json.decodeFromString<List<Entry>>(it)
     }.orEmpty()).also { entries = it }
     // Ktor runs its cookie hooks before the caller can inspect status or the next redirect.
@@ -69,13 +70,18 @@ class SecureCookiesStorage(
     }
     private suspend fun replace(next: List<Entry>) {
         pending()?.let { it.entries = next; return }
-        if (secureStorage != null) {
-            val persistent = next.filter { it.expires != null }
-            if (persistent.isEmpty()) secureStorage.delete(storageNamespace, key)
-            else secureStorage.write(storageNamespace, key, Json.encodeToString(persistent))
+        currentCoroutineContext().ensureActive()
+        // A cancellation after DataStore/Keychain commits must not leave an older jar in memory.
+        // Only the local commit is protected. The request and its tentative cookies remain cancellable.
+        withContext(NonCancellable) {
+            if (secureStorage != null) {
+                val persistent = next.filter { it.expires != null }
+                if (persistent.isEmpty()) secureStorage.delete(storageNamespace, key)
+                else secureStorage.write(storageNamespace, key, Json.encodeToString(persistent))
+            }
+            entries = next
+            revision.value++
         }
-        entries = next
-        revision.value++
     }
     private suspend fun active(): List<Entry> {
         val all = current()

@@ -78,7 +78,7 @@ class BathRepository(
             projects, id, code, ledger, busy = true)
     }
 
-    private fun hydrate() {
+    private suspend fun hydrate() {
         if (hydrated) return
         alerts.value = cached<BathAlerts>("alerts") ?: BathAlerts()
         session = secure.read(ns, "account")?.let { Json.decodeFromString<BathSession>(it) }
@@ -95,7 +95,7 @@ class BathRepository(
         save("alerts", alerts.value)
     }
 
-    private fun invalidate(error: DomainError.AuthExpired?) {
+    private suspend fun invalidate(error: DomainError.AuthExpired?) {
         revision++
         session = null
         logistics.value = if (error == null) BathLogistics() else BathLogistics(BathAccountStatus.EXPIRED, error = error)
@@ -104,7 +104,7 @@ class BathRepository(
     }
 
     private inner class Request(val version: Long) {
-        suspend fun <T> commit(block: () -> T): T = lock.withLock {
+        suspend fun <T> commit(block: suspend () -> T): T = lock.withLock {
             if (revision != version) throw CancellationException("Superseded logistics request")
             block()
         }

@@ -25,7 +25,7 @@ internal class PangguaiOrderCoordinator(
     private val publish: (String?) -> Unit,
     private val onReminderPlanUpdated: (LaundryReminderPlan) -> Unit,
     private val onInvalidateRefreshClock: () -> Unit,
-    private val handleFailure: (Exception) -> Unit,
+    private val handleFailure: suspend (Exception) -> Unit,
     private val orderPollDelayMillis: Long = 1_500L,
     private val diagnostics: DiagnosticLogStore? = null,
 ) {
@@ -67,7 +67,7 @@ internal class PangguaiOrderCoordinator(
         catalogHandoffNotice = null
     }
 
-    fun restore(phone: String) = orders.restore(phone, api.ordersEnabled)
+    suspend fun restore(phone: String) = orders.restore(phone, api.ordersEnabled)
     fun open() = orders.open()
     fun dismiss(view: WasherCheckout) = orders.dismiss(view)
 
@@ -209,6 +209,8 @@ internal class PangguaiOrderCoordinator(
             val device = store.devices().firstOrNull { !it.isLocalOnly && it.deviceId == page.deviceId } ?: return
             val current = try {
                 store.readAccount() ?: authExpired()
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (failure: Exception) {
                 handleFailure(failure)
                 return
@@ -267,6 +269,8 @@ internal class PangguaiOrderCoordinator(
             if (current.selected !== option || current.checkingPrice || !isSignedIn()) return
             val account = try {
                 store.readAccount() ?: authExpired()
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (failure: Exception) {
                 handleFailure(failure)
                 return
@@ -308,6 +312,8 @@ internal class PangguaiOrderCoordinator(
             if (!isSignedIn()) return false
             try {
                 store.readAccount()
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (_: Exception) {
                 null
             }

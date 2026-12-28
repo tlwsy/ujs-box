@@ -99,7 +99,7 @@ private class WaterFixture {
     }
     val gateway = newGateway()
 
-    init {
+    suspend fun seed() {
         secure.write(quzhi, "account", Json.encodeToString(LoginSession("fixture-phone", "fixture-login", "fixture-user", account, "project")))
         cache.write(quzhi, "start-attempt", session.orderId)
     }
@@ -125,7 +125,7 @@ private class WaterFixture {
 
 private fun waterTest(block: suspend WaterFixture.() -> Unit) = runBlocking {
     val fixture = WaterFixture()
-    try { withTimeout(5_000) { fixture.block() } } finally { fixture.close() }
+    try { withTimeout(5_000) { fixture.seed(); fixture.block() } } finally { fixture.close() }
 }
 
 private suspend fun WaterSessionController.pending(reason: WaterRecoveryReason) =

@@ -7,6 +7,7 @@ import com.ujsbox.schoolauth.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 data class PortalServiceEntry(val serviceId: String, val title: String, val subtitle: String, val targetUrl: String = "")
@@ -33,7 +34,7 @@ class DefaultPortalRepository(private val client: CampusSessionClient, private v
     private val diagnostics: DiagnosticLogStore? = null) : PortalRepository {
     override val catalog get() = curated.toList()
     override val launchContext get() = combine(client.cacheScope, client.networkMode, client.sessionState, ::PortalSessionContext)
-    private fun context() = PortalSessionContext(client.cacheScope.value, client.networkMode.value, client.sessionState.value)
+    private suspend fun context() = PortalSessionContext(client.cacheScope.first(), client.networkMode.value, client.sessionState.value)
     override suspend fun refresh(ignoreVpnConflict: Boolean): List<PortalServiceEntry> = withContext(Dispatchers.Default) {
         val lastService = cache.read(StorageNamespace.PORTAL, "lastService.v1")
         val probe = curated.firstOrNull { it.serviceId == lastService } ?: curated.first()

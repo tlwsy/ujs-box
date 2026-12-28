@@ -6,6 +6,7 @@ import com.ujsbox.schoolauth.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
@@ -86,7 +87,7 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
 
     // The caller pins the original scope so queued writes cannot follow an account change.
     private suspend fun <T> settings(scope: String?, block: () -> T): T = withContext(Dispatchers.Default) {
-        if (cacheScope.value != scope || scope != null && (scope == "global" || !scope.matches(Regex("[A-Za-z0-9_-]{1,128}")))) expired()
+        if (cacheScope.first() != scope || scope != null && (scope == "global" || !scope.matches(Regex("[A-Za-z0-9_-]{1,128}")))) expired()
         try {
             block().also { if (cacheScope.value != scope) expired() }
         } catch (_: IllegalArgumentException) {
@@ -183,7 +184,7 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
     }
 
     override suspend fun cached(term: AcademicTerm): AcademicSnapshot? =
-        cacheScope.value?.let { cachedForScope(it, term) }
+        cacheScope.first()?.let { cachedForScope(it, term) }
 
     internal suspend fun cachedForScope(scope: String, term: AcademicTerm): AcademicSnapshot? = withContext(Dispatchers.Default) {
         if (scope != cacheScope.value) return@withContext null
@@ -194,7 +195,7 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
     }
 
     override suspend fun cachedAllGrades(): GradeBookSnapshot? = withContext(Dispatchers.Default) {
-        val scope = cacheScope.value ?: return@withContext null
+        val scope = cacheScope.first() ?: return@withContext null
         cache.read(StorageNamespace.ACADEMIC, allGradesKey(scope))?.let {
             try {
                 Json.decodeFromString<GradeBookSnapshot>(it).takeIf { cacheScope.value == scope }
@@ -205,7 +206,7 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
     }
 
     override suspend fun refresh(term: AcademicTerm, ignoreVpnConflict: Boolean): AcademicSnapshot = withContext(Dispatchers.Default) {
-        val scope = cacheScope.value ?: expired()
+        val scope = cacheScope.first() ?: expired()
         val mode = client.networkMode.value
         try {
             loadSnapshot(term, scope, ignoreVpnConflict)
@@ -225,7 +226,7 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
         refreshGradeBook(ignoreVpnConflict, syncAudit = false)
 
     private suspend fun refreshGradeBook(ignoreVpnConflict: Boolean, syncAudit: Boolean) = withContext(Dispatchers.Default) {
-        val scope = cacheScope.value ?: expired()
+        val scope = cacheScope.first() ?: expired()
         val mode = client.networkMode.value
         try {
             loadAllGrades(scope, ignoreVpnConflict, syncAudit)

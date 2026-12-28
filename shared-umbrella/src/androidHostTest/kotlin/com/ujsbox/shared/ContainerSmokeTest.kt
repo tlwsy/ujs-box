@@ -204,7 +204,7 @@ class ContainerSmokeTest {
         assertEquals(VpnConflictVerdict.IGNORED, probe.assess(CampusReachabilityResult.UNREACHABLE, vpn, true))
     }
 
-    @Test fun clearNonEssentialCachesPreservesCredentialsAndWaterSession() {
+    @Test fun clearNonEssentialCachesPreservesCredentialsAndWaterSession() = runBlocking {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         UjsBoxCache.Schema.create(driver)
         val cache = NamespacedCacheStore(driver)

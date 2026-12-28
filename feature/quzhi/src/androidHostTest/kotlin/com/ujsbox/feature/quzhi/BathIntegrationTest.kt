@@ -161,7 +161,7 @@ private class BathFixture : AutoCloseable {
     val repo = create()
     val bath get() = repo.logistics.value
     val dryer get() = repo.dryer.state.value
-    fun campusLogin() = secure.write(quzhi, "account", Json.encodeToString(LoginSession(other, "campus-fixture", "u", "a", "p")))
+    suspend fun campusLogin() = secure.write(quzhi, "account", Json.encodeToString(LoginSession(other, "campus-fixture", "u", "a", "p")))
     suspend fun login(user: String = phone) = repo.handle(BathUiEvent.LoginWithPassword(user, "fixture"))
     override fun close() {
         logistics.close()

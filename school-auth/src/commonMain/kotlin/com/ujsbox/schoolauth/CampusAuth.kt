@@ -25,6 +25,7 @@ sealed interface CampusAuthSessionState {
 
 interface CampusAuthRepository {
     val state: StateFlow<CampusAuthSessionState>
+    /** Collect or call first() for a hydrated scope. Until then value is a memory-only snapshot and may be null. */
     val cacheScope: StateFlow<String?>
     // Unlike a timetable profile, private inbox data cannot survive a new unidentified web login.
     val privateCacheScope: StateFlow<String?> get() = cacheScope
@@ -37,17 +38,18 @@ interface CampusAuthRepository {
     val sessionRoute: CampusNetworkMode get() = networkMode.value
     @Throws(Exception::class)
     suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean)
-    fun setNetworkMode(mode: CampusNetworkMode)
-    fun savedStudentId(): String
+    suspend fun setNetworkMode(mode: CampusNetworkMode)
+    @Throws(Exception::class)
+    suspend fun savedStudentId(): String
     suspend fun login(studentId: String, password: String, rememberAccount: Boolean, captchaCode: String?, ignoreVpnConflict: Boolean = false)
     suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean = false)
     suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean, landingUrl: String,
         capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean = false)
-    fun cancelWebLogin()
+    suspend fun cancelWebLogin()
     suspend fun restoreSession()
     suspend fun restoreSessionIgnoringVpnConflict()
     suspend fun loadCaptchaImage(): ByteArray?
-    fun signOut()
+    suspend fun signOut()
 }
 class StubCampusAuthRepository : CampusAuthRepository {
     private val session = MutableStateFlow<CampusAuthSessionState>(CampusAuthSessionState.SignedOut)
@@ -57,8 +59,8 @@ class StubCampusAuthRepository : CampusAuthRepository {
     override val state = session.asStateFlow()
     override val networkMode = mode.asStateFlow()
     override val authUiState = ui.asStateFlow()
-    override fun savedStudentId() = ""
-    override fun setNetworkMode(mode: CampusNetworkMode) { this.mode.value = mode; signOut() }
+    override suspend fun savedStudentId() = ""
+    override suspend fun setNetworkMode(mode: CampusNetworkMode) { this.mode.value = mode; signOut() }
     override suspend fun login(studentId: String, password: String, rememberAccount: Boolean, captchaCode: String?, ignoreVpnConflict: Boolean) {
         ui.value = CampusAuthUiState.Error(com.ujsbox.core.common.DomainError.NetworkUnavailable, mode.value)
     }
@@ -67,12 +69,12 @@ class StubCampusAuthRepository : CampusAuthRepository {
     }
     override suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean, landingUrl: String,
         capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean) = openWebLogin(studentId, rememberAccount, ignoreVpnConflict)
-    override fun cancelWebLogin() = signOut()
+    override suspend fun cancelWebLogin() = signOut()
     override suspend fun restoreSessionIgnoringVpnConflict() = restoreSession()
     override suspend fun restoreSession() = signOut()
     override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) {
         throw CampusFailure(com.ujsbox.core.common.DomainError.NetworkUnavailable)
     }
     override suspend fun loadCaptchaImage(): ByteArray? = null
-    override fun signOut() { session.value = CampusAuthSessionState.SignedOut; ui.value = CampusAuthUiState.SignedOut("", mode.value, null) }
+    override suspend fun signOut() { session.value = CampusAuthSessionState.SignedOut; ui.value = CampusAuthUiState.SignedOut("", mode.value, null) }
 }

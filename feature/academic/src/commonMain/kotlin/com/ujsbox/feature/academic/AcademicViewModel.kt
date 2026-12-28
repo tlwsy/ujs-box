@@ -48,7 +48,6 @@ class AcademicViewModel internal constructor(
     private var debug = false
     private var activeTermSource: TermSource? = null
     private var reminderSettings = CourseReminderSettings()
-    private var observedScopes: StateFlow<String?>? = null
     private var scopeConfirmed = false
     private var activeTab = AcademicTab.TIMETABLE
     private var term = AcademicTerm.current(UjsAcademicCalendar.currentShanghaiDate(nowEpochSeconds()))
@@ -75,7 +74,7 @@ class AcademicViewModel internal constructor(
         activeTab = { activeTab },
         debug = { debug },
         settingsScope = { settingsScope },
-        readScope = { repo -> (observedScopes ?: withContext(Dispatchers.Default) { repo.cacheScope }).value },
+        readScope = { repo -> repo.cacheScope.first() },
         scopeChanged = { scope -> scopeConfirmed && settingsScope != scope },
         makeContent = {
             friendOnlyContent(offline = liveSyncedKey == null, notice = null).copy(
@@ -88,9 +87,7 @@ class AcademicViewModel internal constructor(
     init {
         if (repository != null) viewModelScope.launch {
             try {
-                // The first scope read can touch the platform's encrypted storage.
-                val scopes = withContext(Dispatchers.Default) { repository.cacheScope }
-                observedScopes = scopes
+                val scopes = repository.cacheScope
                 combine(scopes, repository.sessionState) { scope, auth -> scope to auth }
                     .distinctUntilChanged().collect { (scope, auth) ->
                         if (scopes.value != scope || repository.sessionState.value != auth) return@collect
@@ -503,7 +500,7 @@ class AcademicViewModel internal constructor(
         // Register before dispatch: an immediate repository callback can change sessionState inline.
         load = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val scope = try {
-                (observedScopes ?: withContext(Dispatchers.Default) { repo.cacheScope }).value
+                repo.cacheScope.first()
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {
                 screen.value = AcademicUiState.Error(DomainError.Unknown("无法读取本机校园会话"))

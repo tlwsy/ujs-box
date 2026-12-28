@@ -30,11 +30,11 @@ class CampusSessionLifetimeTest {
         clock += duration
         now += duration.inWholeMilliseconds
     }
-    private fun reopen() = SecureCookiesStorage(storage, ns, clockMillis = { now },
+    private fun reopen(secure: SecureStorage = storage) = SecureCookiesStorage(secure, ns, clockMillis = { now },
         sharedCookieDomains = setOf("ujs.edu.cn"), persistSessionCookiesTtlMillis = 7L * 24 * 3600 * 1000)
 
-    private inner class Fixture(handler: MockRequestHandler) : AutoCloseable {
-        val jar = reopen()
+    private inner class Fixture(secure: SecureStorage = storage, handler: MockRequestHandler) : AutoCloseable {
+        val jar = reopen(secure)
         private val client = HttpClient(MockEngine(handler)) {
             followRedirects = false
             install(HttpCookies) { storage = jar }
@@ -43,12 +43,181 @@ class CampusSessionLifetimeTest {
             object : PlatformNetworkSignalProvider {
                 override fun currentSignal() = NetworkSignal(false, false, false)
             }, VpnConflictProbe(), WrdWebVpnUrlRewriter())
-        val repo = DefaultCampusAuthRepository(executor, jar, storage).also { it.renewalClock = clock }
+        val repo = DefaultCampusAuthRepository(executor, jar, secure).also { it.renewalClock = clock }
+        val session = DefaultCampusSessionClient(executor, jar, repo, WrdWebVpnUrlRewriter())
         suspend fun login() {
             repo.completeWebLogin("fixture", false, false, cas.toString(), listOf(grant))
             assertEquals(CampusAuthSessionState.Authenticated, repo.state.value)
         }
         override fun close() = client.close()
+    }
+
+    @Test fun modeSwitchIsCancelledBySignOut() = interruptSwitch(CampusAuthUiEvent.SignOut)
+    @Test fun modeSwitchIsCancelledByRefresh() = interruptSwitch(CampusAuthUiEvent.RefreshSession)
+    @Test fun modeSwitchIsCancelledByNewRoute() =
+        interruptSwitch(CampusAuthUiEvent.SelectNetworkMode(CampusNetworkMode.WEBVPN))
+    @Test fun selectingSameRouteAfterCancellationFinishesTheCheck() =
+        interruptSwitch(CampusAuthUiEvent.SelectNetworkMode(CampusNetworkMode.CAMPUS_DIRECT))
+
+    private fun interruptSwitch(next: CampusAuthUiEvent) = runBlocking<Unit> {
+        val entered = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        var calls = 0
+        Fixture {
+            if (++calls == 2) {
+                entered.complete(Unit)
+                try { awaitCancellation() } finally { cancelled.complete(Unit) }
+            }
+            respond("登录成功")
+        }.use { f ->
+            f.login()
+            f.jar.addCookie(gateway, Cookie("gateway", "fixture", path = "/", secure = true))
+            val scope = assertNotNull(f.repo.cacheScope.value)
+            val generation = assertNotNull(f.repo.privateCacheScope.value)
+            val vm = CampusAuthViewModel(f.repo)
+            vm.onEvent(CampusAuthUiEvent.SelectNetworkMode(CampusNetworkMode.CAMPUS_DIRECT))
+            withTimeout(5_000) { entered.await() }
+            vm.onEvent(next)
+            withTimeout(5_000) {
+                cancelled.await()
+                if (next == CampusAuthUiEvent.SignOut) {
+                    vm.state.first { it is CampusAuthUiState.SignedOut }
+                    assertEquals(CampusAuthSessionState.SignedOut, f.repo.state.value)
+                    assertNull(f.repo.cacheScope.first())
+                    assertNull(f.repo.privateCacheScope.first())
+                    assertNull(storage.read(ns, "sessionStudentId"))
+                    assertTrue(reopen().get(cas).isEmpty())
+                    assertEquals(2, calls)
+                } else {
+                    val route = (next as? CampusAuthUiEvent.SelectNetworkMode)?.mode ?: CampusNetworkMode.CAMPUS_DIRECT
+                    vm.state.first { it is CampusAuthUiState.Authenticated && it.networkMode == route }
+                    assertEquals(route, f.repo.sessionRoute)
+                    assertEquals(scope, f.repo.cacheScope.value)
+                    assertEquals(generation, f.repo.privateCacheScope.value)
+                    assertEquals(3, calls)
+                }
+            }
+        }
+    }
+
+    @Test fun coldStartWaitsForBothScopesAndDoesNotWaitForCas() = runBlocking {
+        Fixture { respond("登录成功") }.use { it.login() }
+        val profile = assertNotNull(storage.read(ns, "academicCacheScope"))
+        val generation = assertNotNull(storage.read(ns, "privateCacheScope"))
+        val reading = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val validating = CompletableDeferred<Unit>()
+        val delayed = object : SecureStorage by storage {
+            override suspend fun read(namespace: StorageNamespace, key: String): String? {
+                if (key == "privateCacheScope") {
+                    reading.complete(Unit)
+                    resume.await()
+                }
+                return storage.read(namespace, key)
+            }
+        }
+        Fixture(delayed) {
+            validating.complete(Unit)
+            awaitCancellation()
+        }.use { f ->
+            withTimeout(5_000) {
+                val first = async(start = CoroutineStart.UNDISPATCHED) { f.session.cacheScope.first() }
+                val privateFirst = async(start = CoroutineStart.UNDISPATCHED) { f.repo.privateCacheScope.first() }
+                val restore = launch { f.repo.restoreSession() }
+                reading.await()
+                assertFalse(first.isCompleted)
+                assertTrue(f.session.cacheScope.replayCache.isEmpty())
+                assertTrue(f.repo.privateCacheScope.replayCache.isEmpty())
+                assertFalse(privateFirst.isCompleted)
+                assertFalse(validating.isCompleted)
+                resume.complete(Unit)
+                validating.await()
+                assertEquals(profile, first.await())
+                assertEquals(generation, privateFirst.await())
+                assertEquals(profile, f.session.cacheScope.value)
+                restore.cancelAndJoin()
+                f.repo.signOut()
+                assertNull(f.session.cacheScope.first())
+                assertNull(f.repo.privateCacheScope.first())
+            }
+        }
+    }
+
+    @Test fun cancellingSignOutAfterRevocationStartsCannotResurrectTheSession() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val delayed = object : SecureStorage by storage {
+            override suspend fun delete(namespace: StorageNamespace, key: String) {
+                if (key == "privateCacheScope") {
+                    started.complete(Unit)
+                    release.await()
+                }
+                storage.delete(namespace, key)
+            }
+        }
+        Fixture { respond("登录成功") }.use { it.login() }
+        Fixture(delayed) { error("A signed-out session cannot revalidate") }.use { f ->
+            val logout = launch { f.repo.signOut() }
+            try {
+                withTimeout(5_000) { started.await() }
+                logout.cancel()
+            } finally {
+                release.complete(Unit)
+            }
+            logout.join()
+            assertTrue(logout.isCancelled)
+            f.repo.restoreSession()
+            assertIs<CampusAuthUiState.SignedOut>(f.repo.authUiState.value)
+            assertNull(storage.read(ns, "sessionStudentId"))
+            assertNull(storage.read(ns, "academicCacheScope"))
+            assertNull(storage.read(ns, "privateCacheScope"))
+            assertTrue(reopen().get(cas).isEmpty())
+        }
+    }
+
+    @Test fun storageFailureOnFirstReadDoesNotEmitSignOutAndRefreshRetries() = runBlocking {
+        storage.write(ns, "academicCacheScope", "fixture-scope")
+        var unavailable = true
+        val flaky = object : SecureStorage by storage {
+            override suspend fun read(namespace: StorageNamespace, key: String): String? {
+                if (unavailable) throw IOException("fixture")
+                return storage.read(namespace, key)
+            }
+        }
+        Fixture(flaky) { error("No network expected") }.use { f ->
+            withTimeout(5_000) {
+                val first = async { f.session.cacheScope.first() }
+                f.repo.authUiState.first { it is CampusAuthUiState.Error }
+                assertFalse(first.isCompleted)
+                unavailable = false
+                f.repo.restoreSession()
+                assertEquals("fixture-scope", first.await())
+                assertNull(f.repo.privateCacheScope.first())
+            }
+        }
+    }
+
+    @Test fun cancelledScopeReadCanRetryAndSavedIdReadIsCancellable() = runBlocking {
+        val delayed = object : SecureStorage by storage {
+            var blocked = true
+            override suspend fun read(namespace: StorageNamespace, key: String): String? {
+                if (blocked) awaitCancellation()
+                return storage.read(namespace, key)
+            }
+        }
+        Fixture(delayed) { error("No network expected") }.use { f ->
+            withTimeout(5_000) {
+                val scope = async(start = CoroutineStart.UNDISPATCHED) { f.repo.cacheScope.first() }
+                val id = async(start = CoroutineStart.UNDISPATCHED) { f.repo.savedStudentId() }
+                assertFalse(scope.isCompleted)
+                assertFalse(id.isCompleted)
+                scope.cancelAndJoin()
+                id.cancelAndJoin()
+                delayed.blocked = false
+                assertNull(f.repo.cacheScope.first())
+                assertEquals("", f.repo.savedStudentId())
+            }
+        }
     }
 
     @Test fun errorsAndCaptivePortalCannotReplaceOrDeletePersistedGrant() = runBlocking {
@@ -230,7 +399,7 @@ class CampusSessionLifetimeTest {
             respond("登录成功", headers = headersOf(HttpHeaders.SetCookie,
                 "CASTGC=fixture; Path=/cas; Secure; Max-Age=86400"))
         }
-        Fixture(handler).use { f ->
+        Fixture(handler = handler).use { f ->
             f.login()
             repeat(6) {
                 advance(12.hours)

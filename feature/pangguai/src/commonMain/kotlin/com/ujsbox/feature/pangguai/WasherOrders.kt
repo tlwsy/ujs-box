@@ -79,7 +79,7 @@ internal class WasherOrders(
     private val secure: SecureStorage,
     private val lock: Mutex,
     private val publish: () -> Unit,
-    private val handleSessionFailure: (Exception) -> Boolean,
+    private val handleSessionFailure: suspend (Exception) -> Boolean,
     private val onOrderPaid: suspend (deviceId: String, pickupMinutes: Int?) -> Boolean = { _, _ -> false },
     private val pollDelayMillis: Long = 1_500L,
     private val diagnostics: DiagnosticLogStore? = null,
@@ -95,7 +95,7 @@ internal class WasherOrders(
 
     fun reset() { current = null }
 
-    fun restore(phone: String, configured: Boolean) {
+    suspend fun restore(phone: String, configured: Boolean) {
         val key = key(phone)
         val value = secure.read(namespace, key) ?: return
         current = WashAttempt(key, Json.decodeFromString<WashRecord>(value)).apply {
@@ -113,8 +113,8 @@ internal class WasherOrders(
         if (attempt.persisted) attempt.visible = false else current = null
     }
 
-    /** Reserve synchronously before releasing the repository lock. */
-    fun start(
+    /** Reserve before releasing the repository lock. */
+    suspend fun start(
         phone: String, page: LaundryCatalog, event: PangguaiUiEvent.PayWithAlipay,
         merchant: WasherMerchant, active: () -> Boolean, quote: suspend (WasherItem) -> QuoteResult,
     ): (suspend () -> Unit)? {
@@ -424,7 +424,7 @@ internal class WasherOrders(
                     // journaled intent, never a later login's unrelated order.
                     val detached = current !== attempt
                     if (detached && (!attempt.persisted || result.stage != FAILED)) return@withLock
-                    if (!detached && failure?.let(handleSessionFailure) == true) return@withLock
+                    if (!detached && failure?.let { handleSessionFailure(it) } == true) return@withLock
                     if (attempt.persisted && result.stage != PENDING) {
                         try {
                             if (detached && secure.read(namespace, attempt.key) != Json.encodeToString(attempt.record)) {

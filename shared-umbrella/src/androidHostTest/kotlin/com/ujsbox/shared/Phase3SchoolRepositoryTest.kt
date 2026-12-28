@@ -23,7 +23,7 @@ class Phase3SchoolRepositoryTest {
     private class Fixture(
         vpn: Boolean = false,
         val store: InMemorySecureStorage = InMemorySecureStorage().apply {
-            write(StorageNamespace.SCHOOL_AUTH, "academicCacheScope", "fixture-scope")
+            runBlocking { write(StorageNamespace.SCHOOL_AUTH, "academicCacheScope", "fixture-scope") }
         },
         handler: MockRequestHandler,
     ) : AutoCloseable {

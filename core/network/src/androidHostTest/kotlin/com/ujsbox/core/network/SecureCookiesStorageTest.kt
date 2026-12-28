@@ -23,6 +23,33 @@ class SecureCookiesStorageTest {
         assertTrue(jar().get(url).isEmpty())
     }
 
+    @Test fun cancellationDuringCommitKeepsMemoryAndPersistedCookiesInSync() = runBlocking {
+        val store = InMemorySecureStorage()
+        val committed = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val delayed = object : SecureStorage by store {
+            override suspend fun write(namespace: StorageNamespace, key: String, value: String) {
+                store.write(namespace, key, value)
+                committed.complete(Unit)
+                finish.await()
+            }
+        }
+        val ns = StorageNamespace.SCHOOL_AUTH
+        val jar = SecureCookiesStorage(delayed, ns)
+        val url = Url("https://pass.ujs.edu.cn/cas/login")
+        val writing = launch { jar.addCookie(url, Cookie("grant", "fixture", maxAge = 60)) }
+        try {
+            withTimeout(5_000) { committed.await() }
+            writing.cancel()
+        } finally {
+            finish.complete(Unit)
+        }
+        writing.join()
+        assertTrue(writing.isCancelled)
+        assertEquals("fixture", SecureCookiesStorage(store, ns).get(url).single().value)
+        assertEquals("fixture", jar.get(url).single().value)
+    }
+
     @Test fun staleVerificationCannotUndoAnIndependentClear() = runBlocking {
         val storage = InMemorySecureStorage()
         val jar = SecureCookiesStorage(storage, StorageNamespace.SCHOOL_AUTH)

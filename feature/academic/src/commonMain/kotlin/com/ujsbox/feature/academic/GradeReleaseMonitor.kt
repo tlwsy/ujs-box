@@ -217,7 +217,7 @@ class GradeReleaseMonitor internal constructor(
     ): GradeWatchCheckOutcome = requests.withLock {
         var targetScope: String? = null
         val gate = guarded {
-            val scope = withContext(Dispatchers.Default) { repository.cacheScope.value }
+            val scope = repository.cacheScope.first()
             val active = reconcile(scope)
             if (active == null) return@guarded consumeSignOutNotice()
             if (active.status.phase == GradeWatchPhase.SESSION_EXPIRED) return@guarded expire(active, consume = true)

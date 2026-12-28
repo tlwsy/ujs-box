@@ -354,7 +354,7 @@ class MailTest {
         vm.viewModelScope.cancel()
     }
 
-    @Test fun opaqueAutomaticReadIsReconciledWithoutReplayingTheWrite() {
+    @Test fun opaqueAutomaticReadIsReconciledWithoutReplayingTheWrite() = kotlinx.coroutines.runBlocking<Unit> {
         val fake = MailFake().apply { opaqueAcknowledgement = true; readBack = "false" }
         val storage = InMemorySecureStorage()
         val vm = fake.vm(storage)
@@ -481,7 +481,7 @@ class MailTest {
         } finally { preview.close() }
     }
 
-    @Test fun logoutDuringWriteCannotPublishOldAccountOrReplayTheAction() {
+    @Test fun logoutDuringWriteCannotPublishOldAccountOrReplayTheAction() = kotlinx.coroutines.runBlocking<Unit> {
         val storage = InMemorySecureStorage()
         val fake = MailFake().apply { switchDuringWrite = true }
         val vm = fake.vm(storage)
@@ -511,7 +511,7 @@ class MailTest {
         assertSame(detail, vm.state.value.detail)
         vm.viewModelScope.cancel()
     }
-    @Test fun offlineAccessRequiresVerifiedLocalScopeAndClearsOnSignOut() {
+    @Test fun offlineAccessRequiresVerifiedLocalScopeAndClearsOnSignOut() = kotlinx.coroutines.runBlocking<Unit> {
         val storage = InMemorySecureStorage()
         val fake = MailFake()
         fake.vm(storage).viewModelScope.cancel()
@@ -572,7 +572,7 @@ class MailTest {
         assertEquals("1 < 2 and 3 > 2", MailHtmlSanitizer.plainText("1 < 2 and 3 > 2"))
         assertTrue("<b>hello</b>" in body && "https://example.invalid/" in body)
     }
-    @Test fun retryIsBoundedAndNoInMemoryGrantOrBodyIsCached() {
+    @Test fun retryIsBoundedAndNoInMemoryGrantOrBodyIsCached() = kotlinx.coroutines.runBlocking<Unit> {
         val storage = InMemorySecureStorage()
         val fake = MailFake().apply { expired = true }
         val vm = fake.vm(storage)

@@ -37,11 +37,43 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         }
     private val ui = MutableStateFlow<CampusAuthUiState>(CampusAuthUiState.SignedOut("", mode.value, null))
     // A random local profile key keeps account identifiers out of the offline database.
-    private val scopeId by lazy { MutableStateFlow(storage.read(ns, "academicCacheScope")) }
-    override val cacheScope get() = scopeId.asStateFlow()
-    private val privateScope by lazy { MutableStateFlow(storage.read(ns, "privateCacheScope")) }
-    override val privateCacheScope get() = privateScope.asStateFlow()
-    private fun forgetScope() {
+    private val scopeId = MutableStateFlow<String?>(null)
+    private val privateScope = MutableStateFlow<String?>(null)
+    private val hydration = Mutex()
+    private val scopesReady = MutableStateFlow(false)
+
+    private suspend fun hydrateScopes() = hydration.withLock {
+        if (scopesReady.value) return@withLock
+        val profile = storage.read(ns, "academicCacheScope")
+        val generation = storage.read(ns, "privateCacheScope")
+        scopeId.value = profile
+        privateScope.value = generation
+        scopesReady.value = true
+    }
+
+    // Native cleanup treats the first null emission as a confirmed sign-out. Gate collection
+    // on both reads, independently of the subsequent (potentially slow) CAS validation.
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    private fun hydrated(source: StateFlow<String?>): StateFlow<String?> = object : StateFlow<String?> by source {
+        override val replayCache: List<String?> get() = if (scopesReady.value) source.replayCache else emptyList()
+
+        override suspend fun collect(collector: FlowCollector<String?>): Nothing {
+            try {
+                hydrateScopes()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                ui.value = CampusAuthUiState.Error(DomainError.Unknown("安全存储暂不可用，请重试"), mode.value)
+                // A later refresh retries hydration. Never emit a fabricated sign-out on failure.
+                scopesReady.first { it }
+            }
+            source.collect(collector)
+        }
+    }
+    override val cacheScope = hydrated(scopeId)
+    override val privateCacheScope = hydrated(privateScope)
+
+    private suspend fun forgetScope() {
         scopeId.value = null
         storage.delete(ns, "academicCacheScope")
         storage.delete(ns, "lastScopeStudentId")
@@ -55,22 +87,31 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     private val webLoginServiceUrl = "https://pass.ujs.edu.cn/cas/login?service=http%3A%2F%2Fehall.ujs.edu.cn%2Flogin%3Fservice%3Dhttp%3A%2F%2Fehall.ujs.edu.cn%2Fnew%2Findex.html"
     private class Challenge(val id: String, val page: CampusResponse, val form: CasLoginForm, val image: String?)
     private var challenge: Challenge? = null
-    override fun savedStudentId() = storage.read(ns, "savedStudentId").orEmpty()
+    override suspend fun savedStudentId() = storage.read(ns, "savedStudentId").orEmpty()
 
     private suspend fun action(operation: String? = null, block: suspend () -> Unit) = withContext(Dispatchers.Default) { mutex.withLock {
         fun reportError() { if (operation != null) diagnostics?.record("CampusAuth", "$operation 未完成", DiagnosticLogLevel.WARN) }
-        try { monitor.observeFailures(block) }
+        try {
+            hydrateScopes()
+            monitor.observeFailures(block)
+        }
         catch (e: CancellationException) { throw e }
         catch (e: VpnConflictException) { reportError(); ui.value = CampusAuthUiState.VpnConflict(DomainError.VpnConflict("无法连接校内服务，请检查 VPN 或代理", e.canIgnore), mode.value) }
         catch (e: CampusFailure) { reportError(); ui.value = CampusAuthUiState.Error(e.error, mode.value) }
         catch (e: Exception) { reportError(); ui.value = CampusAuthUiState.Error(DomainError.Unknown("认证或安全存储暂不可用"), mode.value) }
     } }
-    override fun setNetworkMode(mode: CampusNetworkMode) = runBlocking { action {
-        if (this@DefaultCampusAuthRepository.mode.value == mode) return@action
+    // A second selection can cancel validation after the first has already published its mode.
+    private var interruptedModeCheck = false
+    override suspend fun setNetworkMode(mode: CampusNetworkMode) = action {
+        if (this@DefaultCampusAuthRepository.mode.value == mode && !interruptedModeCheck) return@action
         this@DefaultCampusAuthRepository.mode.value = mode
-        challenge = null
-        restoreLocked()
-    } }
+        try {
+            restoreLocked()
+        } catch (cancel: CancellationException) {
+            interruptedModeCheck = true
+            throw cancel
+        }
+    }
     override suspend fun login(studentId: String, password: String, rememberAccount: Boolean, captchaCode: String?, ignoreVpnConflict: Boolean) = action {
         val id = studentId.trim()
         if (id.isEmpty() || password.isEmpty()) throw CampusFailure(DomainError.AuthExpired("请输入学号和密码"))
@@ -149,7 +190,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     }
 
     // Before the first expiry/login after an upgrade, the only owner record is the live session.
-    private fun retainLegacyOwner() {
+    private suspend fun retainLegacyOwner() {
         if (scopeId.value != null && storage.read(ns, "lastScopeStudentId") == null) {
             storage.read(ns, "sessionStudentId")?.let { storage.write(ns, "lastScopeStudentId", it) }
         }
@@ -212,13 +253,13 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         }
     }
 
-    override fun cancelWebLogin() = runBlocking { action {
+    override suspend fun cancelWebLogin() = action {
         if (session.value != CampusAuthSessionState.Authenticated && storage.read(ns, "sessionStudentId") == null) {
             challenge = null
             cookies.clear()
             ui.value = CampusAuthUiState.SignedOut(savedStudentId(), mode.value, null)
         }
-    } }
+    }
 
     private companion object {
         const val ANONYMOUS_WEB_LABEL = "校内已认证账号"
@@ -266,7 +307,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     }
     private suspend fun hasGrant(address: String) = cookies.get(Url(address)).any { it.name.equals("CASTGC", true) && it.value.isNotBlank() }
     private suspend fun authenticated(id: String, route: CampusNetworkMode) {
-        val existingScope = scopeId.value ?: storage.read(ns, "academicCacheScope")
+        val existingScope = scopeId.value
         val previousOwner = storage.read(ns, "lastScopeStudentId")
         val isDifferentConcreteAccount = previousOwner != null && previousOwner != ANONYMOUS_WEB_LABEL &&
             id != ANONYMOUS_WEB_LABEL && previousOwner != id
@@ -351,6 +392,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) {
         val previous = verifiedSession.value
         mutex.withLock {
+            hydrateScopes()
             // A cold-start academic query may race the shell's initial restore. A stored scope alone is not a login.
             if (expectedScope != scopeId.value || expectedMode != mode.value || storage.read(ns, "sessionStudentId") == null)
                 throw CampusFailure(DomainError.AuthExpired("会话已变更，请重试"))
@@ -361,6 +403,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         }
     }
     private suspend fun restoreLocked(ignoreVpnConflict: Boolean = false, maintenance: Boolean = false) {
+        interruptedModeCheck = false
         challenge = null
         val id = storage.read(ns, "sessionStudentId")
         if (id != null) {
@@ -419,10 +462,14 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         unreachable?.let { throw it }
         return null
     }
-    override fun signOut() = runBlocking { action("退出认证") {
-        clearTransientAuth(rememberAccount = false, forgetCacheScope = true)
-        storage.clear(ns)
-        diagnostics?.record("CampusAuth", "已退出校园认证")
-        ui.value = CampusAuthUiState.SignedOut("", mode.value, null)
-    } }
+    override suspend fun signOut() = action("退出认证") {
+        // Only local revocation is indivisible. A refresh must never reopen a half-cleared login.
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            clearTransientAuth(rememberAccount = false, forgetCacheScope = true)
+            storage.clear(ns)
+            diagnostics?.record("CampusAuth", "已退出校园认证")
+            ui.value = CampusAuthUiState.SignedOut("", mode.value, null)
+        }
+    }
 }

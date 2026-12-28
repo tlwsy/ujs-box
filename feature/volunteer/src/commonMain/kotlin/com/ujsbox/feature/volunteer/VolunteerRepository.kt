@@ -84,7 +84,7 @@ internal class DefaultVolunteerRepository(
         }
     }
 
-    private fun read(scope: String): VolunteerCache {
+    private suspend fun read(scope: String): VolunteerCache {
         val raw = storage.read(namespace, CACHE_KEY) ?: return VolunteerCache(scope)
         val cache = try {
             Json.decodeFromString<VolunteerCache>(raw)

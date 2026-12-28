@@ -103,6 +103,8 @@ class PangguaiRepository internal constructor(
                 now() - lastRefresh in 0L until 29_000L || store.devices().isEmpty()
             ) return
             store.readAccount() ?: return
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (failure: Exception) {
             handleFailure(failure)
             return
@@ -163,7 +165,7 @@ class PangguaiRepository internal constructor(
         }
     }
 
-    private fun handleFailure(failure: Exception) {
+    private suspend fun handleFailure(failure: Exception) {
         handoff = null
         orderCoordinator.catalog = null
         val error = failure.domainError()
@@ -188,7 +190,7 @@ class PangguaiRepository internal constructor(
         screen.value = PangguaiUiState.Empty
     }
 
-    private fun restore(account: PangguaiAccount) {
+    private suspend fun restore(account: PangguaiAccount) {
         if (restored) return
         orderCoordinator.restore(account.phone)
         val result = store.restore(now())

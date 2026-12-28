@@ -18,7 +18,7 @@ class StorageSmokeTest {
             assertEquals("updated", cache.read(StorageNamespace.BUS, "key"))
         } finally { driver.close() }
     }
-    @Test fun secureNamespaceIsolation() {
+    @Test fun secureNamespaceIsolation() = kotlinx.coroutines.runBlocking {
         val store = InMemorySecureStorage()
         store.write(StorageNamespace.SCHOOL_AUTH, "k", "a")
         store.write(StorageNamespace.QUZHI, "k", "b")

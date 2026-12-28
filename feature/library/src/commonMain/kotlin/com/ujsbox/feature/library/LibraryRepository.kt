@@ -59,7 +59,7 @@ class LibraryRepository internal constructor(
         }
     }
 
-    private suspend fun <T> guarded(owner: LibraryAccessChange, block: () -> T): T = withContext(Dispatchers.Default) {
+    private suspend fun <T> guarded(owner: LibraryAccessChange, block: suspend () -> T): T = withContext(Dispatchers.Default) {
         storage.withLock {
             ensureActive()
             if (owner != revision.value || owner.clearing) throw CancellationException("Library session changed")

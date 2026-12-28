@@ -253,7 +253,7 @@ class VolunteerTest {
         vm.viewModelScope.cancel()
     }
 
-    @Test fun coldStartWaitsForLoginRestoresEncryptedGoalAndNeverMixesAccounts() {
+    @Test fun coldStartWaitsForLoginRestoresEncryptedGoalAndNeverMixesAccounts() = kotlinx.coroutines.runBlocking<Unit> {
         val storage = InMemorySecureStorage()
         storage.write(StorageNamespace.PORTAL, "unrelated", "intact")
         val api = CampusFake()
@@ -295,7 +295,7 @@ class VolunteerTest {
         vm.viewModelScope.cancel()
     }
 
-    @Test fun partialFailureNeverReplacesACompleteSnapshotOrLeaksServerText() {
+    @Test fun partialFailureNeverReplacesACompleteSnapshotOrLeaksServerText() = kotlinx.coroutines.runBlocking<Unit> {
         val api = CampusFake()
         val storage = InMemorySecureStorage()
         val vm = api.viewModel(storage)
@@ -311,7 +311,7 @@ class VolunteerTest {
         vm.viewModelScope.cancel()
     }
 
-    @Test fun changedScopeDuringRequestCannotPublishOrSaveAnOldResponse() {
+    @Test fun changedScopeDuringRequestCannotPublishOrSaveAnOldResponse() = kotlinx.coroutines.runBlocking<Unit> {
         val api = CampusFake()
         val storage = InMemorySecureStorage()
         val gate = CompletableDeferred<Unit>()
@@ -368,10 +368,10 @@ class VolunteerTest {
         vm.viewModelScope.cancel()
     }
 
-    @Test fun unavailableStorageIsExplicitAndNeverFallsBackToAnUnprotectedStore() {
+    @Test fun unavailableStorageIsExplicitAndNeverFallsBackToAnUnprotectedStore() = kotlinx.coroutines.runBlocking<Unit> {
         val api = CampusFake()
         val storage = object : SecureStorage by InMemorySecureStorage() {
-            override fun write(namespace: StorageNamespace, key: String, value: String) {
+            override suspend fun write(namespace: StorageNamespace, key: String, value: String) {
                 assertEquals(ns, namespace)
                 error("secure write failed")
             }
@@ -385,7 +385,7 @@ class VolunteerTest {
         vm.viewModelScope.cancel()
     }
 
-    @Test fun replacementOfCorruptSecureDataRequiresAValidNetworkResponse() {
+    @Test fun replacementOfCorruptSecureDataRequiresAValidNetworkResponse() = kotlinx.coroutines.runBlocking<Unit> {
         val api = CampusFake()
         val storage = InMemorySecureStorage()
         storage.write(ns, CACHE_KEY, "broken")

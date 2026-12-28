@@ -36,23 +36,27 @@ internal class EncryptedMapSerializer(private val aead: Aead, namespace: Storage
 }
 
 internal class EncryptedBytesStorage(
-    directory: File, private val aead: () -> Aead,
+    private val directory: () -> File, private val aead: () -> Aead,
     scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 ) : SecureStorage {
     private val stores = StorageNamespace.entries.associateWith { namespace -> lazy {
         DataStoreFactory.create(OkioStorage(FileSystem.SYSTEM, EncryptedMapSerializer(aead(), namespace)) {
-            File(directory, "${namespace.name.lowercase()}.bin").toOkioPath()
+            File(directory(), "${namespace.name.lowercase()}.bin").toOkioPath()
         }, scope = scope)
     } }
-    override fun read(namespace: StorageNamespace, key: String): String? = runBlocking(Dispatchers.IO) {
+    override suspend fun read(namespace: StorageNamespace, key: String): String? = withContext(Dispatchers.IO) {
         stores.getValue(namespace).value.data.first()[key]
     }
-    private fun update(namespace: StorageNamespace, transform: (Map<String, String>) -> Map<String, String>) {
-        runBlocking(Dispatchers.IO) { stores.getValue(namespace).value.updateData { transform(it) } }
+    private suspend fun update(namespace: StorageNamespace, transform: (Map<String, String>) -> Map<String, String>) {
+        withContext(Dispatchers.IO) {
+            val store = stores.getValue(namespace).value
+            ensureActive()
+            store.updateData { transform(it) }
+        }
     }
-    override fun write(namespace: StorageNamespace, key: String, value: String) = update(namespace) { it + (key to value) }
-    override fun delete(namespace: StorageNamespace, key: String) = update(namespace) { it - key }
-    override fun clear(namespace: StorageNamespace) = update(namespace) { emptyMap() }
+    override suspend fun write(namespace: StorageNamespace, key: String, value: String) = update(namespace) { it + (key to value) }
+    override suspend fun delete(namespace: StorageNamespace, key: String) = update(namespace) { it - key }
+    override suspend fun clear(namespace: StorageNamespace) = update(namespace) { emptyMap() }
 }
 
 internal fun allowSoftwareKeystore(isDebuggable: Boolean, isEmulator: Boolean): Boolean = isDebuggable && isEmulator
@@ -77,7 +81,7 @@ internal object AndroidSecureStorage {
     private var instance: SecureStorage? = null
     @Synchronized operator fun invoke(context: Context): SecureStorage = instance ?: run {
         val primitive = lazy { createPrimitive(context) }
-        EncryptedBytesStorage(File(context.noBackupFilesDir, "ujsbox_secure"), { primitive.value }).also { instance = it }
+        EncryptedBytesStorage({ File(context.noBackupFilesDir, "ujsbox_secure") }, { primitive.value }).also { instance = it }
     }
 
     @Suppress("DEPRECATION")

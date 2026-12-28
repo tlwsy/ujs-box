@@ -118,7 +118,7 @@ class CardIntegrationTest {
         val session = DefaultCampusSessionClient(CampusHttpExecutor(client, signals, VpnConflictProbe(), rewriter),
             jar, auth, rewriter)
         val repo = CardRepository(session, client, secure, cache, signals)
-        fun saved() = secure.read(StorageNamespace.CARD, "bearer.v1")
+        suspend fun saved() = secure.read(StorageNamespace.CARD, "bearer.v1")
         fun cacheText() = cache.read(StorageNamespace.CARD, "summary.v1.alpha").orEmpty()
     }
 

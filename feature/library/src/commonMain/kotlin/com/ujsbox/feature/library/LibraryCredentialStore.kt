@@ -35,7 +35,7 @@ internal class LibraryCredentialStore(private val secure: SecureStorage, private
     private var revoked = false
 
     // Called only while holding the repository storage lock. No silent renewal after logout/expiry.
-    fun authorization(): LibraryAuthorization? {
+    suspend fun authorization(): LibraryAuthorization? {
         if (provider == null || revoked) return null
         val status = previousAccess()
         if (status == "expired") return null
@@ -54,17 +54,17 @@ internal class LibraryCredentialStore(private val secure: SecureStorage, private
         return grant
     }
 
-    fun previousAccess(): String? = secure.read(StorageNamespace.LIBRARY, key)
-    fun verified(info: LibrarySessionInfo) {
+    suspend fun previousAccess(): String? = secure.read(StorageNamespace.LIBRARY, key)
+    suspend fun verified(info: LibrarySessionInfo) {
         secure.write(StorageNamespace.LIBRARY, key, info.expiresAtEpochMillis?.toString() ?: "verified")
     }
-    fun expired() {
+    suspend fun expired() {
         revoked = true
         try { secure.delete(StorageNamespace.LIBRARY, grantKey) }
         finally { secure.write(StorageNamespace.LIBRARY, key, "expired") }
     }
 
-    fun clear() {
+    suspend fun clear() {
         revoked = true
         secure.clear(StorageNamespace.LIBRARY)
     }

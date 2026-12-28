@@ -8,6 +8,8 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import kotlin.uuid.Uuid
@@ -79,14 +81,16 @@ internal fun safeDevice(info: FeedbackDeviceInfo): FeedbackDeviceInfo {
 }
 
 internal class FeedbackRelay(
-    private val http: IsolatedHttpClient, secure: SecureStorage, private val base: String,
+    private val http: IsolatedHttpClient, private val secure: SecureStorage, private val base: String,
     private val active: () -> Boolean,
 ) {
     init { require(http.namespace == NetworkNamespace.FEEDBACK) }
 
     // UUID.random uses the platform CSPRNG. Only take bytes before the version and variant bits.
-    private val identity by lazy {
-        guarded(FeedbackError.IDENTITY) {
+    private val identityLock = Mutex()
+    private var cachedIdentity: Pair<String, String>? = null
+    private suspend fun identity() = identityLock.withLock {
+        cachedIdentity ?: guarded(FeedbackError.IDENTITY) {
             val key = "anonymous.v1.$base"
             val ns = StorageNamespace.FEEDBACK
             val pair = secure.read(ns, key) ?: run {
@@ -96,7 +100,7 @@ internal class FeedbackRelay(
             val token = pair.substringAfter(':')
             require(token.matches(Regex("[0-9a-f]{64}")))
             Uuid.parse(pair.substringBefore(':')).toString() to token
-        }
+        }.also { cachedIdentity = it }
     }
 
     private suspend inline fun <reified T> request(
@@ -104,7 +108,7 @@ internal class FeedbackRelay(
         verb: HttpMethod = if (payload == null && bytes == null) HttpMethod.Get else HttpMethod.Post,
     ): T {
         if (!active()) fail(FeedbackError.MAINTENANCE)
-        val (id, token) = identity
+        val (id, token) = identity()
         val text = guarded(FeedbackError.NETWORK) {
             val response = try {
                 http.client.request("$base/v1/$path") {

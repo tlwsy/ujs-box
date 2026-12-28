@@ -69,8 +69,8 @@ class QzxyCloudClient(private val transport: IsolatedHttpClient) {
 
 class QuzhiAccountRepository(private val api: QzxyCloudClient, private val secure: SecureStorage, private val cache: NamespacedCacheStore) {
     internal val sessionRevision = MutableStateFlow(0L)
-    internal fun session() = secure.read(quzhi,"account")?.let { Json.decodeFromString<LoginSession>(it) }
-    internal fun requiredSession() = session() ?: throw VendorError(DomainError.AuthExpired("请先登录趣智账号"))
+    internal suspend fun session() = secure.read(quzhi,"account")?.let { Json.decodeFromString<LoginSession>(it) }
+    internal suspend fun requiredSession() = session() ?: throw VendorError(DomainError.AuthExpired("请先登录趣智账号"))
     internal suspend fun requestSmsCode(phone: String) = api.requestSmsCode(phone)
     internal suspend fun loginWithSms(phone: String, smsCode: String, active: Boolean) =
         updateSession(phone, active) { api.loginWithSmsCode(phone, smsCode) }
@@ -88,7 +88,7 @@ class QuzhiAccountRepository(private val api: QzxyCloudClient, private val secur
         secure.write(quzhi,"account",Json.encodeToString(new))
         sessionRevision.update { it + 1 }
     }
-    internal fun signOut() {
+    internal suspend fun signOut() {
         cache.clear(quzhi)
         secure.clear(quzhi)
         sessionRevision.update { it + 1 }

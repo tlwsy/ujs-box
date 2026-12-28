@@ -8,6 +8,7 @@ import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 import io.ktor.http.encodeCookieValue
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 
 data class SyncedWebCookie(val name: String, val value: String, val domain: String, val path: String,
     val secure: Boolean, val httpOnly: Boolean) {
@@ -19,6 +20,7 @@ private val NO_OFFLINE_ACCESS: StateFlow<Boolean> = kotlinx.coroutines.flow.Muta
 interface CampusSessionClient {
     val sessionState: StateFlow<CampusAuthSessionState>
     val networkMode: StateFlow<CampusNetworkMode>
+    /** Collect or call first() for a hydrated scope. Until then value is a memory-only snapshot and may be null. */
     val cacheScope: StateFlow<String?>
     /** Only a previously verified local session whose restore failed for transport reasons. */
     val offlineAccess: StateFlow<Boolean> get() = NO_OFFLINE_ACCESS
@@ -102,7 +104,7 @@ class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private v
 
     override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) =
         withVpnErrors {
-            val profile = repository.cacheScope.value
+            val profile = repository.cacheScope.first()
             if (profile == null || cacheScope.value != expectedScope) throw CampusFailure(DomainError.AuthExpired("校园账号已变更"))
             repository.revalidateSession(profile, expectedMode, ignoreVpnConflict)
             if (cacheScope.value != expectedScope) throw CampusFailure(DomainError.AuthExpired("校园账号已变更"))
