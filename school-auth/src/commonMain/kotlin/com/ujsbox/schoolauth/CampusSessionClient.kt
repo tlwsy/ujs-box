@@ -39,6 +39,8 @@ interface CampusSessionClient {
     suspend fun downloadMailFile(url: String, ignore: Boolean): ByteArray = protocolFailure()
     @Throws(IllegalArgumentException::class)
     fun resolveTargetUrl(campusUrl: String): String
+    /** Check the original WebView URL on the challenge's actual route, including AUTO fallback. */
+    fun isAllowedWebLoginUrl(url: String, viaWebVpn: Boolean): Boolean = false
     @Throws(Exception::class)
     suspend fun exportCookiesForUrl(targetUrl: String): List<SyncedWebCookie>
 }
@@ -63,6 +65,24 @@ internal fun validateCampusTarget(value: String, rewriter: WrdWebVpnUrlRewriter)
         require(upstream != null && allowedCampusAddress(upstream) && !Url(upstream).host.equals(target.host, true)) { "Invalid campus gateway target" }
     }
     return target
+}
+
+internal const val WEBVPN_LOGIN_URL = "https://webvpn.ujs.edu.cn/login?cas_login=true"
+
+// Match the literal gateway URL before any parser can normalize dot segments, separators or query keys.
+private val gatewayLoginAddress = Regex(
+    """https://webvpn\.ujs\.edu\.cn/(?:login(?:\?cas_login=true(?:&ticket=[A-Za-z0-9._~-]+)?)?)?"""
+)
+private val encodedPathSeparator = Regex("""%2f|%5c""", RegexOption.IGNORE_CASE)
+
+internal fun webLoginTargetOrNull(value: String, viaWebVpn: Boolean, rewriter: WrdWebVpnUrlRewriter): Url? = try {
+    if (viaWebVpn && gatewayLoginAddress.matches(value)) Url(value)
+    else validateCampusTarget(value, rewriter).takeIf { target ->
+        (!viaWebVpn || target.host == "webvpn.ujs.edu.cn") && !encodedPathSeparator.containsMatchIn(target.encodedPath)
+    }
+} catch (_: Exception) {
+    // URL parsing failures must never cross the non-throwing Swift boundary.
+    null
 }
 
 class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private val cookies: CookiesStorage,
@@ -128,6 +148,9 @@ class DefaultCampusSessionClient(private val http: CampusHttpExecutor, private v
         validateCampusTarget(target, urlRewriter)
         return target
     }
+
+    override fun isAllowedWebLoginUrl(url: String, viaWebVpn: Boolean): Boolean =
+        webLoginTargetOrNull(url, viaWebVpn, urlRewriter) != null
 
     override suspend fun exportCookiesForUrl(targetUrl: String): List<SyncedWebCookie> {
         // Root is an export-only origin. It is never a routable upstream target.

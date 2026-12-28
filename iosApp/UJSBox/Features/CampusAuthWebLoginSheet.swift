@@ -11,8 +11,11 @@ struct CampusInteractiveWebLoginSheet: View {
 
     @State private var blockedNotice: String?
     @State private var webViewRef: WKWebView?
-    @State private var currentUrl: String
-    @State private var hasSubmitted = false
+    @State private var isReadyForSync = false
+    @State private var hasEnded = false
+    @State private var submitGate = CampusAuthWebPolicy.SubmitGate()
+    @State private var manualSyncTask: Task<Void, Never>?
+    @State private var sessionInstanceId = UUID()
 
     init(
         challenge: CampusAuthUiStateWebLoginRequired,
@@ -24,7 +27,6 @@ struct CampusInteractiveWebLoginSheet: View {
         self.campusSessionClient = campusSessionClient
         self.onComplete = onComplete
         self.onCancel = onCancel
-        _currentUrl = State(initialValue: challenge.loginUrl)
     }
 
     var body: some View {
@@ -50,13 +52,21 @@ struct CampusInteractiveWebLoginSheet: View {
 
                 CampusInteractiveWebLoginRepresentable(
                     challenge: challenge,
+                    sessionInstanceId: sessionInstanceId,
+                    submitGate: submitGate,
                     campusSessionClient: campusSessionClient,
-                    onWebViewReady: { webViewRef = $0 },
-                    onCurrentUrlChange: { currentUrl = $0 },
+                    onWebViewReady: { webView in
+                        webViewRef = webView
+                    },
+                    onSyncReadinessChange: { ready in
+                        isReadyForSync = ready
+                    },
                     onBlockedChange: { blockedNotice = $0 },
                     onComplete: { landing, cookies in
-                        guard !hasSubmitted else { return }
-                        hasSubmitted = true
+                        guard submitGate.tryBeginSubmit() else { return }
+                        manualSyncTask?.cancel()
+                        manualSyncTask = nil
+                        hasEnded = true
                         onComplete(landing, cookies)
                     }
                 )
@@ -66,6 +76,13 @@ struct CampusInteractiveWebLoginSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
+                        submitGate.closeForCancel()
+                        hasEnded = true
+                        isReadyForSync = false
+                        sessionInstanceId = UUID()
+                        manualSyncTask?.cancel()
+                        manualSyncTask = nil
+                        webViewRef?.stopLoading()
                         onCancel()
                     } label: {
                         Text("取消")
@@ -74,48 +91,107 @@ struct CampusInteractiveWebLoginSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        Task { @MainActor in
-                            await submitNativeCookies()
-                        }
+                        startManualSync()
                     } label: {
                         Text("完成同步")
                             .frame(minHeight: UjsTouchTarget.minimum)
                     }
-                    .disabled(hasSubmitted)
+                    .disabled(!isReadyForSync || hasEnded)
                 }
+            }
+            .onChange(of: challenge.loginUrl) { _, _ in
+                resetSessionState()
+            }
+            .onChange(of: challenge.viaWebVpn) { _, _ in
+                resetSessionState()
+            }
+            .onDisappear {
+                submitGate.closeForCancel()
+                hasEnded = true
+                manualSyncTask?.cancel()
+                manualSyncTask = nil
             }
         }
     }
 
     @MainActor
-    private func submitNativeCookies() async {
-        guard !hasSubmitted else { return }
-        hasSubmitted = true
-        let store = webViewRef?.configuration.websiteDataStore.httpCookieStore
-        let nativeCookies = await store?.allCookies() ?? []
-        let synced = CampusAuthWebPolicy.mapNativeCookies(nativeCookies)
-        let landing = CampusAuthWebPolicy.sanitizeLandingUrl(
-            currentUrl,
-            fallbackLoginUrl: challenge.loginUrl,
+    private func resetSessionState() {
+        submitGate.closeForCancel()
+        manualSyncTask?.cancel()
+        manualSyncTask = nil
+        submitGate = CampusAuthWebPolicy.SubmitGate()
+        hasEnded = false
+        isReadyForSync = false
+        blockedNotice = nil
+        sessionInstanceId = UUID()
+    }
+
+    @MainActor
+    private func startManualSync() {
+        guard isReadyForSync, !submitGate.isClosed, let expectedWebView = webViewRef else {
+            blockedNotice = "当前认证页面尚未就绪或地址不受信任，暂不可同步"
+            return
+        }
+        guard let initialUrl = CampusAuthWebPolicy.validatedManualSyncUrl(
+            expectedWebView.url?.absoluteString,
+            viaWebVpn: challenge.viaWebVpn,
             campusSessionClient: campusSessionClient
-        )
-        onComplete(landing, synced)
+        ) else {
+            blockedNotice = "当前认证页面尚未就绪或地址不受信任，暂不可同步"
+            return
+        }
+        let expectedSessionId = sessionInstanceId
+        let expectedLoginUrl = challenge.loginUrl
+        let expectedViaWebVpn = challenge.viaWebVpn
+        let expectedGate = submitGate
+        let cookieStore = expectedWebView.configuration.websiteDataStore.httpCookieStore
+
+        manualSyncTask?.cancel()
+        manualSyncTask = Task { @MainActor in
+            let nativeCookies = await cookieStore.allCookies()
+            guard !Task.isCancelled,
+                  !expectedGate.isClosed,
+                  submitGate === expectedGate,
+                  sessionInstanceId == expectedSessionId,
+                  challenge.loginUrl == expectedLoginUrl,
+                  challenge.viaWebVpn == expectedViaWebVpn,
+                  webViewRef === expectedWebView,
+                  let liveUrl = CampusAuthWebPolicy.validatedManualSyncUrl(
+                      expectedWebView.url?.absoluteString,
+                      viaWebVpn: expectedViaWebVpn,
+                      campusSessionClient: campusSessionClient
+                  ),
+                  liveUrl == initialUrl else {
+                if !Task.isCancelled && !expectedGate.isClosed {
+                    blockedNotice = "当前认证页面尚未就绪或地址不受信任，暂不可同步"
+                }
+                return
+            }
+            guard expectedGate.tryBeginSubmit() else { return }
+            hasEnded = true
+            let synced = CampusAuthWebPolicy.mapNativeCookies(nativeCookies)
+            onComplete(liveUrl, synced)
+        }
     }
 }
 
 private struct CampusInteractiveWebLoginRepresentable: UIViewRepresentable {
     let challenge: CampusAuthUiStateWebLoginRequired
+    let sessionInstanceId: UUID
+    let submitGate: CampusAuthWebPolicy.SubmitGate
     let campusSessionClient: CampusSessionClient
     let onWebViewReady: (WKWebView) -> Void
-    let onCurrentUrlChange: (String) -> Void
+    let onSyncReadinessChange: (Bool) -> Void
     let onBlockedChange: (String?) -> Void
     let onComplete: (String, [SyncedWebCookie]) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             challenge: challenge,
+            sessionInstanceId: sessionInstanceId,
+            submitGate: submitGate,
             campusSessionClient: campusSessionClient,
-            onCurrentUrlChange: onCurrentUrlChange,
+            onSyncReadinessChange: onSyncReadinessChange,
             onBlockedChange: onBlockedChange,
             onComplete: onComplete
         )
@@ -130,12 +206,18 @@ private struct CampusInteractiveWebLoginRepresentable: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         onWebViewReady(webView)
-        context.coordinator.startLoading(in: webView)
+        context.coordinator.attachAndStartLoading(in: webView)
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         onWebViewReady(webView)
+        context.coordinator.syncActiveState(
+            challenge: challenge,
+            sessionInstanceId: sessionInstanceId,
+            submitGate: submitGate,
+            webView: webView
+        )
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
@@ -144,51 +226,110 @@ private struct CampusInteractiveWebLoginRepresentable: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
-        private let challenge: CampusAuthUiStateWebLoginRequired
+        private var activeChallenge: CampusAuthUiStateWebLoginRequired
+        private var activeSessionInstanceId: UUID
+        private var activeSubmitGate: CampusAuthWebPolicy.SubmitGate
         private let campusSessionClient: CampusSessionClient
-        private let onCurrentUrlChange: (String) -> Void
+        private let onSyncReadinessChange: (Bool) -> Void
         private let onBlockedChange: (String?) -> Void
         private let onComplete: (String, [SyncedWebCookie]) -> Void
+        private weak var attachedWebView: WKWebView?
         private var started = false
-        private var autoSubmitted = false
+        private var isCleanedUp = false
         private var loadTask: Task<Void, Never>?
         private var cookieCheckTask: Task<Void, Never>?
 
         init(
             challenge: CampusAuthUiStateWebLoginRequired,
+            sessionInstanceId: UUID,
+            submitGate: CampusAuthWebPolicy.SubmitGate,
             campusSessionClient: CampusSessionClient,
-            onCurrentUrlChange: @escaping (String) -> Void,
+            onSyncReadinessChange: @escaping (Bool) -> Void,
             onBlockedChange: @escaping (String?) -> Void,
             onComplete: @escaping (String, [SyncedWebCookie]) -> Void
         ) {
-            self.challenge = challenge
+            self.activeChallenge = challenge
+            self.activeSessionInstanceId = sessionInstanceId
+            self.activeSubmitGate = submitGate
             self.campusSessionClient = campusSessionClient
-            self.onCurrentUrlChange = onCurrentUrlChange
+            self.onSyncReadinessChange = onSyncReadinessChange
             self.onBlockedChange = onBlockedChange
             self.onComplete = onComplete
         }
 
-        func startLoading(in webView: WKWebView) {
-            guard !started else { return }
+        func syncActiveState(
+            challenge: CampusAuthUiStateWebLoginRequired,
+            sessionInstanceId: UUID,
+            submitGate: CampusAuthWebPolicy.SubmitGate,
+            webView: WKWebView
+        ) {
+            if submitGate.isClosed {
+                loadTask?.cancel()
+                loadTask = nil
+                cookieCheckTask?.cancel()
+                cookieCheckTask = nil
+                return
+            }
+            guard activeChallenge.loginUrl != challenge.loginUrl ||
+                    activeChallenge.viaWebVpn != challenge.viaWebVpn ||
+                    activeSessionInstanceId != sessionInstanceId ||
+                    activeSubmitGate !== submitGate else {
+                return
+            }
+            activeChallenge = challenge
+            activeSessionInstanceId = sessionInstanceId
+            activeSubmitGate = submitGate
+            started = false
+            cookieCheckTask?.cancel()
+            cookieCheckTask = nil
+            onSyncReadinessChange(false)
+            attachAndStartLoading(in: webView)
+        }
+
+        func attachAndStartLoading(in webView: WKWebView) {
+            attachedWebView = webView
+            guard !started, !isCleanedUp, !activeSubmitGate.isClosed else { return }
             started = true
+            let expectedSessionId = activeSessionInstanceId
+            let targetChallenge = activeChallenge
+            let expectedGate = activeSubmitGate
+            onSyncReadinessChange(false)
             loadTask?.cancel()
-            loadTask = Task { @MainActor in
+            loadTask = Task { @MainActor [weak self, weak webView] in
+                guard let self, let webView else { return }
                 let store = webView.configuration.websiteDataStore
                 await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-                guard !Task.isCancelled else { return }
-                guard let url = URL(string: challenge.loginUrl) else {
-                    onBlockedChange("无效的学校认证页面地址")
+                guard !Task.isCancelled,
+                      !self.isCleanedUp,
+                      !expectedGate.isClosed,
+                      self.activeSubmitGate === expectedGate,
+                      self.attachedWebView === webView,
+                      self.activeSessionInstanceId == expectedSessionId,
+                      self.activeChallenge.loginUrl == targetChallenge.loginUrl,
+                      self.activeChallenge.viaWebVpn == targetChallenge.viaWebVpn else {
                     return
                 }
+                guard self.campusSessionClient.isAllowedWebLoginUrl(
+                    url: targetChallenge.loginUrl,
+                    viaWebVpn: targetChallenge.viaWebVpn
+                ), let url = URL(string: targetChallenge.loginUrl) else {
+                    self.onBlockedChange("无效的学校认证页面地址")
+                    return
+                }
+                self.onSyncReadinessChange(true)
                 webView.load(URLRequest(url: url))
             }
         }
 
         func cleanup(webView: WKWebView) {
+            isCleanedUp = true
+            activeSubmitGate.closeForCancel()
+            attachedWebView = nil
             loadTask?.cancel()
             loadTask = nil
             cookieCheckTask?.cancel()
             cookieCheckTask = nil
+            onSyncReadinessChange(false)
             webView.stopLoading()
             webView.navigationDelegate = nil
             let store = webView.configuration.websiteDataStore
@@ -201,48 +342,79 @@ private struct CampusInteractiveWebLoginRepresentable: UIViewRepresentable {
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction
         ) async -> WKNavigationActionPolicy {
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
             guard let candidate = navigationAction.request.url?.absoluteString else {
-                onBlockedChange("已拦截空目标链接")
+                if isMainFrame {
+                    onBlockedChange("已拦截空目标链接")
+                }
                 return .cancel
             }
-            if (try? campusSessionClient.resolveTargetUrl(campusUrl: candidate)) != nil {
-                onBlockedChange(nil)
+            if campusSessionClient.isAllowedWebLoginUrl(url: candidate, viaWebVpn: activeChallenge.viaWebVpn) {
+                if isMainFrame {
+                    onBlockedChange(nil)
+                }
                 return .allow
             }
-            onBlockedChange("已拦截非校内目标链接，仅允许校内 HTTPS 服务、直连 ehall.ujs.edu.cn 或有效 WebVPN 网关地址")
+            if isMainFrame {
+                onBlockedChange("已拦截非校内目标链接，仅允许校内官方认证与受控校园域名")
+            }
             return .cancel
         }
 
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard let landed = webView.url?.absoluteString, !landed.isEmpty else { return }
-            onCurrentUrlChange(landed)
-            guard !autoSubmitted else { return }
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationResponse: WKNavigationResponse
+        ) async -> WKNavigationResponsePolicy {
+            let isMainFrame = navigationResponse.isForMainFrame
+            guard let candidate = navigationResponse.response.url?.absoluteString,
+                  campusSessionClient.isAllowedWebLoginUrl(url: candidate, viaWebVpn: activeChallenge.viaWebVpn) else {
+                if isMainFrame {
+                    onBlockedChange("已拦截非校内目标链接，仅允许校内官方认证与受控校园域名")
+                }
+                return .cancel
+            }
+            return .allow
+        }
 
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard !isCleanedUp, !activeSubmitGate.isClosed, attachedWebView === webView else { return }
+            guard let landed = webView.url?.absoluteString,
+                  !landed.isEmpty,
+                  campusSessionClient.isAllowedWebLoginUrl(url: landed, viaWebVpn: activeChallenge.viaWebVpn) else {
+                return
+            }
+
+            let expectedSessionId = activeSessionInstanceId
+            let expectedChallengeUrl = activeChallenge.loginUrl
+            let expectedViaWebVpn = activeChallenge.viaWebVpn
+            let expectedGate = activeSubmitGate
             let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
             cookieCheckTask?.cancel()
-            cookieCheckTask = Task { @MainActor in
+            cookieCheckTask = Task { @MainActor [weak self, weak webView] in
                 let nativeCookies = await cookieStore.allCookies()
-                guard !Task.isCancelled else { return }
-                let synced = CampusAuthWebPolicy.mapNativeCookies(nativeCookies)
-                let onLoginPage = landed.localizedCaseInsensitiveContains("/cas/login")
-                let hasVerifiedGrant: Bool
-                if challenge.viaWebVpn {
-                    hasVerifiedGrant = !onLoginPage &&
-                        !landed.localizedCaseInsensitiveContains("/login") &&
-                        synced.contains { $0.domain == "webvpn.ujs.edu.cn" && !$0.value.isEmpty }
-                } else {
-                    hasVerifiedGrant = !onLoginPage && synced.contains {
-                        $0.name.caseInsensitiveCompare("CASTGC") == .orderedSame && !$0.value.isEmpty
-                    }
+                guard let self,
+                      let webView,
+                      !Task.isCancelled,
+                      !self.isCleanedUp,
+                      !expectedGate.isClosed,
+                      self.activeSubmitGate === expectedGate,
+                      self.attachedWebView === webView,
+                      self.activeSessionInstanceId == expectedSessionId,
+                      self.activeChallenge.loginUrl == expectedChallengeUrl,
+                      self.activeChallenge.viaWebVpn == expectedViaWebVpn,
+                      webView.url?.absoluteString == landed,
+                      self.campusSessionClient.isAllowedWebLoginUrl(url: landed, viaWebVpn: expectedViaWebVpn) else {
+                    return
                 }
-                if hasVerifiedGrant && !autoSubmitted {
-                    autoSubmitted = true
-                    let sanitized = CampusAuthWebPolicy.sanitizeLandingUrl(
-                        landed,
-                        fallbackLoginUrl: challenge.loginUrl,
-                        campusSessionClient: campusSessionClient
-                    )
-                    onComplete(sanitized, synced)
+                let synced = CampusAuthWebPolicy.mapNativeCookies(nativeCookies)
+                let shouldSubmit = CampusAuthWebPolicy.shouldAutoSubmitWebLogin(
+                    landedUrl: landed,
+                    viaWebVpn: expectedViaWebVpn,
+                    syncedCookies: synced,
+                    campusSessionClient: self.campusSessionClient
+                )
+                if shouldSubmit && !expectedGate.isClosed {
+                    self.onComplete(landed, synced)
                 }
             }
         }

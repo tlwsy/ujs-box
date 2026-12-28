@@ -4,6 +4,9 @@ import WebKit
 @preconcurrency import UJSBoxShared
 
 enum CampusAuthWebPolicy {
+    static let webVpnGatewayRootUrl = "https://webvpn.ujs.edu.cn/"
+    static let webVpnTicketCookieName = "wengine_vpn_ticketwebvpn_ujs_edu_cn"
+
     static func safariApplicationNameForUserAgent(
         osVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
         isPad: Bool
@@ -27,12 +30,66 @@ enum CampusAuthWebPolicy {
     static func sanitizeLandingUrl(
         _ currentUrl: String,
         fallbackLoginUrl: String,
+        viaWebVpn: Bool,
         campusSessionClient: CampusSessionClient
     ) -> String {
-        if (try? campusSessionClient.resolveTargetUrl(campusUrl: currentUrl)) != nil {
+        if campusSessionClient.isAllowedWebLoginUrl(url: currentUrl, viaWebVpn: viaWebVpn) {
             return currentUrl
         }
         return fallbackLoginUrl
+    }
+
+    static func shouldAutoSubmitWebLogin(
+        landedUrl: String,
+        viaWebVpn: Bool,
+        syncedCookies: [SyncedWebCookie],
+        campusSessionClient: CampusSessionClient
+    ) -> Bool {
+        guard campusSessionClient.isAllowedWebLoginUrl(url: landedUrl, viaWebVpn: viaWebVpn) else {
+            return false
+        }
+        if viaWebVpn {
+            guard landedUrl == webVpnGatewayRootUrl else { return false }
+            return syncedCookies.contains {
+                $0.domain == "webvpn.ujs.edu.cn" &&
+                    $0.path == "/" &&
+                    $0.name == webVpnTicketCookieName &&
+                    !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+        let onLoginPage = landedUrl.localizedCaseInsensitiveContains("/cas/login")
+        return !onLoginPage && syncedCookies.contains {
+            $0.name.caseInsensitiveCompare("CASTGC") == .orderedSame &&
+                !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    static func validatedManualSyncUrl(
+        _ activeUrl: String?,
+        viaWebVpn: Bool,
+        campusSessionClient: CampusSessionClient
+    ) -> String? {
+        guard let activeUrl = activeUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !activeUrl.isEmpty,
+              campusSessionClient.isAllowedWebLoginUrl(url: activeUrl, viaWebVpn: viaWebVpn) else {
+            return nil
+        }
+        return activeUrl
+    }
+
+    @MainActor
+    final class SubmitGate {
+        private(set) var isClosed = false
+
+        func closeForCancel() {
+            isClosed = true
+        }
+
+        func tryBeginSubmit() -> Bool {
+            guard !isClosed else { return false }
+            isClosed = true
+            return true
+        }
     }
 
     static func mapNativeCookies(_ cookies: [HTTPCookie]) -> [SyncedWebCookie] {

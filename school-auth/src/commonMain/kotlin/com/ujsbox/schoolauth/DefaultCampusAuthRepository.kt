@@ -155,12 +155,14 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         val id = studentId.trim()
         ui.value = CampusAuthUiState.SigningIn(id, mode.value)
         val page = newLogin(rememberAccount) {
-            http.get(webLoginServiceUrl, mode.value, ignoreVpnConflict).checked().also {
-                http.casPage(it)
+            http.probeWebLogin(webLoginServiceUrl, mode.value, ignoreVpnConflict, WebLoginProbe.PREFLIGHT).checked().also {
+                val cas = http.casPage(it)
+                if (it.viaWebVpn && Url(cas).parameters.getAll("service")?.singleOrNull() != WEBVPN_LOGIN_URL)
+                    protocolFailure()
                 if (!it.requiresLogin) protocolFailure()
             }
         }
-        ui.value = CampusAuthUiState.WebLoginRequired(id, mode.value, page.finalUrl, page.viaWebVpn,
+        ui.value = CampusAuthUiState.WebLoginRequired(id, mode.value, page.browserLoginUrl(), page.viaWebVpn,
             "请在江苏大学官方统一身份认证页面完成登录与滑动验证。")
         diagnostics?.record("CampusAuth", "网页认证已打开")
     }
@@ -182,8 +184,8 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         ui.value = CampusAuthUiState.SigningIn(id, mode.value)
         var verified = false
         try {
-            if (landingUrl.isNotBlank()) try { validateCampusTarget(landingUrl, http.urlRewriter) }
-            catch (_: IllegalArgumentException) { throw CampusFailure(DomainError.ParseFailure("网页认证地址无效")) }
+            if ((viaWebVpn || landingUrl.isNotEmpty()) && webLoginTargetOrNull(landingUrl, viaWebVpn, http.urlRewriter) == null)
+                throw CampusFailure(DomainError.ParseFailure("网页认证地址无效"))
             val imported = capturedCookies.map(::validateCookie)
             val route = if (viaWebVpn || mode.value == CampusNetworkMode.WEBVPN) CampusNetworkMode.WEBVPN else CampusNetworkMode.CAMPUS_DIRECT
             newLogin(rememberAccount) {
@@ -237,10 +239,12 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         }
     }
     private fun route(page: CampusResponse) = if (page.viaWebVpn) CampusNetworkMode.WEBVPN else CampusNetworkMode.CAMPUS_DIRECT
+    // The isolated browser has no preflight cookies. It must start its own gateway CAS exchange.
+    private fun CampusResponse.browserLoginUrl() = if (viaWebVpn) WEBVPN_LOGIN_URL else finalUrl
     private fun showChallenge(id: String, page: CampusResponse, form: CasLoginForm) {
         if (form.sliderCaptchaRequired || form.captchaImagePath == null) {
             http.casPage(page)
-            ui.value = CampusAuthUiState.WebLoginRequired(id, mode.value, page.finalUrl, page.viaWebVpn,
+            ui.value = CampusAuthUiState.WebLoginRequired(id, mode.value, page.browserLoginUrl(), page.viaWebVpn,
                 "学校统一身份认证已启用滑动验证，请在下方官方页面中拖动滑块完成登录。")
             return
         }
@@ -312,7 +316,8 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         // A longer legacy WebKit path would send a stale import before a renewed
         // server grant. Stage cleanup before the first hop and commit only on success.
         if (route == CampusNetworkMode.CAMPUS_DIRECT) cookies.discardSupersededImports(cas, "CASTGC")
-        val page = http.get(webLoginServiceUrl, route, ignoreVpnConflict)
+        // The gateway dashboard alone cannot prove a CAS login. Probe the original ehall service.
+        val page = http.probeWebLogin(webLoginServiceUrl, route, ignoreVpnConflict, WebLoginProbe.VALIDATION)
         // A service error, a maintenance page or an unfamiliar redirect is not a CAS rejection.
         // A password field alone can belong to a captive portal. A gateway 401 may be
         // issued by WebVPN itself. Only the original probe can reject this CAS session.

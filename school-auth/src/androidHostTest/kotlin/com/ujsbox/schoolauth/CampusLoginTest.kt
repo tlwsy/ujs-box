@@ -17,6 +17,9 @@ class CampusLoginTest {
     private val form = """<form><input name='execution' value='fixture-step'><input id='pwdEncryptSalt' value='0123456789abcdef'></form>"""
     private val url = "https://pass.ujs.edu.cn/cas/login"
     private val service = "http://ehall.ujs.edu.cn/login?service=http://ehall.ujs.edu.cn/new/index.html"
+    private val gateway = "https://webvpn.ujs.edu.cn"
+    private val gatewayEntry = "$gateway/login?cas_login=true"
+    private val gatewayCookie = SyncedWebCookie("wengine_vpn_ticketwebvpn_ujs_edu_cn", "fixture", "webvpn.ujs.edu.cn", "/", true, true)
     private class Fixture(val storage: InMemorySecureStorage = InMemorySecureStorage(), handler: MockRequestHandler) : AutoCloseable {
         var nowMillis = System.currentTimeMillis()
         val cookies = SecureCookiesStorage(storage, StorageNamespace.SCHOOL_AUTH, clockMillis = { nowMillis })
@@ -106,19 +109,84 @@ class CampusLoginTest {
         Fixture(storage, handler).use { f -> assertTrue(f.cookies.get(Url(url)).isEmpty()) }
     }
 
+    @Test fun webLoginPreflightUsesGatewayCasServiceOnlyOnActualVpnRoute() = runBlocking {
+        val cas = WrdWebVpnUrlRewriter().rewrite("$url?service=" + gatewayEntry.encodeURLParameter())
+        for (mode in CampusNetworkMode.entries) {
+            val viaVpn = mode != CampusNetworkMode.CAMPUS_DIRECT
+            val requests = mutableListOf<String>()
+            Fixture { req ->
+                requests += req.url.toString()
+                assertEquals(HttpMethod.Get, req.method)
+                when {
+                    req.url.host == "pass.ujs.edu.cn" -> {
+                        assertEquals(service, req.url.parameters["service"])
+                        if (mode == CampusNetworkMode.AUTO) throw IOException("synthetic disconnect")
+                        respond(form)
+                    }
+                    req.url.toString() == gatewayEntry -> respond("", HttpStatusCode.Found,
+                        headersOf(HttpHeaders.Location, cas.removePrefix(gateway)))
+                    else -> {
+                        assertEquals(gatewayEntry, req.url.parameters["service"])
+                        respond(form)
+                    }
+                }
+            }.use { f ->
+                f.repo.setNetworkMode(mode)
+                f.repo.openWebLogin("fixture", false)
+                val page = assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value)
+                assertEquals(mode, page.networkMode)
+                assertEquals(viaVpn, page.viaWebVpn)
+                if (viaVpn) {
+                    assertEquals(gatewayEntry, page.loginUrl)
+                    assertEquals(listOf(gatewayEntry, cas), requests.takeLast(2))
+                    assertEquals(if (mode == CampusNetworkMode.AUTO) 3 else 2, requests.size)
+                } else assertEquals(requests.single(), page.loginUrl)
+            }
+        }
+    }
+
+    @Test fun webVpnPreflightRejectsCasWithTheWrongService(): Unit = runBlocking {
+        val wrongCas = WrdWebVpnUrlRewriter().rewrite("$url?service=" + service.encodeURLParameter())
+        Fixture { req ->
+            if (req.url.toString() == gatewayEntry) respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, wrongCas))
+            else respond(form)
+        }.use { f ->
+            f.repo.setNetworkMode(CampusNetworkMode.WEBVPN)
+            f.repo.openWebLogin("", false)
+            assertIs<DomainError.ParseFailure>(assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error)
+        }
+    }
+
+    @Test fun webVpnSliderStartsBrowserAtGatewayWithoutPostingPassword() = runBlocking {
+        Fixture { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            assertEquals(WrdWebVpnUrlRewriter().rewrite(url), req.url.toString())
+            respond("""<input type="hidden" id="isSliderCaptcha" value="true"/>""")
+        }.use { f ->
+            f.repo.setNetworkMode(CampusNetworkMode.WEBVPN)
+            f.repo.login("fixture", "example", false, null)
+            val page = assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value)
+            assertTrue(page.viaWebVpn)
+            assertEquals(gatewayEntry, page.loginUrl)
+        }
+    }
+
     @Test fun webVpnConfirmsViaServiceAcrossLongRedirectChain() = runBlocking {
         val rewriter = WrdWebVpnUrlRewriter()
         val ehall = "http://ehall.ujs.edu.cn"
+        val casPath = Url(rewriter.rewrite(url)).encodedPath.substringBeforeLast('/')
         var requests = 0
         Fixture { req ->
             assertEquals("webvpn.ujs.edu.cn", req.url.host)
             val upstream = Url(assertNotNull(rewriter.restore(req.url.toString())))
-            val hop = requests++
+            val cookies = req.headers[HttpHeaders.Cookie].orEmpty()
+            assertContains(cookies, "${gatewayCookie.name}=fixture")
+            assertEquals(upstream.host == "pass.ujs.edu.cn", "CASTGC=fixture" in cookies)
+            val hop = ++requests
             when (hop) {
-                0, 1 -> {
+                1 -> {
                     assertEquals(service, upstream.parameters["service"])
-                    if (hop == 0) respond(form) else respond("", HttpStatusCode.Found,
-                        headersOf(HttpHeaders.Location, rewriter.rewrite("$ehall/hop/2")))
+                    respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, rewriter.rewrite("$ehall/hop/2")))
                 }
                 in 2..9 -> respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location,
                     rewriter.rewrite(if (hop == 9) "$ehall/new/index.html" else "$ehall/hop/${hop + 1}")))
@@ -126,13 +194,81 @@ class CampusLoginTest {
             }
         }.use { f ->
             f.repo.setNetworkMode(CampusNetworkMode.WEBVPN)
-            f.repo.openWebLogin("fixture", false)
-            val page = assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value)
-            assertTrue(page.viaWebVpn)
-            f.repo.completeWebLogin("fixture", false, true, page.loginUrl,
-                listOf(SyncedWebCookie("CASTGC", "fixture", "webvpn.ujs.edu.cn", "/", true, true)))
+            f.repo.completeWebLogin("fixture", false, true, "$gateway/",
+                listOf(gatewayCookie, gatewayCookie.copy(name = "CASTGC", path = casPath)))
             assertIs<CampusAuthUiState.Authenticated>(f.repo.authUiState.value)
-            assertEquals(11, requests)
+            assertEquals(10, requests)
+        }
+    }
+
+    @Test fun interactiveGatewayExceptionsNeverAuthorizeCampusRequests() = runBlocking {
+        val wrd = WrdWebVpnUrlRewriter()
+        Fixture { error("invalid landing or API target reached the network") }.use { f ->
+            val client: CampusSessionClient = DefaultCampusSessionClient(f.http, f.cookies, f.repo, wrd)
+            for (direct in listOf(url, "http://ehall.ujs.edu.cn/", "http://jwxt.ujs.edu.cn/", "http://mailqzj.ujs.edu.cn/")) {
+                assertTrue(client.isAllowedWebLoginUrl(direct, false))
+                assertFalse(client.isAllowedWebLoginUrl(direct, true))
+                assertTrue(client.isAllowedWebLoginUrl(wrd.rewrite(direct), true))
+            }
+            for (candidate in listOf("$gateway/", "$gateway/login", gatewayEntry, "$gatewayEntry&ticket=ST-1")) {
+                assertTrue(client.isAllowedWebLoginUrl(candidate, true))
+                assertFalse(client.isAllowedWebLoginUrl(candidate, false))
+                assertFailsWith<IllegalArgumentException> { client.resolveTargetUrl(candidate) }
+                assertFailsWith<IllegalArgumentException> { client.get(candidate) }
+                f.repo.completeWebLogin("", false, false, candidate, listOf(gatewayCookie))
+                assertIs<DomainError.ParseFailure>(assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error)
+            }
+            for (invalid in listOf("http://webvpn.ujs.edu.cn/login", "https://graph.qq.com/", "javascript:alert(1)",
+                "about:blank", "$gateway/..%2flogin", "$gateway/arbitrary", "$gateway:444/login", "$gateway@other.invalid/login",
+                "$gateway/login/", "$gateway/login#fragment", "$gateway/login?redirect=https://graph.qq.com/",
+                "$gatewayEntry&ticket=", "$gatewayEntry&ticket=ST-1&ticket=ST-2", "$gatewayEntry&ticket=ST-1%0a",
+                wrd.rewrite("https://graph.qq.com/"), wrd.rewrite("$url/..%2flogin"), "$gateway/https/bad/cas/login")) {
+                for (vpn in listOf(false, true)) assertFalse(client.isAllowedWebLoginUrl(invalid, vpn), invalid)
+                f.repo.completeWebLogin("", false, true, invalid, listOf(gatewayCookie))
+                assertIs<DomainError.ParseFailure>(assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error)
+            }
+            assertTrue(f.cookies.get(Url(gateway)).isEmpty())
+        }
+    }
+
+    @Test fun ordinaryWebVpnRequestsCannotFollowGatewayLoginRedirects(): Unit = runBlocking {
+        val wrd = WrdWebVpnUrlRewriter()
+        Fixture { req ->
+            assertEquals(wrd.rewrite(url), req.url.toString())
+            respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "/login"))
+        }.use { f ->
+            f.repo.setNetworkMode(CampusNetworkMode.WEBVPN)
+            val client = DefaultCampusSessionClient(f.http, f.cookies, f.repo, wrd)
+            assertFailsWith<IllegalArgumentException> { client.get(url) }
+            assertIs<DomainError.ParseFailure>(assertFailsWith<CampusFailure> {
+                f.http.get(url, CampusNetworkMode.WEBVPN, false)
+            }.error)
+        }
+    }
+
+    @Test fun gatewayRedirectsCannotProveLoginOrLeaveAllowedPaths() = runBlocking {
+        for (path in listOf("/login", "/", "/arbitrary")) {
+            var requests = 0
+            Fixture { req ->
+                if (++requests == 1) respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, path))
+                else {
+                    assertEquals(path, req.url.encodedPath)
+                    assertNull(req.url.parameters["service"])
+                    respond("登录成功 /cas/logout")
+                }
+            }.use { f ->
+                f.repo.completeWebLogin("", false, true, "$gatewayEntry&ticket=ST-1", listOf(gatewayCookie))
+                val error = assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error
+                if (path == "/arbitrary") {
+                    assertIs<DomainError.ParseFailure>(error)
+                    assertEquals(1, requests)
+                } else {
+                    assertIs<DomainError.AuthExpired>(error)
+                    assertEquals(2, requests)
+                }
+                assertEquals(CampusAuthSessionState.SignedOut, f.repo.state.value)
+                assertTrue(f.cookies.get(Url(gateway)).isEmpty())
+            }
         }
     }
 

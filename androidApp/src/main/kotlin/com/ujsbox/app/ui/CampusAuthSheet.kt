@@ -226,10 +226,15 @@ fun CampusAuthSheet(
                 }
 
                 if (!webDialogDismissed) {
+                    val webSubmitGate = remember(current.loginUrl, current.viaWebVpn) {
+                        CampusAuthWebSubmitGate()
+                    }
                     Dialog(
                         onDismissRequest = {
-                            webDialogDismissed = true
-                            viewModel.onEvent(CampusAuthUiEvent.CancelWebLogin)
+                            if (webSubmitGate.tryCloseForCancel()) {
+                                webDialogDismissed = true
+                                viewModel.onEvent(CampusAuthUiEvent.CancelWebLogin)
+                            }
                         },
                         properties = DialogProperties(
                             usePlatformDefaultWidth = false,
@@ -239,17 +244,20 @@ fun CampusAuthSheet(
                         CampusInteractiveWebLoginDialog(
                             challenge = current,
                             campusSessionClient = campusSessionClient,
+                            submitGate = webSubmitGate,
                             onComplete = { landingUrl, capturedCookies ->
-                                webDialogDismissed = true
-                                viewModel.onEvent(
-                                    CampusAuthUiEvent.CompleteWebLogin(
-                                        studentId = current.studentId.trim(),
-                                        rememberAccount = true,
-                                        viaWebVpn = current.viaWebVpn,
-                                        landingUrl = landingUrl,
-                                        cookies = capturedCookies,
+                                if (!webSubmitGate.cancelled) {
+                                    webDialogDismissed = true
+                                    viewModel.onEvent(
+                                        CampusAuthUiEvent.CompleteWebLogin(
+                                            studentId = current.studentId.trim(),
+                                            rememberAccount = true,
+                                            viaWebVpn = current.viaWebVpn,
+                                            landingUrl = landingUrl,
+                                            cookies = capturedCookies,
+                                        )
                                     )
-                                )
+                                }
                             },
                             onCancel = {
                                 webDialogDismissed = true

@@ -1,12 +1,14 @@
 package com.ujsbox.app.ui
 
 import android.annotation.SuppressLint
-import android.webkit.CookieManager
+import android.graphics.Bitmap
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.io.ByteArrayInputStream
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -55,25 +57,52 @@ internal fun CampusInteractiveWebLoginDialog(
     campusSessionClient: CampusSessionClient,
     onComplete: (String, List<SyncedWebCookie>) -> Unit,
     onCancel: () -> Unit,
+    submitGate: CampusAuthWebSubmitGate = remember(challenge.loginUrl, challenge.viaWebVpn) {
+        CampusAuthWebSubmitGate()
+    },
 ) {
     val semantic = LocalUjsSemanticColors.current
-    var cookiesCleared by remember(challenge.loginUrl) { mutableStateOf(false) }
-    var blockedNotice by remember(challenge.loginUrl) { mutableStateOf<String?>(null) }
-    var currentUrl by remember(challenge.loginUrl) { mutableStateOf(challenge.loginUrl) }
-    var autoSubmitted by remember(challenge.loginUrl) { mutableStateOf(false) }
-    var hostedWebView by remember(challenge.loginUrl) { mutableStateOf<WebView?>(null) }
+    val challengeKey = challenge.loginUrl to challenge.viaWebVpn
+    val sessionAcquisition = remember(challengeKey) { AndroidXCampusAuthWebIsolationEngine.acquireSession() }
+    val webSession = (sessionAcquisition as? CampusAuthWebSessionAcquisition.Ready)?.handle
+    var cookiesCleared by remember(challengeKey) { mutableStateOf(false) }
+    var initFailed by remember(challengeKey) { mutableStateOf(webSession == null) }
+    var blockedNotice by remember(challengeKey) {
+        mutableStateOf(if (webSession == null) "独立认证容器初始化失败，请关闭后重试" else null)
+    }
+    var sessionEnded by remember(challengeKey) { mutableStateOf(false) }
+    var hostedWebView by remember(challengeKey) { mutableStateOf<WebView?>(null) }
+    val validatedWebVpnCasPaths = remember(challengeKey) { linkedSetOf<String>() }
 
-    LaunchedEffect(challenge.loginUrl) {
+    fun recordWebVpnCasPath(url: String) {
+        if (!challenge.viaWebVpn) return
+        extractValidatedWebVpnCasPath(url, campusSessionClient)?.let { validatedWebVpnCasPaths += it }
+    }
+
+    LaunchedEffect(challengeKey) {
         cookiesCleared = false
-        val cookieManager = CookieManager.getInstance()
-        cookieManager.setAcceptCookie(true)
-        removeAllWebCookiesSuspending(cookieManager)
-        WebStorage.getInstance().deleteAllData()
+        validatedWebVpnCasPaths.clear()
+        val handle = webSession
+        if (handle == null) {
+            initFailed = true
+            blockedNotice = "独立认证容器初始化失败，请关闭后重试"
+            return@LaunchedEffect
+        }
+        val cleared = handle.clearState()
+        if (!cleared) {
+            initFailed = true
+            blockedNotice = "认证容器历史会话清理失败，请关闭后重试"
+            return@LaunchedEffect
+        }
+        initFailed = false
         cookiesCleared = true
     }
 
-    DisposableEffect(challenge.loginUrl) {
+    DisposableEffect(challengeKey) {
         onDispose {
+            submitGate.closeForCancel()
+            sessionEnded = true
+            validatedWebVpnCasPaths.clear()
             hostedWebView?.let { webView ->
                 runCatching {
                     webView.stopLoading()
@@ -83,11 +112,10 @@ internal fun CampusInteractiveWebLoginDialog(
                 }
             }
             hostedWebView = null
-            runCatching {
-                val cookieManager = CookieManager.getInstance()
-                cookieManager.removeAllCookies(null)
-                cookieManager.flush()
-                WebStorage.getInstance().deleteAllData()
+            if (webSession != null) {
+                campusAuthCleanupScope.launch {
+                    webSession.cleanup()
+                }
             }
         }
     }
@@ -115,7 +143,12 @@ internal fun CampusInteractiveWebLoginDialog(
                 ),
                 navigationIcon = {
                     IconButton(
-                        onClick = onCancel,
+                        onClick = {
+                            if (!submitGate.tryCloseForCancel()) return@IconButton
+                            sessionEnded = true
+                            hostedWebView?.stopLoading()
+                            onCancel()
+                        },
                         modifier = Modifier.defaultMinSize(
                             minWidth = UjsTouchTarget.minimum,
                             minHeight = UjsTouchTarget.minimum,
@@ -129,17 +162,29 @@ internal fun CampusInteractiveWebLoginDialog(
                 },
                 actions = {
                     TextButton(
+                        enabled = cookiesCleared && !initFailed && !sessionEnded && !submitGate.submitBlocked && webSession != null,
                         onClick = {
-                            val cookieManager = CookieManager.getInstance()
+                            val handle = webSession ?: return@TextButton
+                            if (!cookiesCleared || initFailed || submitGate.closed || submitGate.submitBlocked) return@TextButton
+                            val activeUrl = hostedWebView?.url?.trim().orEmpty()
+                            if (activeUrl.isBlank() ||
+                                !campusSessionClient.isAllowedWebLoginUrl(activeUrl, challenge.viaWebVpn)
+                            ) {
+                                blockedNotice = "当前认证页面尚未就绪或地址不受信任，暂不可同步"
+                                return@TextButton
+                            }
+                            if (!submitGate.tryBeginSubmit()) return@TextButton
+                            sessionEnded = true
+                            val cookieManager = handle.cookieManager
                             cookieManager.flush()
                             val cookies = captureNativeCampusCookies(
                                 cookieManager = cookieManager,
                                 viaWebVpn = challenge.viaWebVpn,
                                 loginUrl = challenge.loginUrl,
-                                currentUrl = currentUrl,
+                                currentUrl = activeUrl,
+                                validatedWebVpnCasPaths = validatedWebVpnCasPaths.toSet(),
                             )
-                            val verifiedLanding = sanitizeLandingUrl(currentUrl, challenge.loginUrl, campusSessionClient)
-                            onComplete(verifiedLanding, cookies)
+                            onComplete(activeUrl, cookies)
                         },
                         modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
                     ) {
@@ -181,16 +226,23 @@ internal fun CampusInteractiveWebLoginDialog(
                 }
             }
 
-            if (cookiesCleared) {
+            if (cookiesCleared && !initFailed && webSession != null) {
                 AndroidView(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                     factory = { context ->
                         WebView(context).apply {
-                            val cookieManager = CookieManager.getInstance()
-                            cookieManager.setAcceptCookie(true)
-                            cookieManager.setAcceptThirdPartyCookies(this, true)
+                            hostedWebView = this
+                            val attached = runCatching { webSession.attach(this) }.getOrDefault(false)
+                            if (!attached) {
+                                submitGate.blockSubmission()
+                                initFailed = true
+                                cookiesCleared = false
+                                blockedNotice = "独立认证容器绑定失败，请关闭后重试"
+                                stopLoading()
+                                return@apply
+                            }
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.allowFileAccess = false
@@ -203,44 +255,100 @@ internal fun CampusInteractiveWebLoginDialog(
                                     request: WebResourceRequest?,
                                 ): Boolean {
                                     val candidate = request?.url?.toString().orEmpty()
-                                    val valid = runCatching {
-                                        campusSessionClient.resolveTargetUrl(candidate)
-                                    }.isSuccess
+                                    val isMainFrame = request?.isForMainFrame != false
+                                    val valid = campusSessionClient.isAllowedWebLoginUrl(candidate, challenge.viaWebVpn)
                                     if (!valid) {
-                                        blockedNotice = "已拦截非校内目标链接，仅允许校内官方认证与受控校园域名"
+                                        if (isMainFrame) {
+                                            blockedNotice = "已拦截非校内目标链接，仅允许校内官方认证与受控校园域名"
+                                        }
                                         return true
                                     }
-                                    blockedNotice = null
+                                    if (isMainFrame) {
+                                        blockedNotice = null
+                                        recordWebVpnCasPath(candidate)
+                                    }
                                     return false
+                                }
+
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): WebResourceResponse? {
+                                    val candidate = request?.url?.toString().orEmpty()
+                                    val isMainFrame = request?.isForMainFrame == true
+                                    val secFetchDest = request?.requestHeaders?.entries
+                                        ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+                                        ?.value
+                                    val blocked = shouldBlockCampusWebLoginRequest(
+                                        url = candidate,
+                                        method = request?.method,
+                                        isForMainFrame = isMainFrame,
+                                        secFetchDest = secFetchDest,
+                                        viaWebVpn = challenge.viaWebVpn,
+                                        campusSessionClient = campusSessionClient,
+                                    )
+                                    if (!blocked) return null
+                                    if (isMainFrame) {
+                                        view?.post {
+                                            blockedNotice = "已拦截非校内目标链接，仅允许校内官方认证与受控校园域名"
+                                            view.stopLoading()
+                                        }
+                                    }
+                                    return WebResourceResponse(
+                                        "text/plain",
+                                        "utf-8",
+                                        403,
+                                        "Blocked",
+                                        emptyMap(),
+                                        ByteArrayInputStream(ByteArray(0)),
+                                    )
+                                }
+
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    val startedUrl = url?.trim().orEmpty()
+                                    if (startedUrl.isBlank()) return
+                                    if (!campusSessionClient.isAllowedWebLoginUrl(startedUrl, challenge.viaWebVpn)) {
+                                        blockedNotice = "已拦截非校内目标链接，仅允许校内官方认证与受控校园域名"
+                                        view?.stopLoading()
+                                        return
+                                    }
+                                    recordWebVpnCasPath(startedUrl)
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     val finishedUrl = url?.trim().orEmpty()
-                                    if (finishedUrl.isBlank() || finishedUrl == "about:blank") return
-                                    currentUrl = finishedUrl
-                                    if (autoSubmitted) return
+                                    if (finishedUrl.isBlank()) return
+                                    if (!campusSessionClient.isAllowedWebLoginUrl(finishedUrl, challenge.viaWebVpn)) {
+                                        if (finishedUrl != "about:blank") {
+                                            blockedNotice = "已拦截非校内目标链接，仅允许校内官方认证与受控校园域名"
+                                            view?.stopLoading()
+                                        }
+                                        return
+                                    }
+                                    recordWebVpnCasPath(finishedUrl)
+                                    if (submitGate.closed) return
 
-                                    val cm = CookieManager.getInstance()
+                                    val cm = webSession.cookieManager
                                     cm.flush()
                                     val cookies = captureNativeCampusCookies(
                                         cookieManager = cm,
                                         viaWebVpn = challenge.viaWebVpn,
                                         loginUrl = challenge.loginUrl,
                                         currentUrl = finishedUrl,
+                                        validatedWebVpnCasPaths = validatedWebVpnCasPaths.toSet(),
                                     )
-                                    val onLoginPage = finishedUrl.contains("/cas/login", ignoreCase = true)
-                                    val hasVerifiedGrant = if (challenge.viaWebVpn) {
-                                        !onLoginPage &&
-                                            !finishedUrl.contains("/login", ignoreCase = true) &&
-                                            cookies.any { it.domain == "webvpn.ujs.edu.cn" && it.value.isNotBlank() }
-                                    } else {
-                                        !onLoginPage &&
-                                            cookies.any { it.name.equals("CASTGC", ignoreCase = true) && it.value.isNotBlank() }
-                                    }
-                                    if (hasVerifiedGrant) {
-                                        autoSubmitted = true
-                                        val landing = sanitizeLandingUrl(finishedUrl, challenge.loginUrl, campusSessionClient)
-                                        onComplete(landing, cookies)
+                                    val currentTopUrl = view?.url?.trim().orEmpty()
+                                    if (currentTopUrl != finishedUrl || submitGate.closed) return
+                                    if (shouldAutoSubmitWebLogin(
+                                            landedUrl = finishedUrl,
+                                            viaWebVpn = challenge.viaWebVpn,
+                                            cookies = cookies,
+                                            campusSessionClient = campusSessionClient,
+                                        )
+                                    ) {
+                                        if (!submitGate.tryBeginSubmit()) return
+                                        sessionEnded = true
+                                        onComplete(finishedUrl, cookies)
                                     }
                                 }
                             }
@@ -248,13 +356,19 @@ internal fun CampusInteractiveWebLoginDialog(
                         }
                     },
                     update = { webView ->
-                        if (webView.tag != challenge.loginUrl) {
-                            webView.tag = challenge.loginUrl
-                            webView.loadUrl(challenge.loginUrl)
+                        if (!initFailed && !submitGate.closed && !submitGate.submitBlocked && webView.tag != challengeKey) {
+                            webView.tag = challengeKey
+                            if (campusSessionClient.isAllowedWebLoginUrl(challenge.loginUrl, challenge.viaWebVpn)) {
+                                blockedNotice = null
+                                recordWebVpnCasPath(challenge.loginUrl)
+                                webView.loadUrl(challenge.loginUrl)
+                            } else {
+                                blockedNotice = "无效的学校认证页面地址"
+                            }
                         }
                     },
                 )
-            } else {
+            } else if (!initFailed) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
