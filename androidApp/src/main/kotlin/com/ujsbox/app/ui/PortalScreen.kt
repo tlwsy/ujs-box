@@ -1,10 +1,14 @@
 package com.ujsbox.app.ui
 
 import android.annotation.SuppressLint
-import android.webkit.CookieManager
+import android.graphics.Bitmap
+import android.net.http.SslError
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.DrawableRes
@@ -23,6 +27,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,9 +69,11 @@ import com.ujsbox.feature.portal.PortalUiEvent
 import com.ujsbox.feature.portal.PortalUiState
 import com.ujsbox.feature.portal.PortalViewModel
 import com.ujsbox.schoolauth.CampusSessionClient
-import com.ujsbox.schoolauth.SyncedWebCookie
-import kotlin.coroutines.resume
-import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.Collections
+import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.launch
 
 @Composable
 fun PortalScreen(
@@ -299,43 +306,125 @@ private fun CampusPortalWebViewDialog(
     onDismiss: () -> Unit,
 ) {
     val semantic = LocalUjsSemanticColors.current
+    val sessionAcquisition = remember(plan) { AndroidXPortalWebIsolationEngine.acquireSession() }
+    val webSession = (sessionAcquisition as? PortalWebSessionAcquisition.Ready)?.handle
     var cookiesReady by remember(plan) { mutableStateOf(false) }
-    var blockedNotice by remember(plan) { mutableStateOf<String?>(null) }
+    var initFailed by remember(plan) { mutableStateOf(webSession == null) }
+    var sessionTerminated by remember(plan) { mutableStateOf(false) }
+    var blockedNotice by remember(plan) {
+        mutableStateOf(if (webSession == null) "独立门户会话容器初始化失败，请关闭后重试" else null)
+    }
     var hostedWebView by remember(plan) { mutableStateOf<WebView?>(null) }
+    val activeWebViewRef = remember(plan) { AtomicReference<WebView?>(null) }
+    val sessionActive = remember(plan) { AtomicBoolean(false) }
+    val disposed = remember(plan) { AtomicBoolean(false) }
+    val destroyedViews = remember(plan) { Collections.newSetFromMap(WeakHashMap<WebView, Boolean>()) }
+
+    fun destroyViewOnce(view: WebView, renderProcessGone: Boolean) {
+        if (!destroyedViews.add(view)) return
+        if (renderProcessGone) {
+            destroyRenderGoneCampusWebView(view)
+        } else {
+            destroyActiveCampusWebView(view)
+        }
+    }
+
+    fun launchPortalCleanup(
+        completedNotice: String? = null,
+        failedNotice: String? = null,
+    ) {
+        val handle = webSession
+        if (handle == null) {
+            if (completedNotice != null && !disposed.get()) {
+                blockedNotice = completedNotice
+            }
+            return
+        }
+        portalCleanupScope.launch {
+            val cleaned = runCatching { handle.cleanup() }.getOrDefault(false)
+            if (!disposed.get()) {
+                val updated = if (cleaned) completedNotice else failedNotice
+                if (updated != null) {
+                    blockedNotice = updated
+                }
+            }
+        }
+    }
+
+    fun terminatePortalSession(
+        pendingReason: String,
+        completedReason: String,
+        failedCleanupReason: String,
+        targetView: WebView? = null,
+        renderProcessGone: Boolean = false,
+        destroyTargetImmediately: Boolean = true,
+    ) {
+        sessionActive.set(false)
+        cookiesReady = false
+        sessionTerminated = true
+        blockedNotice = if (webSession != null) pendingReason else completedReason
+
+        val activeView = activeWebViewRef.getAndSet(null)
+        val trackedView = hostedWebView
+        hostedWebView = null
+        if (destroyTargetImmediately) {
+            val viewToDestroy = targetView ?: activeView ?: trackedView
+            if (viewToDestroy != null) {
+                destroyViewOnce(viewToDestroy, renderProcessGone)
+            }
+            if (activeView != null && activeView !== viewToDestroy) {
+                destroyViewOnce(activeView, renderProcessGone = false)
+            }
+        }
+        launchPortalCleanup(
+            completedNotice = completedReason,
+            failedNotice = failedCleanupReason,
+        )
+    }
 
     LaunchedEffect(plan) {
         cookiesReady = false
-        val cookieManager = CookieManager.getInstance()
-        cookieManager.setAcceptCookie(true)
-        removeAllCookiesSuspending(cookieManager)
-        for (cookie in plan.syncedCookies) {
-            setCookieSuspending(
-                cookieManager,
-                cookieOriginUrl(cookie, plan.resolvedUrl),
-                formatHostOnlyCookieHeader(cookie),
-            )
+        sessionTerminated = false
+        sessionActive.set(false)
+        val handle = webSession
+        if (handle == null) {
+            initFailed = true
+            blockedNotice = "独立门户会话容器初始化失败，请关闭后重试"
+            return@LaunchedEffect
         }
-        cookieManager.flush()
+        if (!isAllowedPortalUrl(plan.resolvedUrl, plan.viaWebVpn, campusSessionClient)) {
+            initFailed = true
+            terminatePortalSession(
+                pendingReason = "校内门户目标地址未通过安全校验，正在清理临时会话…",
+                completedReason = "校内门户目标地址未通过安全校验，已中止加载并清理临时会话。",
+                failedCleanupReason = "校内门户目标地址未通过安全校验，已中止加载，但临时会话清理未完成，建议重试或重启应用后再试。",
+            )
+            return@LaunchedEffect
+        }
+        val seeded = handle.seedCookies(plan.syncedCookies, plan.resolvedUrl)
+        if (!seeded) {
+            initFailed = true
+            terminatePortalSession(
+                pendingReason = "门户会话容器初始化失败，正在释放临时会话…",
+                completedReason = "门户会话容器初始化失败，请关闭后重试。",
+                failedCleanupReason = "门户会话容器初始化失败，且临时会话清理未完成，建议重试或重启应用后再试。",
+            )
+            return@LaunchedEffect
+        }
+        initFailed = false
         cookiesReady = true
     }
 
     DisposableEffect(plan) {
         onDispose {
-            hostedWebView?.let { webView ->
-                runCatching {
-                    webView.stopLoading()
-                    webView.clearHistory()
-                    webView.clearCache(true)
-                    webView.destroy()
-                }
-            }
+            disposed.set(true)
+            sessionActive.set(false)
+            val viewToDestroy = activeWebViewRef.getAndSet(null) ?: hostedWebView
             hostedWebView = null
-            runCatching {
-                val cookieManager = CookieManager.getInstance()
-                cookieManager.removeAllCookies(null)
-                cookieManager.flush()
-                WebStorage.getInstance().deleteAllData()
+            if (viewToDestroy != null) {
+                destroyViewOnce(viewToDestroy, renderProcessGone = false)
             }
+            launchPortalCleanup()
         }
     }
 
@@ -396,14 +485,47 @@ private fun CampusPortalWebViewDialog(
                 }
             }
 
-            if (cookiesReady) {
+            if (initFailed || sessionTerminated) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(UjsSpacing.lg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Button(
+                        onClick = onDismiss,
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier.defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                    ) {
+                        Text("关闭并返回")
+                    }
+                }
+            } else if (cookiesReady && webSession != null) {
                 AndroidView(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                     factory = { context ->
                         WebView(context).apply {
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            val currentView = this
+                            val attached = runCatching { webSession.attach(currentView) }.getOrDefault(false)
+                            if (!attached) {
+                                detachUnattachedCampusWebView(currentView)
+                                initFailed = true
+                                terminatePortalSession(
+                                    pendingReason = "独立门户容器绑定失败，正在清理临时会话…",
+                                    completedReason = "独立门户容器绑定失败，已清理本次临时会话，请关闭后重试。",
+                                    failedCleanupReason = "独立门户容器绑定失败，且临时会话清理未完成，建议重试或重启应用后再试。",
+                                    targetView = null,
+                                    renderProcessGone = false,
+                                    destroyTargetImmediately = false,
+                                )
+                                return@apply
+                            }
+                            activeWebViewRef.set(currentView)
+                            hostedWebView = currentView
+                            sessionActive.set(true)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.useWideViewPort = true
@@ -415,29 +537,68 @@ private fun CampusPortalWebViewDialog(
                             settings.allowContentAccess = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             settings.setSupportMultipleWindows(false)
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                ): Boolean {
-                                    val candidate = request?.url?.toString().orEmpty()
-                                    val valid = runCatching { campusSessionClient.resolveTargetUrl(candidate) }.isSuccess
-                                    if (!valid) {
-                                        blockedNotice = "已拦截非校内目标链接，仅允许校内 HTTPS 服务、直连 ehall/jwxt.ujs.edu.cn 或有效 WebVPN 地址"
-                                        return true
-                                    }
-                                    blockedNotice = null
-                                    return false
-                                }
-                            }
-                            hostedWebView = this
+                            webChromeClient = createRestrictedCampusWebChromeClient()
+                            webViewClient = createPortalWebViewClient(
+                                currentView = currentView,
+                                viaWebVpn = plan.viaWebVpn,
+                                campusSessionClient = campusSessionClient,
+                                activeWebViewRef = activeWebViewRef,
+                                sessionActive = sessionActive,
+                                onNotice = { blockedNotice = it },
+                                onSslFailure = { failedView ->
+                                    terminatePortalSession(
+                                        pendingReason = "校内页面安全证书校验失败，已终止连接，正在清理临时会话…",
+                                        completedReason = "校内页面安全证书校验失败，已终止连接并清理临时会话，请关闭后检查网络或系统时间再试。",
+                                        failedCleanupReason = "校内页面安全证书校验失败，已终止连接，但临时会话清理未完成，建议重试或重启应用后再试。",
+                                        targetView = failedView,
+                                        renderProcessGone = false,
+                                    )
+                                },
+                                onRenderGoneActive = { deadView ->
+                                    terminatePortalSession(
+                                        pendingReason = "门户网页渲染进程异常退出，正在清理临时会话…",
+                                        completedReason = "门户网页渲染进程异常退出，已清理本次临时会话，请关闭后重试。",
+                                        failedCleanupReason = "门户网页渲染进程异常退出，且临时会话清理未完成，建议重试或重启应用后再试。",
+                                        targetView = deadView,
+                                        renderProcessGone = true,
+                                    )
+                                },
+                                onRenderGoneStale = { deadView ->
+                                    destroyViewOnce(deadView, renderProcessGone = true)
+                                },
+                            )
                         }
                     },
                     update = { webView ->
-                        if (webView.tag != plan.resolvedUrl) {
+                        if (!initFailed &&
+                            !sessionTerminated &&
+                            sessionActive.get() &&
+                            activeWebViewRef.get() === webView &&
+                            webView.tag != plan.resolvedUrl
+                        ) {
                             webView.tag = plan.resolvedUrl
-                            webView.loadUrl(plan.resolvedUrl)
+                            if (isAllowedPortalUrl(plan.resolvedUrl, plan.viaWebVpn, campusSessionClient)) {
+                                blockedNotice = null
+                                webView.loadUrl(plan.resolvedUrl)
+                            } else {
+                                terminatePortalSession(
+                                    pendingReason = "校内门户目标地址未通过安全校验，正在清理临时会话…",
+                                    completedReason = "校内门户目标地址未通过安全校验，已中止加载并清理临时会话。",
+                                    failedCleanupReason = "校内门户目标地址未通过安全校验，已中止加载，但临时会话清理未完成，建议重试或重启应用后再试。",
+                                    targetView = webView,
+                                    renderProcessGone = false,
+                                )
+                            }
                         }
+                    },
+                    onRelease = { releasedView ->
+                        if (activeWebViewRef.get() === releasedView) {
+                            activeWebViewRef.set(null)
+                        }
+                        if (hostedWebView === releasedView) {
+                            hostedWebView = null
+                        }
+                        destroyViewOnce(releasedView, renderProcessGone = false)
                     },
                 )
             } else {
@@ -454,6 +615,122 @@ private fun CampusPortalWebViewDialog(
     }
 }
 
+internal fun createPortalWebViewClient(
+    currentView: WebView,
+    viaWebVpn: Boolean,
+    campusSessionClient: CampusSessionClient,
+    activeWebViewRef: AtomicReference<WebView?>,
+    sessionActive: AtomicBoolean,
+    onNotice: (String?) -> Unit,
+    onSslFailure: (WebView) -> Unit,
+    onRenderGoneActive: (WebView) -> Unit,
+    onRenderGoneStale: (WebView) -> Unit,
+): WebViewClient = object : WebViewClient() {
+    private fun isCurrentActive(view: WebView?): Boolean =
+        view != null &&
+            view === currentView &&
+            activeWebViewRef.get() === currentView &&
+            sessionActive.get()
+
+    override fun shouldOverrideUrlLoading(
+        view: WebView?,
+        request: WebResourceRequest?,
+    ): Boolean {
+        if (!isCurrentActive(view)) return true
+        val candidate = request?.url?.toString().orEmpty()
+        val isMainFrame = request?.isForMainFrame != false
+        val valid = isAllowedPortalUrl(candidate, viaWebVpn, campusSessionClient)
+        if (!valid) {
+            if (isMainFrame) {
+                onNotice("已拦截非校内目标链接，仅允许当前通道的校内受控服务地址")
+            }
+            return true
+        }
+        if (isMainFrame) {
+            onNotice(null)
+        }
+        return false
+    }
+
+    override fun shouldInterceptRequest(
+        view: WebView?,
+        request: WebResourceRequest?,
+    ): WebResourceResponse? {
+        if (!isCurrentActive(view)) {
+            return blockedCampusWebResponse()
+        }
+        val candidate = request?.url?.toString().orEmpty()
+        val isMainFrame = request?.isForMainFrame == true
+        val secFetchDest = request?.requestHeaders?.entries
+            ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+            ?.value
+        val blocked = shouldBlockPortalWebRequest(
+            url = candidate,
+            method = request?.method,
+            isForMainFrame = isMainFrame,
+            secFetchDest = secFetchDest,
+            viaWebVpn = viaWebVpn,
+            campusSessionClient = campusSessionClient,
+        )
+        if (!blocked) return null
+        if (isMainFrame) {
+            view?.post {
+                if (isCurrentActive(view)) {
+                    onNotice("已拦截非校内目标链接，仅允许当前通道的校内受控服务地址")
+                    view.stopLoading()
+                }
+            }
+        }
+        return blockedCampusWebResponse()
+    }
+
+    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+        if (!isCurrentActive(view)) return
+        val started = url?.trim().orEmpty()
+        if (started.isBlank() || started == "about:blank") return
+        if (!isAllowedPortalUrl(started, viaWebVpn, campusSessionClient)) {
+            onNotice("已拦截非校内目标链接，仅允许当前通道的校内受控服务地址")
+            view?.stopLoading()
+        }
+    }
+
+    override fun onReceivedSslError(
+        view: WebView?,
+        handler: SslErrorHandler?,
+        error: SslError?,
+    ) {
+        handler?.cancel()
+        if (!isCurrentActive(view)) return
+        onSslFailure(currentView)
+    }
+
+    override fun onReceivedError(
+        view: WebView?,
+        request: WebResourceRequest?,
+        error: WebResourceError?,
+    ) {
+        if (request?.isForMainFrame == true &&
+            error?.errorCode == ERROR_FAILED_SSL_HANDSHAKE &&
+            isCurrentActive(view)
+        ) {
+            onSslFailure(currentView)
+        }
+    }
+
+    override fun onRenderProcessGone(
+        view: WebView?,
+        detail: RenderProcessGoneDetail?,
+    ): Boolean {
+        val deadView = view ?: currentView
+        if (activeWebViewRef.get() === deadView) {
+            onRenderGoneActive(deadView)
+        } else {
+            onRenderGoneStale(deadView)
+        }
+        return true
+    }
+}
+
 @DrawableRes
 internal fun portalServiceIconRes(serviceId: String): Int = when (serviceId) {
     "jwxt" -> R.drawable.ic_school
@@ -462,38 +739,4 @@ internal fun portalServiceIconRes(serviceId: String): Int = when (serviceId) {
     "lib" -> R.drawable.ic_local_library
     "cas" -> R.drawable.ic_lock
     else -> R.drawable.ic_apps
-}
-
-private fun cookieOriginUrl(cookie: SyncedWebCookie, fallbackUrl: String): String {
-    val host = cookie.domain.removePrefix(".").trim()
-    if (host.isEmpty()) return fallbackUrl
-    val scheme = if (cookie.secure) "https" else "http"
-    val path = cookie.path.ifBlank { "/" }.let { if (it.startsWith("/")) it else "/$it" }
-    return "$scheme://$host$path"
-}
-
-private fun formatHostOnlyCookieHeader(cookie: SyncedWebCookie): String = buildString {
-    append(cookie.name)
-    append('=')
-    append(cookie.value)
-    append("; Path=")
-    append(cookie.path.ifBlank { "/" })
-    if (cookie.secure) append("; Secure")
-    if (cookie.httpOnly) append("; HttpOnly")
-}
-
-private suspend fun removeAllCookiesSuspending(manager: CookieManager) {
-    suspendCancellableCoroutine { continuation ->
-        manager.removeAllCookies {
-            if (continuation.isActive) continuation.resume(Unit)
-        }
-    }
-}
-
-private suspend fun setCookieSuspending(manager: CookieManager, url: String, header: String) {
-    suspendCancellableCoroutine { continuation ->
-        manager.setCookie(url, header) {
-            if (continuation.isActive) continuation.resume(Unit)
-        }
-    }
 }

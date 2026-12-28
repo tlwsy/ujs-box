@@ -5,6 +5,7 @@ import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -16,7 +17,7 @@ import org.robolectric.annotation.Config
 @Config(application = Application::class, sdk = [35])
 class CampusAuthWebIsolationAttachTest {
     @Test
-    fun attachExceptionIsCaughtBySessionHandleAndReturnsFalse() {
+    fun attachExceptionIsCaughtBySessionHandleAndReturnsFalse() = runBlocking {
         var runtimeAttachCalls = 0
         val engine = CampusAuthWebIsolationEngine(
             object : CampusAuthProfileStoreGateway {
@@ -46,9 +47,13 @@ class CampusAuthWebIsolationAttachTest {
         val webView = WebView(ApplicationProvider.getApplicationContext())
         try {
             assertFalse(handle.attach(webView))
+            assertEquals(0, runtimeAttachCalls)
+            assertTrue(handle.clearState())
+            assertFalse(handle.attach(webView))
             assertEquals(1, runtimeAttachCalls)
         } finally {
             webView.destroy()
+            assertTrue(handle.cleanup())
         }
     }
 }
