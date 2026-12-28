@@ -28,9 +28,13 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     private val verifiedSession = MutableStateFlow<Verification?>(null)
     internal var renewalClock: TimeSource = TimeSource.Monotonic
     private var nextRefresh: TimeMark? = null
-    // Keep AUTO's transport fallback for direct sessions. Gateway cookies never apply to direct requests.
-    override val sessionRoute: CampusNetworkMode get() = if (mode.value == CampusNetworkMode.AUTO &&
-        verifiedSession.value?.route == CampusNetworkMode.WEBVPN) CampusNetworkMode.WEBVPN else mode.value
+    // Only restoreLocked can verify another route with its own cookies. Never replay a
+    // feature request against an unverified login page after a transport failure.
+    override val sessionRoute: CampusNetworkMode
+        get() = when (val selected = mode.value) {
+            CampusNetworkMode.AUTO -> verifiedSession.value?.route ?: selected
+            else -> selected
+        }
     private val ui = MutableStateFlow<CampusAuthUiState>(CampusAuthUiState.SignedOut("", mode.value, null))
     // A random local profile key keeps account identifiers out of the offline database.
     private val scopeId by lazy { MutableStateFlow(storage.read(ns, "academicCacheScope")) }

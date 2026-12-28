@@ -272,7 +272,7 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
                         }
                     }
                     if (status !in listOf(301, 302, 303, 307, 308)) {
-                        val body = response.bodyAsText()
+                        val body = response.campusText()
                         val upstream = urlRewriter.restore(address)?.let(::Url) ?: dest
                         val login = upstream.host == "pass.ujs.edu.cn" && upstream.encodedPath.trimEnd('/') == "/cas/login" &&
                             (CasLoginFormParser.hasPasswordInput(body) || CasLoginFormParser.parse(body) != null) ||
