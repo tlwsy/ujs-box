@@ -233,7 +233,7 @@ struct SettingsAboutSheetView: View {
         case .idle: return "检查是否有新版本"
         case .checking: return "正在检查更新…"
         case .upToDate: return "已是最新版本"
-        case .updateAvailable(let value): return "发现新版本 v\(value.release.version)"
+        case .updateAvailable(let value): return "发现新版本 v\(value.release_.version)"
         case .failed(let value): return value.message
         }
     }
@@ -382,7 +382,7 @@ struct SettingsAboutSheetView: View {
         if let state = updateState {
             switch onEnum(of: state.status) {
             case .updateAvailable(let available):
-                presentedRelease = available.release
+                presentedRelease = available.release_
                 return
             case .checking:
                 return

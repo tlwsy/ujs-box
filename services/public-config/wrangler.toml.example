@@ -1,0 +1,12 @@
+name = "ujsbox-config"
+main = "src/index.js"
+compatibility_date = "2026-06-01"
+workers_dev = false
+
+# Bind to your own Cloudflare zone custom domain:
+# routes = [
+#   { pattern = "ujsbox-config.example.org", custom_domain = true }
+# ]
+
+[observability]
+enabled = false

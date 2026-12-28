@@ -103,7 +103,7 @@ model.checkOnLaunchIfDue(currentVersion: version, nowEpochMillis: now)
 for await state in model.state {
     switch onEnum(of: state.status) {
     case .idle, .checking, .upToDate: break
-    case .updateAvailable(let value): print(value.release.version)
+    case .updateAvailable(let value): print(value.release_.version)
     case .failed(let value): print(value.message)
     }
 }
