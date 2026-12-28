@@ -24,6 +24,7 @@ final class DashboardSnapshot {
     var networkLabel = "自动"
     var authConflict: DomainErrorVpnConflict?
     var academic: AcademicUiState?
+    var examSnapshot: ExamCountdownWidgetSnapshot?
     var volunteer: VolunteerHeadlineSnapshot?
     var volunteerLoad = Load.initial
     var mail: MailHeadlineSnapshot?
@@ -51,6 +52,7 @@ final class DashboardSnapshot {
         mail = nil
         mailLoad = .initial
         academic = nil
+        examSnapshot = nil
         study = nil
         studyHeadline = nil
         card = nil

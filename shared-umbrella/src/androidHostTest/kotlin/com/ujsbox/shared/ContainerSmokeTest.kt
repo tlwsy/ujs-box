@@ -193,4 +193,39 @@ class ContainerSmokeTest {
         assertEquals(VpnConflictVerdict.INCONCLUSIVE, probe.assess(CampusReachabilityResult.INCONCLUSIVE, vpn, false))
         assertEquals(VpnConflictVerdict.IGNORED, probe.assess(CampusReachabilityResult.UNREACHABLE, vpn, true))
     }
+
+    @Test fun clearNonEssentialCachesPreservesCredentialsAndWaterSession() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        UjsBoxCache.Schema.create(driver)
+        val cache = NamespacedCacheStore(driver)
+        val secure = InMemorySecureStorage()
+        secure.write(StorageNamespace.SCHOOL_AUTH, "token", "keep-secret")
+        cache.write(StorageNamespace.BUS, "catalog", "bus-cache")
+        cache.write(StorageNamespace.REMOTE_CONFIG, "etag", "rc-cache")
+        cache.write(StorageNamespace.QUZHI, "water-session", "unsettled-order")
+        cache.write(StorageNamespace.ACADEMIC, "overlay", "user-timetable")
+        cache.write(StorageNamespace.PORTAL, "dashboard.v2", "user-layout")
+        val signals = object : PlatformNetworkSignalProvider { override fun currentSignal() = NetworkSignal(false, false, false) }
+        val container = AppContainer(PlatformDependencies(cache, secure, signals, StubBleClient(BleState.Unsupported), OfflineWaterGateway))
+        try {
+            container.diagnosticLogStore.record("TEST", "sample")
+            assertTrue(container.diagnosticLogStore.entries.value.isNotEmpty())
+            container.clearNonEssentialCaches()
+            assertNull(cache.read(StorageNamespace.BUS, "catalog"))
+            assertNull(cache.read(StorageNamespace.REMOTE_CONFIG, "etag"))
+            assertTrue(container.diagnosticLogStore.entries.value.isEmpty())
+            assertEquals("keep-secret", secure.read(StorageNamespace.SCHOOL_AUTH, "token"))
+            assertEquals("unsettled-order", cache.read(StorageNamespace.QUZHI, "water-session"))
+            assertEquals("user-timetable", cache.read(StorageNamespace.ACADEMIC, "overlay"))
+            assertEquals("user-layout", cache.read(StorageNamespace.PORTAL, "dashboard.v2"))
+
+            val uxVm = container.makeAppUxPreferencesViewModel()
+            uxVm.setDndEnabled(true)
+            uxVm.setDndWindow(22, 6)
+            val snapshot = container.readAppUxPreferences()
+            assertTrue(snapshot.dndEnabled)
+            assertTrue(snapshot.isQuietHour(23))
+            assertFalse(snapshot.isQuietHour(6))
+        } finally { container.close() }
+    }
 }

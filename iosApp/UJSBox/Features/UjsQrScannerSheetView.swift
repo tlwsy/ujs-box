@@ -13,6 +13,8 @@ struct UjsQrScannerSheetView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     let title: String
     let hint: String
@@ -147,6 +149,11 @@ struct UjsQrScannerSheetView: View {
         .task {
             await resolveCameraAuthorization()
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && cameraState == .denied {
+                Task { await resolveCameraAuthorization() }
+            }
+        }
         .onChange(of: pickedPhotoItem) { _, nextItem in
             guard let nextItem else { return }
             galleryDecodeTask?.cancel()
@@ -189,6 +196,17 @@ struct UjsQrScannerSheetView: View {
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
+
+            if cameraState == .denied, let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                Button {
+                    openURL(settingsURL)
+                } label: {
+                    Text("前往系统设置")
+                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+            }
         }
         .padding(UjsSpacing.xl)
         .background(

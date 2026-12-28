@@ -301,4 +301,18 @@ class CardIntegrationTest {
             assertEquals("keep", secure.read(StorageNamespace.MAIL, "key"))
         } finally { vm.viewModelScope.cancel() }
     }
+
+    @Test fun selectSectionBeforeContentLoadsAppliesOnceContentRenders() = fixture { dispatcher ->
+        automatic = true
+        authState.value = CampusAuthSessionState.SignedOut
+        val vm = CardViewModel(repo, dispatcher)
+        try {
+            vm.state.first { it == CardUiState.SignedOut }
+            // Dispatch deep-link / search intent while SignedOut before Content exists.
+            vm.onEvent(CardUiEvent.SelectSection(CardSection.ELECTRICITY))
+            authState.value = CampusAuthSessionState.Authenticated
+            val content = vm.awaitContent { !it.isRefreshing }
+            assertEquals(CardSection.ELECTRICITY, content.section)
+        } finally { vm.viewModelScope.cancel() }
+    }
 }

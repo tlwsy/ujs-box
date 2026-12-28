@@ -33,4 +33,43 @@ class CampusHubTest {
         assertEquals(curated.map { it.serviceId }, state.groups.flatMap { it.services }.filter { it.web }.map { it.key })
         assertEquals("water", CampusServiceRegistry.state("控水", state.pinned, state.cards).groups.single().services.single().key)
     }
+
+    @Test fun globalSearchReturnsDirectFeatureActionsForTaskQueries() {
+        val defaults = CampusServiceRegistry.restore("")
+        assertTrue(defaults.quickActions.isEmpty())
+
+        assertEquals(
+            CampusActionTarget.CARD_ELECTRICITY,
+            CampusServiceRegistry.state("电费", defaults.shortcuts, defaults.cards).quickActions.first().target,
+        )
+        assertEquals(
+            CampusActionTarget.CARD_PAYMENT_CODE,
+            CampusServiceRegistry.state("付款码", defaults.shortcuts, defaults.cards).quickActions.first().target,
+        )
+        assertEquals(
+            CampusActionTarget.PARCEL_IDENTITY_CODE,
+            CampusServiceRegistry.state("身份码", defaults.shortcuts, defaults.cards).quickActions.first().target,
+        )
+        assertEquals(
+            CampusActionTarget.ACADEMIC_GRADES,
+            CampusServiceRegistry.state("GPA", defaults.shortcuts, defaults.cards).quickActions.first().target,
+        )
+        assertEquals(
+            CampusActionTarget.ACADEMIC_EXAMS,
+            CampusServiceRegistry.state("考试", defaults.shortcuts, defaults.cards).quickActions.first().target,
+        )
+        assertEquals(
+            CampusActionTarget.SCAN,
+            CampusServiceRegistry.state("美团单车", defaults.shortcuts, defaults.cards).quickActions.first().target,
+        )
+        assertEquals(
+            CampusActionTarget.SETTINGS,
+            CampusServiceRegistry.state("深色", defaults.shortcuts, defaults.cards).quickActions.first().target,
+        )
+        assertTrue(
+            CampusServiceRegistry.state("校园卡 账单", defaults.shortcuts, defaults.cards)
+                .quickActions.any { it.target == CampusActionTarget.CARD_BILLS },
+        )
+        assertTrue(CampusServiceRegistry.state("   ", defaults.shortcuts, defaults.cards).quickActions.isEmpty())
+    }
 }

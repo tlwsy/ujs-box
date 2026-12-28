@@ -67,7 +67,9 @@ import com.ujsbox.feature.pangguai.PangguaiAuthState
 import com.ujsbox.feature.pangguai.PangguaiUiState
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
+import com.ujsbox.feature.portal.CampusActionTarget
 import com.ujsbox.feature.portal.CampusHubViewModel
+import com.ujsbox.feature.portal.CampusQuickAction
 import com.ujsbox.feature.portal.CampusService
 import com.ujsbox.feature.quzhi.BathViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
@@ -183,6 +185,7 @@ internal fun ServicesHubScreen(
     badges: Map<String, String>,
     onOpen: (CampusService) -> Unit,
     onPortal: () -> Unit,
+    onQuickAction: (CampusQuickAction) -> Unit = {},
 ) {
     val state by hub.state.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
@@ -201,7 +204,7 @@ internal fun ServicesHubScreen(
             onValueChange = hub::search,
             modifier = Modifier.fillMaxWidth().padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xs),
             singleLine = true,
-            placeholder = { Text("搜索校园服务") },
+            placeholder = { Text("搜索校园服务或功能（如电费、付款码、成绩）") },
             leadingIcon = { Icon(painterResource(R.drawable.ic_search), null) },
             trailingIcon = {
                 if (state.query.isNotEmpty()) {
@@ -247,12 +250,35 @@ internal fun ServicesHubScreen(
                         }
                     }
                 }
-                if (state.groups.isEmpty()) {
+                if (!browsing && state.quickActions.isNotEmpty()) {
+                    item(key = "quick_actions") {
+                        Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.md)) {
+                            SectionHeading("直达功能")
+                            Surface(
+                                shape = UjsRadius.cardShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ) {
+                                Column {
+                                    state.quickActions.forEachIndexed { index, action ->
+                                        if (index > 0) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(horizontal = UjsSpacing.lg),
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            )
+                                        }
+                                        QuickActionRow(action = action, onOpen = { onQuickAction(action) })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (state.groups.isEmpty() && state.quickActions.isEmpty()) {
                     item(key = "empty") {
                         UjsEmptyStateView(
                             iconRes = R.drawable.ic_search,
-                            title = "没有匹配的服务",
-                            description = "试试“邮箱”“志愿”或“控水”。",
+                            title = "没有匹配的服务或功能",
+                            description = "试试“电费”“付款码”“成绩”或“控水”。",
                             actionLabel = "查看全部服务",
                             onAction = ::clearSearch,
                         )
@@ -448,4 +474,53 @@ internal fun serviceIconRes(key: String): Int = when (key) {
     "bus" -> R.drawable.ic_directions_bus
     "study" -> R.drawable.ic_local_library
     else -> portalServiceIconRes(key)
+}
+
+@Composable
+private fun QuickActionRow(
+    action: CampusQuickAction,
+    onOpen: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = UjsTouchTarget.minimum)
+            .combinedClickable(role = Role.Button, onClick = onOpen)
+            .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+    ) {
+        Icon(
+            painter = painterResource(quickActionIconRes(action.target)),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(UjsSpacing.xl),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+            Text(action.title, style = MaterialTheme.typography.bodyLarge)
+            Text(action.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(painterResource(R.drawable.ic_chevron_right), null, modifier = Modifier.size(UjsSpacing.xl))
+    }
+}
+
+@DrawableRes
+private fun quickActionIconRes(target: CampusActionTarget): Int = when (target) {
+    CampusActionTarget.SCAN -> R.drawable.ic_qr_code_scanner
+    CampusActionTarget.CARD_PAYMENT_CODE -> R.drawable.ic_qr_code
+    CampusActionTarget.CARD_ELECTRICITY -> R.drawable.ic_bolt
+    CampusActionTarget.CARD_BILLS -> R.drawable.ic_credit_card
+    CampusActionTarget.PARCEL_IDENTITY_CODE -> R.drawable.ic_qr_code
+    CampusActionTarget.PARCEL_PICKUP_CODES -> R.drawable.ic_inventory_2
+    CampusActionTarget.ACADEMIC_TIMETABLE, CampusActionTarget.ACADEMIC_EXAMS -> R.drawable.ic_calendar_today
+    CampusActionTarget.ACADEMIC_GRADES -> R.drawable.ic_school
+    CampusActionTarget.WATER_CONTROL -> R.drawable.ic_water_drop
+    CampusActionTarget.BATH_CODE -> R.drawable.ic_shower
+    CampusActionTarget.LAUNDRY_REMINDER -> R.drawable.ic_local_laundry_service
+    CampusActionTarget.STUDY_CLASSROOM -> R.drawable.ic_local_library
+    CampusActionTarget.BUS_MAP -> R.drawable.ic_directions_bus
+    CampusActionTarget.MAIL_INBOX -> R.drawable.ic_mail
+    CampusActionTarget.VOLUNTEER_HOURS -> R.drawable.ic_volunteer_activism
+    CampusActionTarget.ACCOUNT_CENTER -> R.drawable.ic_person
+    CampusActionTarget.SETTINGS -> R.drawable.ic_tune
 }

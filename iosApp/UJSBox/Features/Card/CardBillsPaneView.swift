@@ -5,6 +5,7 @@ struct CardBillsPaneView: View {
     let content: CardUiStateContent
     let model: CardViewModel
     let onFeedback: () -> Void
+    var onLogin: (() -> Void)? = nil
 
     var body: some View {
         let recentMonths = CardPresentation.recentYearMonths(count: 6)
@@ -59,8 +60,16 @@ struct CardBillsPaneView: View {
             if content.billsLoading && content.bills.isEmpty {
                 UjsLoadingSkeletonView(count: 3)
             } else if let error = content.billsError, content.bills.isEmpty {
-                UjsErrorStateView(error: error) {
-                    model.onEvent(event: CardUiEventSetBillFilter(filter: content.billFilter, month: content.billMonth))
+                let isAuth: Bool = {
+                    if case .authExpired = onEnum(of: error) { return onLogin != nil }
+                    return false
+                }()
+                UjsErrorStateView(error: error, retryLabel: isAuth ? "重新登录" : "重试") {
+                    if isAuth {
+                        onLogin?()
+                    } else {
+                        model.onEvent(event: CardUiEventSetBillFilter(filter: content.billFilter, month: content.billMonth))
+                    }
                 }
             } else if content.bills.isEmpty {
                 UjsEmptyStateView(

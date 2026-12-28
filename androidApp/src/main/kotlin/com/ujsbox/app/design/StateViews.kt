@@ -52,13 +52,35 @@ import com.ujsbox.core.common.MaintenanceNotice
 fun DomainError.toReadableMessage(): String = when (this) {
     DomainError.NetworkUnavailable -> "当前网络连接不可用，请检查校园网或移动数据。"
     DomainError.Timeout -> "请求响应超时，请稍后再试。"
-    is DomainError.HttpFailure -> "服务暂时不可用，请稍后重试。"
+    is DomainError.HttpFailure -> when (statusCode) {
+        401, 403 -> "当前登录状态可能已失效，请重新登录后重试。"
+        in 500..599 -> "学校或服务方系统当前繁忙，请稍后重试。"
+        else -> "服务暂时不可用，请稍后重试。"
+    }
     is DomainError.ParseFailure -> userMessage.ifBlank { "数据解析失败，请稍后重试。" }
     is DomainError.AuthExpired -> userMessage.ifBlank { "校园登录状态已过期，请重新登录。" }
     is DomainError.VpnConflict -> userMessage.ifBlank { "检测到当前系统网络或 VPN 可能影响校内服务访问。" }
     DomainError.BluetoothOff -> "当前未开启蓝牙，请在弱网环境下开启蓝牙后重试。"
     DomainError.BluetoothPermissionDenied -> "尚未获得蓝牙权限，请前往系统设置授予权限。"
     is DomainError.Unknown -> userMessage.ifBlank { "发生未知问题，请稍后重试。" }
+}
+
+private val freshnessZone: java.time.ZoneId = java.time.ZoneId.of("Asia/Shanghai")
+private val freshnessSameDayFormatter: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+private val freshnessOtherDayFormatter: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("M/d HH:mm")
+
+fun formatCacheFreshness(epochMillis: Long?, nowEpochMillis: Long = System.currentTimeMillis()): String? {
+    val valid = epochMillis?.takeIf { it > 0L } ?: return null
+    val synced = java.time.Instant.ofEpochMilli(valid).atZone(freshnessZone)
+    val now = java.time.Instant.ofEpochMilli(nowEpochMillis).atZone(freshnessZone)
+    val formatted = if (synced.toLocalDate() == now.toLocalDate()) {
+        synced.format(freshnessSameDayFormatter)
+    } else {
+        synced.format(freshnessOtherDayFormatter)
+    }
+    return "同步于 $formatted"
 }
 
 @Composable
@@ -176,6 +198,7 @@ fun UjsErrorStateView(
             DomainError.Timeout -> "连接超时"
             is DomainError.AuthExpired -> "需要重新登录"
             is DomainError.ParseFailure -> "暂时无法读取数据"
+            DomainError.BluetoothOff, DomainError.BluetoothPermissionDenied -> "蓝牙暂不可用"
             else -> "暂时无法加载"
         },
         description = messageOverride?.takeIf { it.isNotBlank() } ?: error.toReadableMessage(),

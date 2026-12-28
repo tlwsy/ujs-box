@@ -75,6 +75,7 @@ fun PortalScreen(
     modifier: Modifier = Modifier,
     onDismissService: (() -> Unit)? = null,
     onOpenCard: (() -> Unit)? = null,
+    onLogin: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val activeLaunchPlan by viewModel.activeLaunchPlan.collectAsStateWithLifecycle()
@@ -106,10 +107,18 @@ fun PortalScreen(
                 }
             }
 
-            is PortalUiState.Error -> UjsErrorStateView(
-                error = current.error,
-                onRetry = { viewModel.onEvent(PortalUiEvent.Refresh) },
-            )
+            is PortalUiState.Error -> {
+                val loginAction = onLogin
+                val isAuth = current.error is com.ujsbox.core.common.DomainError.AuthExpired && loginAction != null
+                UjsErrorStateView(
+                    error = current.error,
+                    retryLabel = if (isAuth) "重新登录" else "重试",
+                    onRetry = {
+                        if (isAuth) loginAction.invoke()
+                        else viewModel.onEvent(PortalUiEvent.Refresh)
+                    },
+                )
+            }
 
             is PortalUiState.VpnConflict -> UjsVpnConflictStateView(
                 error = current.error,

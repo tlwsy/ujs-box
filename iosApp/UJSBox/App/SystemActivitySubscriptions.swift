@@ -49,6 +49,7 @@ struct SystemActivitySubscriptions: ViewModifier {
                 for await snapshot in session.academicViewModel.examWidgetSnapshot {
                     guard !Task.isCancelled else { return }
                     latestExamWidgetSnapshot = snapshot
+                    dashboard.examSnapshot = snapshot
                     syncExamWidgetSnapshot(snapshot: snapshot, ready: academicReminderReady)
                 }
             }

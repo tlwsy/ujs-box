@@ -6,11 +6,27 @@ struct TodayDashboardView: View {
     @Environment(DashboardSnapshot.self) private var dashboard
     @Environment(\.dynamicTypeSize) private var typeSize
     let hub: CampusHubState?
+    let uxPrefs: AppUxPreferencesState
     let onLogin: () -> Void
     @State private var isEditing: Bool
+    @State private var showGuideSheet = false
+    @State private var pendingLoginAfterGuide = false
 
-    init(hub: CampusHubState?, onLogin: @escaping () -> Void, initialEditing: Bool = false) {
+    init(
+        hub: CampusHubState?,
+        uxPrefs: AppUxPreferencesState = AppUxPreferencesState(
+            onboardingDismissed: false,
+            appearanceMode: .system,
+            dndEnabled: false,
+            dndStartHour: 23,
+            dndEndHour: 7,
+            preferenceError: false
+        ),
+        onLogin: @escaping () -> Void,
+        initialEditing: Bool = false
+    ) {
         self.hub = hub
+        self.uxPrefs = uxPrefs
         self.onLogin = onLogin
         _isEditing = State(initialValue: initialEditing)
     }
@@ -90,10 +106,26 @@ struct TodayDashboardView: View {
                         Label("快捷栏偏好暂时无法保存，请稍后重试。", systemImage: "exclamationmark.triangle")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    if hub.shortcuts.contains(where: \.web) { PortalStatusView() }
+                    if hub.shortcuts.contains(where: \.web) { PortalStatusView(onLogin: onLogin) }
                     if dashboard.offline {
-                        Label("当前离线，仅显示本机缓存。下拉可重新连接。", systemImage: "wifi.slash")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                        Button {
+                            session.campusAuthViewModel.onEvent(event: CampusAuthUiEventRefreshSession.shared)
+                        } label: {
+                            HStack(spacing: UjsSpacing.sm) {
+                                Image(systemName: "wifi.slash")
+                                    .foregroundStyle(UjsSemanticColors.warningTint)
+                                Text("当前离线 · 展示本机缓存数据")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 0)
+                                Text("重新连接")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.tint)
+                            }
+                            .frame(minHeight: UjsTouchTarget.minimum)
+                            .dashboardCard()
+                        }
+                        .buttonStyle(.plain)
                     } else if !dashboard.connected || dashboard.authConflict != nil {
                         signInCard
                     }
@@ -126,6 +158,23 @@ struct TodayDashboardView: View {
         }
         .background(UjsSemanticColors.surfaceGrouped)
         .refreshable { await refreshDashboard() }
+        .sheet(isPresented: $showGuideSheet, onDismiss: {
+            if pendingLoginAfterGuide {
+                pendingLoginAfterGuide = false
+                onLogin()
+            }
+        }) {
+            OnboardingGuideSheetView(
+                campusStatus: dashboard.connected ? "已连接" : (dashboard.offline ? "离线缓存" : "未登录"),
+                campusSignedIn: dashboard.connected,
+                waterStatus: guideWaterStatus,
+                laundryStatus: guideLaundryStatus,
+                parcelStatus: guideParcelStatus,
+                onLoginCampus: { pendingLoginAfterGuide = true },
+                onOpenRoute: { route in session.paths[.today] = [route] },
+                onSkip: { session.appUxPreferencesViewModel.dismissOnboarding() }
+            )
+        }
     }
 
     private var header: some View {
@@ -156,20 +205,50 @@ struct TodayDashboardView: View {
     @ViewBuilder private var signInCard: some View {
         if let conflict = dashboard.authConflict {
             CampusConnectionIssue(conflict: conflict)
+        } else if !uxPrefs.onboardingDismissed {
+            TodayFirstRunCardView(
+                onLogin: onLogin,
+                onOpenGuide: { showGuideSheet = true },
+                onSkip: { session.appUxPreferencesViewModel.dismissOnboarding() },
+                onOpenScan: { session.openUnifiedScanner() },
+                onOpenRoute: { route in session.paths[.today] = [route] }
+            )
         } else {
-            VStack(alignment: .leading, spacing: UjsSpacing.sm) {
-                Label("江苏大学统一身份认证", systemImage: "person.crop.circle")
-                    .font(.headline)
-                Text("登录后同步课表、志愿时长与校园邮件。生活设备和公交可独立使用。")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Button(action: onLogin) {
-                    Text("登录校内账号").frame(minHeight: UjsTouchTarget.minimum)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-            }
-            .dashboardCard()
+            TodaySignedOutCardView(
+                onLogin: onLogin,
+                onOpenGuide: { showGuideSheet = true },
+                onOpenScan: { session.openUnifiedScanner() },
+                onOpenRoute: { route in session.paths[.today] = [route] }
+            )
         }
+    }
+
+    private var guideWaterStatus: String {
+        guard let account = dashboard.waterAccount else { return "未登录" }
+        switch onEnum(of: account) {
+        case .signedIn: return "已登录"
+        case .smsCodeSent: return "待验证"
+        case .error: return "需检查"
+        case .signedOut: return "未登录"
+        }
+    }
+
+    private var guideLaundryStatus: String {
+        guard let account = dashboard.laundryAccount else { return "未登录" }
+        switch onEnum(of: account) {
+        case .signedIn: return "已登录"
+        case .codeSent: return "待验证"
+        case .error: return "需检查"
+        case .signedOut: return "未登录"
+        }
+    }
+
+    private var guideParcelStatus: String {
+        if let parcel = dashboard.parcel {
+            if parcel.pendingCount > 0 { return "\(parcel.pendingCount) 件待取" }
+            if parcel.inTransitCount > 0 { return "\(parcel.inTransitCount) 件在途" }
+        }
+        return "独立授权"
     }
 
     private struct Row: Identifiable {
