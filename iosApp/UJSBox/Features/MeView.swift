@@ -568,33 +568,25 @@ struct MeView: View {
         previousToken: Int64,
         timeoutSeconds: Int
     ) async -> ParcelTokenWaitOutcome {
-        await withTaskGroup(of: ParcelTokenWaitOutcome.self) { group in
-            group.addTask { @MainActor in
-                for await state in activeSession.parcelViewModel.state {
-                    guard !Task.isCancelled else { return .failed("已取消退出驿站取件") }
-                    switch onEnum(of: state) {
-                    case .content(let content):
-                        if content.logoutRequestToken != 0 && content.logoutRequestToken != previousToken {
-                            return .token(content.logoutRequestToken)
-                        }
-                    case .maintenance:
-                        return .failed("驿站服务维护中，暂无法退出官方会话")
-                    case .error:
-                        return .failed("驿站服务暂不可用，请进入驿站取件页重试")
-                    case .loading:
-                        break
-                    }
+        let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
+        while !Task.isCancelled && Date() < deadline {
+            switch onEnum(of: activeSession.parcelViewModel.state.value) {
+            case .content(let content):
+                if content.logoutRequestToken != 0 && content.logoutRequestToken != previousToken {
+                    return .token(content.logoutRequestToken)
                 }
-                return .failed("驿站账号退出请求未能启动，请进入驿站取件页重试")
+            case .maintenance:
+                return .failed("驿站服务维护中，暂无法退出官方会话")
+            case .error:
+                return .failed("驿站服务暂不可用，请进入驿站取件页重试")
+            case .loading:
+                break
             }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(timeoutSeconds))
-                return .failed("驿站账号退出请求超时，请进入驿站取件页重试")
-            }
-            let first = await group.next() ?? .failed("驿站账号退出请求未能启动，请进入驿站取件页重试")
-            group.cancelAll()
-            return first
+            try? await Task.sleep(for: .milliseconds(100))
         }
+        return Task.isCancelled
+            ? .failed("已取消退出驿站取件")
+            : .failed("驿站账号退出请求超时，请进入驿站取件页重试")
     }
 
     private func awaitParcelLogoutCompletion(
@@ -602,47 +594,39 @@ struct MeView: View {
         token: Int64,
         timeoutSeconds: Int
     ) async -> String {
-        await withTaskGroup(of: String.self) { group in
-            group.addTask { @MainActor in
-                for await state in activeSession.parcelViewModel.state {
-                    guard !Task.isCancelled else { return "已取消退出驿站取件" }
-                    switch onEnum(of: state) {
-                    case .content(let content):
-                        if content.logoutRequestToken == token && !content.isLoggingOutOfficialSession {
-                            let err = content.inlineError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            if !err.isEmpty {
-                                return err
+        let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
+        while !Task.isCancelled && Date() < deadline {
+            switch onEnum(of: activeSession.parcelViewModel.state.value) {
+            case .content(let content):
+                if content.logoutRequestToken == token && !content.isLoggingOutOfficialSession {
+                    let err = content.inlineError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if !err.isEmpty {
+                        return err
+                    }
+                    if !content.hasNativeSession && !content.hasOfficialSessionHint {
+                        do {
+                            let confirmed = try await activeSession.parcelViewModel.confirmOfficialLogout(token: token)
+                            if ((confirmed as Any) as? NSNumber)?.boolValue == true {
+                                return "已退出驿站取件"
                             }
-                            if !content.hasNativeSession && !content.hasOfficialSessionHint {
-                                do {
-                                    let confirmed = try await activeSession.parcelViewModel.confirmOfficialLogout(token: token)
-                                    if ((confirmed as Any) as? NSNumber)?.boolValue == true {
-                                        return "已退出驿站取件"
-                                    }
-                                } catch {
-                                    return "清理官方网页会话失败，请重试"
-                                }
-                            }
+                        } catch {
                             return "清理官方网页会话失败，请重试"
                         }
-                    case .maintenance:
-                        return "驿站服务维护中，清理状态未确认"
-                    case .error:
-                        return "驿站服务暂不可用，请进入驿站取件页核对会话状态"
-                    case .loading:
-                        break
                     }
+                    return "清理官方网页会话失败，请重试"
                 }
-                return "清理官方网页会话失败，请重试"
+            case .maintenance:
+                return "驿站服务维护中，清理状态未确认"
+            case .error:
+                return "驿站服务暂不可用，请进入驿站取件页核对会话状态"
+            case .loading:
+                break
             }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(timeoutSeconds))
-                return "清理驿站官方网页会话超时，请进入驿站取件页重试"
-            }
-            let first = await group.next() ?? "清理官方网页会话失败，请重试"
-            group.cancelAll()
-            return first
+            try? await Task.sleep(for: .milliseconds(100))
         }
+        return Task.isCancelled
+            ? "已取消退出驿站取件"
+            : "清理驿站官方网页会话超时，请进入驿站取件页重试"
     }
 
     private var notificationSummary: String {
