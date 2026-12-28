@@ -143,8 +143,10 @@
                 <data android:scheme="ujsbox" android:host="mail" />
                 <data android:scheme="ujsbox" android:host="life" />
                 <data android:scheme="ujsbox" android:host="water" />
+                <data android:scheme="ujsbox" android:host="bath" />
                 <data android:scheme="ujsbox" android:host="laundry" />
                 <data android:scheme="ujsbox" android:host="parcel" />
+                <data android:scheme="ujsbox" android:host="card" />
                 <data android:scheme="ujsbox" android:host="bus" />
                 <data android:scheme="ujsbox" android:host="study" />
                 <data android:scheme="ujsbox" android:host="scan" />

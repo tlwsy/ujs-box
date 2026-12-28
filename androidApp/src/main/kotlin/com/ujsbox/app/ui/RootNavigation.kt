@@ -9,11 +9,16 @@ import com.ujsbox.app.ui.card.CardLaunchGuardViewModel
 import com.ujsbox.feature.academic.AcademicTab
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicViewModel
+import com.ujsbox.feature.card.CardSection
 import com.ujsbox.feature.card.CardUiEvent
 import com.ujsbox.feature.card.CardViewModel
 import com.ujsbox.feature.feedback.FeedbackUiEvent
 import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.feature.mail.MailViewModel
+import com.ujsbox.feature.parcel.ParcelTab
+import com.ujsbox.feature.parcel.ParcelUiEvent
+import com.ujsbox.feature.parcel.ParcelViewModel
+import com.ujsbox.feature.portal.CampusActionTarget
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.CampusService
 import com.ujsbox.feature.portal.PortalUiEvent
@@ -58,11 +63,14 @@ internal class RootNavigation(
 ) {
     var selectedId by mutableStateOf(selectedId)
     var page by mutableStateOf(page)
+        private set
     var requestedScanner by mutableStateOf<ServicePage?>(null)
         private set
     var showUnifiedScanner by mutableStateOf(false)
         private set
     var pendingLoginPromptPage by mutableStateOf<ServicePage?>(null)
+        private set
+    var pendingCardPaymentCode by mutableStateOf(false)
         private set
 
     fun openUnifiedScanner() {
@@ -71,6 +79,63 @@ internal class RootNavigation(
 
     fun dismissUnifiedScanner() {
         showUnifiedScanner = false
+    }
+
+    fun openCardPaymentCode(canViewRecords: Boolean = false) {
+        cleanupBeforeNavigating(targetPage = ServicePage.CARD, canViewRecords = canViewRecords)
+        val card = models.viewModel<CardViewModel>()
+        card.onEvent(CardUiEvent.SelectSection(CardSection.OVERVIEW))
+        pendingCardPaymentCode = true
+        page = ServicePage.CARD
+    }
+
+    fun consumeCardPaymentCode() {
+        pendingCardPaymentCode = false
+    }
+
+    fun openQuickAction(target: CampusActionTarget, canViewRecords: Boolean) {
+        when (target) {
+            CampusActionTarget.SCAN -> openUnifiedScanner()
+            CampusActionTarget.CARD_PAYMENT_CODE -> openCardPaymentCode(canViewRecords)
+            CampusActionTarget.CARD_ELECTRICITY -> {
+                cleanupBeforeNavigating(targetPage = ServicePage.CARD, canViewRecords = canViewRecords)
+                val card = models.viewModel<CardViewModel>()
+                card.onEvent(CardUiEvent.ClosePaymentCode)
+                card.onEvent(CardUiEvent.SelectSection(CardSection.ELECTRICITY))
+                page = ServicePage.CARD
+            }
+            CampusActionTarget.CARD_BILLS -> {
+                cleanupBeforeNavigating(targetPage = ServicePage.CARD, canViewRecords = canViewRecords)
+                val card = models.viewModel<CardViewModel>()
+                card.onEvent(CardUiEvent.ClosePaymentCode)
+                card.onEvent(CardUiEvent.SelectSection(CardSection.BILLS))
+                page = ServicePage.CARD
+            }
+            CampusActionTarget.PARCEL_IDENTITY_CODE -> {
+                cleanupBeforeNavigating(targetPage = ServicePage.PARCEL, canViewRecords = canViewRecords)
+                models.viewModel<ParcelViewModel>().onEvent(ParcelUiEvent.SelectTab(ParcelTab.IDENTITY_CODE))
+                page = ServicePage.PARCEL
+            }
+            CampusActionTarget.PARCEL_PICKUP_CODES -> {
+                cleanupBeforeNavigating(targetPage = ServicePage.PARCEL, canViewRecords = canViewRecords)
+                models.viewModel<ParcelViewModel>().onEvent(ParcelUiEvent.SelectTab(ParcelTab.PICKUP_CODES))
+                page = ServicePage.PARCEL
+            }
+            CampusActionTarget.ACADEMIC_TIMETABLE -> openAcademic(AcademicTab.TIMETABLE, canViewRecords)
+            CampusActionTarget.ACADEMIC_GRADES -> openAcademic(AcademicTab.GRADES, canViewRecords)
+            CampusActionTarget.ACADEMIC_EXAMS -> openAcademic(AcademicTab.EXAMS, canViewRecords)
+            CampusActionTarget.WATER_CONTROL -> openNative("water", canViewRecords)
+            CampusActionTarget.BATH_CODE -> openNative("bath", canViewRecords)
+            CampusActionTarget.LAUNDRY_REMINDER -> openNative("laundry", canViewRecords)
+            CampusActionTarget.STUDY_CLASSROOM -> openNative("study", canViewRecords)
+            CampusActionTarget.BUS_MAP -> openNative("bus", canViewRecords)
+            CampusActionTarget.MAIL_INBOX -> openNative("mail", canViewRecords)
+            CampusActionTarget.VOLUNTEER_HOURS -> openNative("volunteer", canViewRecords)
+            CampusActionTarget.ACCOUNT_CENTER, CampusActionTarget.SETTINGS -> {
+                closePage(canViewRecords)
+                selectedId = ME_TAB_ID
+            }
+        }
     }
 
     fun openServiceFromScan(
@@ -87,7 +152,8 @@ internal class RootNavigation(
         pendingLoginPromptPage = null
     }
 
-    fun scan(target: ServicePage) {
+    fun scan(target: ServicePage, canViewRecords: Boolean = false) {
+        cleanupBeforeNavigating(targetPage = target, canViewRecords = canViewRecords)
         requestedScanner = target
         page = target
     }
@@ -96,8 +162,15 @@ internal class RootNavigation(
         requestedScanner = null
     }
 
-    fun openNative(key: String) {
-        page = ServicePage.fromKey(key)
+    fun openNative(key: String, canViewRecords: Boolean = false) {
+        val target = ServicePage.fromKey(key)
+        cleanupBeforeNavigating(targetPage = target, canViewRecords = canViewRecords)
+        page = target
+    }
+
+    fun openPortal(canViewRecords: Boolean = false) {
+        cleanupBeforeNavigating(targetPage = ServicePage.PORTAL, canViewRecords = canViewRecords)
+        page = ServicePage.PORTAL
     }
 
     fun clearServiceSearch() {
@@ -111,35 +184,40 @@ internal class RootNavigation(
         page = route.page
     }
 
-    fun openAcademic(tab: AcademicTab) {
+    fun openAcademic(tab: AcademicTab, canViewRecords: Boolean = false) {
+        closePage(canViewRecords)
         val academic = models.viewModel<AcademicViewModel>()
         academic.onEvent(AcademicUiEvent.SelectTab(tab))
         if (tab == AcademicTab.TIMETABLE) academic.onEvent(AcademicUiEvent.JumpToToday)
         selectedId = ACADEMIC_TAB_ID
     }
 
-    fun closePage(canViewRecords: Boolean) {
+    private fun cleanupBeforeNavigating(targetPage: ServicePage?, canViewRecords: Boolean) {
         requestedScanner = null
         showUnifiedScanner = false
         pendingLoginPromptPage = null
-        if (page == ServicePage.WEB || page == ServicePage.PORTAL) {
+        pendingCardPaymentCode = false
+        val previous = page
+        if ((previous == ServicePage.WEB || previous == ServicePage.PORTAL) &&
+            targetPage != ServicePage.WEB && targetPage != ServicePage.PORTAL
+        ) {
             models.viewModel<PortalViewModel>().onEvent(PortalUiEvent.DismissLaunchPlan)
         }
-        if (page == ServicePage.MAIL) {
+        if (previous == ServicePage.MAIL && targetPage != ServicePage.MAIL) {
             val mail = models.viewModel<MailViewModel>()
             mail.discardDraft()
             mail.closeMessage()
         }
-        if (page == ServicePage.VOLUNTEER && canViewRecords) {
+        if (previous == ServicePage.VOLUNTEER && targetPage != ServicePage.VOLUNTEER && canViewRecords) {
             models.viewModel<VolunteerViewModel>().selectActivity("")
         }
-        if (page == ServicePage.BATH) {
+        if (previous == ServicePage.BATH && targetPage != ServicePage.BATH) {
             models.viewModel<BathViewModel>().onEvent(BathUiEvent.CancelDryerCode)
         }
-        if (page == ServicePage.FEEDBACK) {
+        if (previous == ServicePage.FEEDBACK && targetPage != ServicePage.FEEDBACK) {
             models.viewModel<FeedbackViewModel>().onEvent(FeedbackUiEvent.CloseDetail)
         }
-        if (page == ServicePage.CARD) {
+        if (previous == ServicePage.CARD && targetPage != ServicePage.CARD) {
             val card = models.viewModel<CardViewModel>()
             val cardLaunchGuard = models.viewModel<CardLaunchGuardViewModel>()
             card.onEvent(CardUiEvent.ClosePaymentCode)
@@ -153,6 +231,10 @@ internal class RootNavigation(
                 }
             }
         }
+    }
+
+    fun closePage(canViewRecords: Boolean) {
+        cleanupBeforeNavigating(targetPage = null, canViewRecords = canViewRecords)
         page = null
     }
 
@@ -175,17 +257,18 @@ internal class RootNavigation(
         closePage(canViewRecords)
     }
 
-    fun openPortalService(serviceId: String) {
+    fun openPortalService(serviceId: String, canViewRecords: Boolean = false) {
+        cleanupBeforeNavigating(targetPage = ServicePage.WEB, canViewRecords = canViewRecords)
         models.viewModel<PortalViewModel>().onEvent(PortalUiEvent.OpenService(serviceId))
         page = ServicePage.WEB
     }
 
-    fun openService(service: CampusService) {
+    fun openService(service: CampusService, canViewRecords: Boolean = false) {
         if (service.web) {
             // Only the registry supplies portal IDs. Never forward an external URI into the WebView.
-            openPortalService(service.key)
+            openPortalService(service.key, canViewRecords)
         } else {
-            page = ServicePage.fromKey(service.key)
+            openNative(service.key, canViewRecords)
         }
     }
 

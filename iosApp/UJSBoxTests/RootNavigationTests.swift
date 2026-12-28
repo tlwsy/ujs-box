@@ -163,6 +163,23 @@ final class RootNavigationTests: XCTestCase {
         }
     }
 
+    func testCardDeepLinksAndQuickActionsRoutePaycodeAndElectricity() throws {
+        let session = UjsSession.uiTestSession()
+        defer { session.shutdown() }
+
+        session.handleDeepLink(try XCTUnwrap(URL(string: "ujsbox://card?action=paycode")))
+        XCTAssertEqual(session.selectedTab, .services)
+        XCTAssertEqual(session.paths[.services], [.card])
+        XCTAssertTrue(session.pendingCardPaymentCode)
+
+        session.openQuickAction(.cardElectricity)
+        XCTAssertEqual(session.paths[session.selectedTab], [.card])
+        XCTAssertFalse(session.pendingCardPaymentCode)
+
+        session.openQuickAction(.settings)
+        XCTAssertEqual(session.selectedTab, .me)
+    }
+
     func testExamCountdownWidgetBridgeAutoAdvancesAndFallsBackToHoliday() throws {
         let rawJson = """
         {

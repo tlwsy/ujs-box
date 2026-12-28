@@ -33,13 +33,16 @@ class CardViewModel internal constructor(
     private var modal = false
     private var methods = emptyList<PayMethod>()
     private var selectedMethod: String? = null
+    private var desiredSection: CardSection = CardSection.OVERVIEW
     private val content get() = screen.value as? CardUiState.Content
 
     init {
         if (repository != null) viewModelScope.launch {
             try {
                 withContext(Dispatchers.Default) { repository.owners }.collect { next ->
+                    val switchedAccount = owner != null && next != null && owner != next
                     reset()
+                    if (switchedAccount) desiredSection = CardSection.OVERVIEW
                     owner = next
                     render(if (next == null) CardUiState.SignedOut else CardUiState.Loading)
                     if (next != null) refresh()
@@ -129,7 +132,7 @@ class CardViewModel internal constructor(
         else change { it.copy(isRefreshing = true, inlineNotice = null) }
         runPart(Part.MAIN) { repo, expected ->
             val cache = repo.stored(expected)
-            if (content == null) cache.content()?.let { render(it.copy(isRefreshing = true)) }
+            if (content == null) cache.content()?.let { render(it.copy(section = desiredSection, isRefreshing = true)) }
             val connection = repo.connect(expected, ignore, supplied)
             val settings = connection.config()
             val latest = connection.cards(records)
@@ -151,7 +154,7 @@ class CardViewModel internal constructor(
             api = connection
             config = settings
             records = latest
-            val old = content ?: CardUiState.Content(cards, selected, electricity = saved.electricity())
+            val old = content ?: CardUiState.Content(cards, selected, section = desiredSection, electricity = saved.electricity())
             render(old.copy(cards = cards, selectedCard = selected, lowBalanceThresholdFen = saved.balanceThreshold,
                 alertsEnabled = saved.balanceEnabled, lastSyncedEpochMillis = now, isFromCache = false,
                 isRefreshing = false, inlineNotice = null))
@@ -277,8 +280,12 @@ class CardViewModel internal constructor(
     fun onEvent(event: CardUiEvent) {
         if (event is CardUiEvent.DebugSetState) {
             reset()
+            desiredSection = CardSection.OVERVIEW
             render(preview(event.preset))
             return
+        }
+        if (event is CardUiEvent.SelectSection) {
+            desiredSection = event.section
         }
         if (repository != null && repository.owner() != owner) {
             reset()

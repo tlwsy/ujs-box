@@ -22,6 +22,7 @@ import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
+import com.ujsbox.feature.portal.AppUxPreferencesViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.quzhi.BathViewModel
 import com.ujsbox.feature.quzhi.QuzhiViewModel
@@ -51,6 +52,9 @@ internal class RootTabScope(
     val navigation: RootNavigation,
     val onLogin: () -> Unit,
     val onDiagnostics: (() -> Unit)?,
+    val dynamicColorEnabled: Boolean = true,
+    val onSetDynamicColor: (Boolean) -> Unit = {},
+    val onClearCaches: () -> Unit = { models.clearNonEssentialCaches() },
 ) {
     fun <T : ViewModel> get(modelClass: Class<T>): T = models.get(modelClass)
 
@@ -80,9 +84,13 @@ internal val rootTabs = listOf(
             card = viewModel<CardViewModel>(),
             onLogin = onLogin,
             onReconnect = { campusAuthViewModel.onEvent(CampusAuthUiEvent.RefreshSession) },
-            onAcademic = { navigation.openAcademic(AcademicTab.TIMETABLE) },
-            onOpen = navigation::openService,
-            onNative = navigation::openNative,
+            onAcademic = { navigation.openAcademic(AcademicTab.TIMETABLE, access.canViewRecords) },
+            onOpen = { navigation.openService(it, access.canViewRecords) },
+            onNative = { navigation.openNative(it, access.canViewRecords) },
+            uxPrefs = viewModel<AppUxPreferencesViewModel>(),
+            onOpenExams = { navigation.openAcademic(AcademicTab.EXAMS, access.canViewRecords) },
+            onOpenPaymentCode = { navigation.openCardPaymentCode(access.canViewRecords) },
+            onOpenScan = navigation::openUnifiedScanner,
         )
     },
     RootTab(
@@ -94,7 +102,7 @@ internal val rootTabs = listOf(
             viewModel = viewModel<AcademicViewModel>(),
             hasLocalCampusScope = access.hasLocalCampusScope,
             onOpenAuthSheet = onLogin,
-            onOpenEvaluationPortal = { navigation.openPortalService("jwxt") },
+            onOpenEvaluationPortal = { navigation.openPortalService("jwxt", access.canViewRecords) },
         )
     },
     RootTab(
@@ -111,25 +119,34 @@ internal val rootTabs = listOf(
                 viewModel<EmptyClassroomViewModel>(), viewModel<ParcelViewModel>(), viewModel<CardViewModel>(),
                 viewModel<BathViewModel>(),
             ),
-            onOpen = navigation::openService,
-            onPortal = { navigation.page = ServicePage.PORTAL },
+            onOpen = { navigation.openService(it, access.canViewRecords) },
+            onPortal = { navigation.openPortal(access.canViewRecords) },
+            onQuickAction = { action -> navigation.openQuickAction(action.target, access.canViewRecords) },
         )
     },
     RootTab(ME_TAB_ID, R.string.tab_me, R.drawable.ic_person, showAccount = false) {
         MeScreen(
             hub = viewModel<CampusHubViewModel>(),
+            uxPrefs = viewModel<AppUxPreferencesViewModel>(),
             auth = access.authState,
             signedIn = access.signedIn,
             offline = access.offline,
             academic = viewModel<AcademicViewModel>(),
             volunteer = viewModel<VolunteerViewModel>(),
             mail = viewModel<MailViewModel>(),
+            card = viewModel<CardViewModel>(),
             water = viewModel<QuzhiViewModel>(),
+            bath = viewModel<BathViewModel>(),
             laundry = viewModel<PangguaiViewModel>(),
             feedback = viewModel<FeedbackViewModel>(),
+            parcel = viewModel<ParcelViewModel>(),
+            dynamicColorEnabled = dynamicColorEnabled,
+            onSetDynamicColor = onSetDynamicColor,
+            onClearCaches = onClearCaches,
             onLogin = onLogin,
-            onGrades = { navigation.openAcademic(AcademicTab.GRADES) },
-            onNative = navigation::openNative,
+            onTimetable = { navigation.openAcademic(AcademicTab.TIMETABLE, access.canViewRecords) },
+            onGrades = { navigation.openAcademic(AcademicTab.GRADES, access.canViewRecords) },
+            onNative = { navigation.openNative(it, access.canViewRecords) },
             onDiagnostics = onDiagnostics,
         )
     },

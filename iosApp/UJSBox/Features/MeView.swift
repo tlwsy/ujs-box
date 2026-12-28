@@ -2,14 +2,28 @@ import SwiftUI
 @preconcurrency import UJSBoxShared
 
 struct MeView: View {
+    private enum ActiveSheet: Identifiable {
+        case editingCards
+        case appearance
+        case notifications
+        case dataCache
+        case about
+        case guide
+
+        var id: Self { self }
+    }
+
     @Environment(UjsSession.self) private var session
     @Environment(DashboardSnapshot.self) private var dashboard
     @Environment(\.dynamicTypeSize) private var typeSize
     let hub: CampusHubState?
+    let uxPrefs: AppUxPreferencesState
     @Binding var autoSyncCourse: Bool
     let onLogin: () -> Void
     let onDiagnostics: (() -> Void)?
-    @State private var editingCards = false
+    @State private var activeSheet: ActiveSheet?
+    @State private var pendingSheet: ActiveSheet?
+    @State private var pendingLoginAfterSheet = false
     @State private var editingGoal = false
     @State private var hours = ""
 
@@ -27,12 +41,15 @@ struct MeView: View {
                     }
                 }
             }
-            Section("生活账号") {
-                account(.water, name: "趣智饮水", symbol: "drop", status: waterStatus)
-                account(.laundry, name: "胖乖洗衣", symbol: "washer", status: laundryStatus)
+            Section("账号中心") {
+                account(.card, name: "校园一卡通", symbol: "creditcard", status: cardStatus, alert: cardNeedsAttention)
+                account(.water, name: "趣智饮水", symbol: "drop", status: waterStatus, alert: waterNeedsAttention)
+                account(.bath, name: "洗浴热水", symbol: "shower", status: bathStatus, alert: false)
+                account(.laundry, name: "胖乖洗衣", symbol: "washer", status: laundryStatus, alert: laundryNeedsAttention)
+                account(.parcel, name: "驿站取件", symbol: "shippingbox", status: parcelStatus, alert: false)
             }
             Section("个性化") {
-                Button { editingCards = true } label: {
+                Button { activeSheet = .editingCards } label: {
                     Label("今日首页自定义", systemImage: "rectangle.grid.1x2")
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
@@ -42,6 +59,45 @@ struct MeView: View {
                     Label("今日课程灵动岛自动同步", systemImage: "calendar.badge.clock")
                         .frame(minHeight: UjsTouchTarget.minimum)
                 }
+            }
+            Section("设置") {
+                Button { activeSheet = .appearance } label: {
+                    LabeledContent {
+                        Text(uxPrefs.appearanceMode.displayLabel).font(.subheadline).foregroundStyle(.secondary)
+                    } label: {
+                        Label("外观主题", systemImage: "circle.lefthalf.filled")
+                    }
+                    .frame(minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.plain)
+
+                Button { activeSheet = .notifications } label: {
+                    LabeledContent {
+                        Text(notificationSummary).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                    } label: {
+                        Label("通知与提醒", systemImage: "bell")
+                    }
+                    .frame(minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.plain)
+
+                Button { activeSheet = .dataCache } label: {
+                    Label("数据与缓存", systemImage: "internaldrive")
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.plain)
+
+                Button { activeSheet = .guide } label: {
+                    Label("新手引导与账号说明", systemImage: "graduationcap")
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.plain)
+
+                Button { activeSheet = .about } label: {
+                    Label("关于 UJS Box", systemImage: "info.circle")
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.plain)
             }
             Section("支持与反馈") {
                 NavigationLink(value: UjsSession.ServiceRoute.feedback) {
@@ -71,8 +127,45 @@ struct MeView: View {
         }
         .listStyle(.insetGrouped)
         .refreshable { await dashboard.refreshCampusBadges(using: session) }
-        .sheet(isPresented: $editingCards) {
-            if let hub { DashboardEditorSheetView(hub: hub) }
+        .sheet(item: $activeSheet, onDismiss: {
+            if pendingLoginAfterSheet {
+                pendingLoginAfterSheet = false
+                onLogin()
+            } else if let next = pendingSheet {
+                pendingSheet = nil
+                activeSheet = next
+            }
+        }) { sheet in
+            switch sheet {
+            case .editingCards:
+                if let hub { DashboardEditorSheetView(hub: hub) }
+            case .appearance:
+                SettingsAppearanceSheetView(currentMode: uxPrefs.appearanceMode)
+            case .notifications:
+                SettingsNotificationCenterSheetView(uxPrefs: uxPrefs)
+            case .dataCache:
+                SettingsDataAndCacheSheetView(
+                    onClearCaches: { session.container.clearNonEssentialCaches() },
+                    onResetDashboard: { session.campusHubViewModel.resetDashboardPreferences() },
+                    onReopenOnboarding: {
+                        session.appUxPreferencesViewModel.resetOnboarding()
+                        pendingSheet = .guide
+                    }
+                )
+            case .about:
+                SettingsAboutSheetView(onOpenGuide: { pendingSheet = .guide })
+            case .guide:
+                OnboardingGuideSheetView(
+                    campusStatus: dashboard.connected ? "已连接" : (dashboard.offline ? "离线缓存" : "未登录"),
+                    campusSignedIn: dashboard.connected,
+                    waterStatus: waterStatus,
+                    laundryStatus: laundryStatus,
+                    parcelStatus: parcelStatus,
+                    onLoginCampus: { pendingLoginAfterSheet = true },
+                    onOpenRoute: { route in session.paths[.me] = [route] },
+                    onSkip: { session.appUxPreferencesViewModel.dismissOnboarding() }
+                )
+            }
         }
         .alert("志愿目标时长", isPresented: $editingGoal) {
             TextField("小时", text: $hours).keyboardType(.decimalPad)
@@ -181,15 +274,75 @@ struct MeView: View {
         }
     }
 
-    private func account(_ route: UjsSession.ServiceRoute, name: String, symbol: String, status: String) -> some View {
+    private func account(
+        _ route: UjsSession.ServiceRoute,
+        name: String,
+        symbol: String,
+        status: String,
+        alert: Bool = false
+    ) -> some View {
         NavigationLink(value: route) {
             LabeledContent {
-                Text(status).font(.subheadline).monospacedDigit()
+                Text(status)
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(alert ? UjsSemanticColors.dangerTint : .secondary)
             } label: {
                 Label(name, systemImage: symbol)
             }
             .frame(minHeight: UjsTouchTarget.minimum)
         }
+    }
+
+    private var notificationSummary: String {
+        if uxPrefs.dndEnabled {
+            return String(format: "免打扰 %02d:00–%02d:00", Int(uxPrefs.dndStartHour), Int(uxPrefs.dndEndHour))
+        }
+        return "提醒矩阵"
+    }
+
+    private var cardNeedsAttention: Bool {
+        guard let state = dashboard.cardState else { return false }
+        switch onEnum(of: state) {
+        case .cardAuthRequired, .error, .vpnConflict: return true
+        default: return false
+        }
+    }
+
+    private var cardStatus: String {
+        if !dashboard.hasCampusAccess { return "需先登录校内账号" }
+        if let state = dashboard.cardState {
+            switch onEnum(of: state) {
+            case .cardAuthRequired: return "待授权 · 一键重连"
+            case .error: return "异常 · 去重试"
+            case .vpnConflict: return "网络冲突 · 去排查"
+            default: break
+            }
+        }
+        if let badge = dashboard.badge(for: "card") { return "已连接 · \(badge)" }
+        return "点击查看状态"
+    }
+
+    private var bathStatus: String {
+        if let badge = dashboard.badge(for: "bath") { return badge }
+        return "未登录"
+    }
+
+    private var parcelStatus: String {
+        if let badge = dashboard.badge(for: "parcel") { return badge }
+        return "独立授权"
+    }
+
+    private var waterNeedsAttention: Bool {
+        guard let account = dashboard.waterAccount else { return false }
+        if case .error = onEnum(of: account) { return true }
+        return false
+    }
+
+    private var laundryNeedsAttention: Bool {
+        guard let account = dashboard.laundryAccount else { return false }
+        if case .error = onEnum(of: account) { return true }
+        return false
     }
 
     private var waterStatus: String {

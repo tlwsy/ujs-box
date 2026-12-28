@@ -55,6 +55,31 @@ enum GradeWatchBridge {
         }
     }
 
+    private static func submitDeferredQuietHourRefresh(endHour: Int) {
+        let now = Date()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        let clampedEnd = max(0, min(23, endHour))
+        let components = DateComponents(hour: clampedEnd, minute: 5)
+        let candidate = calendar.nextDate(
+            after: now,
+            matching: components,
+            matchingPolicy: .nextTime
+        ) ?? now.addingTimeInterval(30 * 60)
+        let earliest = max(now.addingTimeInterval(30 * 60), candidate)
+        let request = BGAppRefreshTaskRequest(identifier: refreshTaskIdentifier)
+        request.earliestBeginDate = earliest
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: refreshTaskIdentifier)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            scheduledActive = true
+            scheduledIntervalMinutes = nil
+        } catch {
+            scheduledActive = false
+            scheduledIntervalMinutes = nil
+        }
+    }
+
     static func clearDeliveredNotifications() {
         Task {
             let center = UNUserNotificationCenter.current()
@@ -75,6 +100,19 @@ enum GradeWatchBridge {
         }
 
         let work = Task { () -> Bool in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+            let currentHour = Int32(calendar.component(.hour, from: Date()))
+            let uxPrefs = container.readAppUxPreferences()
+            if uxPrefs.isQuietHour(hourOfDay: currentHour) {
+                let monitorState = container.gradeReleaseMonitor.state.value
+                if monitorState.ready {
+                    reconcileBackgroundRefresh(state: monitorState, forceResubmit: true)
+                } else {
+                    submitDeferredQuietHourRefresh(endHour: Int(uxPrefs.dndEndHour))
+                }
+                return true
+            }
             // Restore persisted CAS session before inspecting or polling grades on background wake.
             try? await container.campusAuthRepository.restoreSession()
             guard !Task.isCancelled else { return false }

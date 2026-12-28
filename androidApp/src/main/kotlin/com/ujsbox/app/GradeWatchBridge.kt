@@ -191,6 +191,10 @@ class GradeWatchJobService : JobService() {
             var shouldReschedule = false
             try {
                 val container = app.container
+                val currentHour = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Shanghai")).hour
+                if (container.readAppUxPreferences().isQuietHour(currentHour)) {
+                    return@launch
+                }
                 // Restore persisted CAS session before inspecting or polling grades on background wake.
                 runCatching { container.campusAuthRepository.restoreSession() }
 

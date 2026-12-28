@@ -50,10 +50,12 @@ internal fun ServiceDestination(
         }
         ServicePage.BATH -> BathScreen(
             viewModel = models.viewModel<BathViewModel>(),
-            onOpenQuzhiWater = { navigation.page = ServicePage.WATER },
+            onOpenQuzhiWater = { navigation.openNative("water", access.canViewRecords) },
         )
         ServicePage.LAUNDRY -> Column(Modifier.fillMaxSize()) {
-            WaterOrderNotice(models.viewModel<QuzhiViewModel>()) { navigation.page = ServicePage.WATER }
+            WaterOrderNotice(models.viewModel<QuzhiViewModel>()) {
+                navigation.openNative("water", access.canViewRecords)
+            }
             Box(Modifier.weight(1f)) {
                 PangguaiLaundryPane(
                     viewModel = models.viewModel<PangguaiViewModel>(),
@@ -73,12 +75,14 @@ internal fun ServiceDestination(
             viewModel = models.viewModel<EmptyClassroomViewModel>(),
             canViewRecords = access.canViewRecords,
             onLogin = onLogin,
-            onOpenTimetable = { navigation.openAcademic(AcademicTab.TIMETABLE) },
+            onOpenTimetable = { navigation.openAcademic(AcademicTab.TIMETABLE, access.canViewRecords) },
         )
         ServicePage.PARCEL -> ParcelScreen(models.viewModel<ParcelViewModel>())
         ServicePage.CARD -> CardScreen(
             viewModel = models.viewModel<CardViewModel>(),
             onLogin = onLogin,
+            openPaymentCodeOnEntry = navigation.pendingCardPaymentCode,
+            onPaymentCodeEntryConsumed = navigation::consumeCardPaymentCode,
             launchGuard = models.viewModel<CardLaunchGuardViewModel>(),
         )
         ServicePage.FEEDBACK -> FeedbackScreen(models.viewModel<FeedbackViewModel>())
@@ -86,7 +90,8 @@ internal fun ServiceDestination(
             viewModel = models.viewModel<PortalViewModel>(),
             campusSessionClient = models.campusSessionClient,
             onDismissService = if (destination == ServicePage.WEB) ({ navigation.closePage(access.canViewRecords) }) else null,
-            onOpenCard = { navigation.openNative("card") },
+            onOpenCard = { navigation.openNative("card", access.canViewRecords) },
+            onLogin = onLogin,
         )
         ServicePage.MAIL, ServicePage.VOLUNTEER -> {
             if (!access.canViewRecords) {

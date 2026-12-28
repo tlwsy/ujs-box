@@ -46,12 +46,14 @@ import com.ujsbox.core.storage.db.UjsBoxCache
 import com.ujsbox.feature.card.CardPreset
 import com.ujsbox.feature.card.CardRechargeKind
 import com.ujsbox.feature.card.CardRechargeLaunchPlan
+import com.ujsbox.feature.card.CardSection
 import com.ujsbox.feature.card.CardUiEvent
 import com.ujsbox.feature.card.CardUiState
 import com.ujsbox.feature.card.CardViewModel
 import com.ujsbox.feature.card.CardWebAuthPlan
 import com.ujsbox.feature.card.CardRepository
 import com.ujsbox.feature.card.PaymentCodeUiState
+import com.ujsbox.feature.portal.CampusActionTarget
 import com.ujsbox.schoolauth.CampusAuthRepository
 import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusFeatureCookies
@@ -309,6 +311,96 @@ class CardScreenUiTest {
         runBlocking { delay(350L) }
         ShadowLooper.idleMainLooper()
         assertNull(fixture.viewModel.webAuthPlan.value)
+
+        fixture.close()
+        container.close()
+    }
+
+    @Test
+    fun leavingCardViaQuickActionCancelsInFlightWebAuthEvenBeforePlanEmission() {
+        val container = TestUiFixtures.createInMemoryContainer()
+        val fixture = createLiveCardFixture(automaticAuth = false, delayWebPlanMs = 250L)
+        val guard = CardLaunchGuardViewModel()
+        val models = RootModels.forContainer(
+            container = container,
+            overrides = mapOf(
+                CardViewModel::class.java to fixture.viewModel,
+                CardLaunchGuardViewModel::class.java to guard,
+            ),
+        )
+
+        composeRule.setContent {
+            UjsBoxTheme(darkTheme = false, dynamicColor = false) {
+                CardScreen(viewModel = fixture.viewModel, onLogin = {}, launchGuard = guard)
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            ShadowLooper.idleMainLooper()
+            fixture.viewModel.state.value is CardUiState.CardAuthRequired
+        }
+
+        val nav = RootNavigation(models, page = ServicePage.CARD)
+        fixture.viewModel.onEvent(CardUiEvent.StartWebAuth)
+        assertNull(fixture.viewModel.webAuthPlan.value)
+        nav.openQuickAction(CampusActionTarget.WATER_CONTROL, canViewRecords = true)
+
+        assertEquals(ServicePage.WATER, nav.page)
+        assertFalse(nav.pendingCardPaymentCode)
+        runBlocking { delay(350L) }
+        ShadowLooper.idleMainLooper()
+        assertNull(fixture.viewModel.webAuthPlan.value)
+
+        fixture.close()
+        container.close()
+    }
+
+    @Test
+    fun quickActionsCloseActiveLivePaymentCodeAcrossCardSectionsAndOtherPages() {
+        val container = TestUiFixtures.createInMemoryContainer()
+        val fixture = createLiveCardFixture(automaticAuth = true)
+        val guard = CardLaunchGuardViewModel()
+        val models = RootModels.forContainer(
+            container = container,
+            overrides = mapOf(
+                CardViewModel::class.java to fixture.viewModel,
+                CardLaunchGuardViewModel::class.java to guard,
+            ),
+        )
+        val vm = fixture.viewModel
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            ShadowLooper.idleMainLooper()
+            vm.state.value is CardUiState.Content
+        }
+
+        val nav = RootNavigation(models, page = ServicePage.CARD)
+
+        fun openLivePaymentCode() {
+            vm.onEvent(CardUiEvent.OpenPaymentCode)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                ShadowLooper.idleMainLooper()
+                (vm.state.value as? CardUiState.Content)?.paymentCode is PaymentCodeUiState.Ready
+            }
+        }
+
+        openLivePaymentCode()
+        nav.openQuickAction(CampusActionTarget.CARD_ELECTRICITY, canViewRecords = true)
+        assertEquals(ServicePage.CARD, nav.page)
+        assertFalse(nav.pendingCardPaymentCode)
+        assertEquals(CardSection.ELECTRICITY, (vm.state.value as CardUiState.Content).section)
+        assertEquals(PaymentCodeUiState.Hidden, (vm.state.value as CardUiState.Content).paymentCode)
+
+        openLivePaymentCode()
+        nav.openQuickAction(CampusActionTarget.CARD_BILLS, canViewRecords = true)
+        assertEquals(ServicePage.CARD, nav.page)
+        assertFalse(nav.pendingCardPaymentCode)
+        assertEquals(CardSection.BILLS, (vm.state.value as CardUiState.Content).section)
+        assertEquals(PaymentCodeUiState.Hidden, (vm.state.value as CardUiState.Content).paymentCode)
+
+        openLivePaymentCode()
+        nav.openQuickAction(CampusActionTarget.WATER_CONTROL, canViewRecords = true)
+        assertEquals(ServicePage.WATER, nav.page)
+        assertFalse(nav.pendingCardPaymentCode)
+        assertEquals(PaymentCodeUiState.Hidden, (vm.state.value as CardUiState.Content).paymentCode)
 
         fixture.close()
         container.close()

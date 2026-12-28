@@ -123,7 +123,12 @@ internal fun RootScaffold(
                     if (page == ServicePage.WATER || page == ServicePage.LAUNDRY) {
                         val toLaundry = page == ServicePage.WATER
                         FilledTonalButton(
-                            onClick = { navigation.page = if (toLaundry) ServicePage.LAUNDRY else ServicePage.WATER },
+                            onClick = {
+                                navigation.openNative(
+                                    if (toLaundry) "laundry" else "water",
+                                    access.canViewRecords,
+                                )
+                            },
                             modifier = Modifier.padding(end = UjsSpacing.sm).defaultMinSize(minHeight = UjsTouchTarget.minimum),
                         ) {
                             Icon(painterResource(if (toLaundry) R.drawable.ic_local_laundry_service else R.drawable.ic_water_drop),

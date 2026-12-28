@@ -14,6 +14,7 @@ import com.ujsbox.feature.feedback.FeedbackViewModel
 import com.ujsbox.feature.mail.MailViewModel
 import com.ujsbox.feature.pangguai.PangguaiViewModel
 import com.ujsbox.feature.parcel.ParcelViewModel
+import com.ujsbox.feature.portal.AppUxPreferencesViewModel
 import com.ujsbox.feature.portal.CampusHubViewModel
 import com.ujsbox.feature.portal.PortalViewModel
 import com.ujsbox.feature.quzhi.BathViewModel
@@ -39,6 +40,8 @@ internal class RootModels private constructor(
     val campusSessionClient: CampusSessionClient get() = container.campusSessionClient
     val scanRouter: ScanRouter get() = container.scanRouter
 
+    fun clearNonEssentialCaches() = container.clearNonEssentialCaches()
+
     @Suppress("UNCHECKED_CAST")
     fun <T : ViewModel> get(modelClass: Class<T>): T = resolver(modelClass) as T
 
@@ -49,6 +52,7 @@ internal class RootModels private constructor(
             AcademicViewModel::class.java to { it.makeAcademicViewModel() },
             EmptyClassroomViewModel::class.java to { it.makeEmptyClassroomViewModel() },
             CampusHubViewModel::class.java to { it.makeCampusHubViewModel() },
+            AppUxPreferencesViewModel::class.java to { it.makeAppUxPreferencesViewModel() },
             MailViewModel::class.java to { it.makeMailViewModel() },
             VolunteerViewModel::class.java to { it.makeVolunteerViewModel() },
             PortalViewModel::class.java to { it.makePortalViewModel() },

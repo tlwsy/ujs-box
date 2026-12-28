@@ -7,8 +7,15 @@ func domainErrorMessage(_ error: DomainError) -> String {
         return "当前网络连接不可用，请检查校园网或移动数据。"
     case .timeout:
         return "请求响应超时，请稍后再试。"
-    case .httpFailure:
-        return "服务暂时不可用，请稍后重试。"
+    case .httpFailure(let failure):
+        switch failure.statusCode {
+        case 401, 403:
+            return "当前登录状态可能已失效，请重新登录后重试。"
+        case 500...599:
+            return "学校或服务方系统当前繁忙，请稍后重试。"
+        default:
+            return "服务暂时不可用，请稍后重试。"
+        }
     case .parseFailure(let failure):
         return failure.userMessage.isEmpty ? "数据解析失败，请稍后重试。" : failure.userMessage
     case .authExpired(let auth):
@@ -22,6 +29,19 @@ func domainErrorMessage(_ error: DomainError) -> String {
     case .unknown(let unknown):
         return unknown.userMessage.isEmpty ? "发生未知问题，请稍后重试。" : unknown.userMessage
     }
+}
+
+func ujsFormatCacheFreshness(_ epochMillis: Int64?) -> String? {
+    guard let epochMillis, epochMillis > 0 else { return nil }
+    let syncedDate = Date(timeIntervalSince1970: TimeInterval(epochMillis) / 1000.0)
+    var calendar = Calendar(identifier: .gregorian)
+    let shanghai = TimeZone(identifier: "Asia/Shanghai") ?? .current
+    calendar.timeZone = shanghai
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "zh_CN")
+    formatter.timeZone = shanghai
+    formatter.dateFormat = calendar.isDateInToday(syncedDate) ? "HH:mm" : "M/d HH:mm"
+    return "同步于 \(formatter.string(from: syncedDate))"
 }
 
 struct UjsLoadingSkeletonView: View {

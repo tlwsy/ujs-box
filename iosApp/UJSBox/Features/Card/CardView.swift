@@ -119,7 +119,8 @@ struct CardView: View {
                         },
                         onOpenBalanceAlert: { showBalanceAlertSheet = true },
                         onOpenElectricityAlert: { showElectricityAlertSheet = true },
-                        onFeedback: { feedbackTrigger += 1 }
+                        onFeedback: { feedbackTrigger += 1 },
+                        onLogin: onLogin
                     )
                 }
             } else {
@@ -150,12 +151,20 @@ struct CardView: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             model.onEvent(event: CardUiEventSetPaymentCodeForeground(active: phase == .active))
         }
+        .onChange(of: session.pendingCardPaymentCode) { _, pending in
+            if pending, let content = activeContent {
+                consumePendingPaymentCode(for: content)
+            }
+        }
+        .onDisappear {
+            session.pendingCardPaymentCode = false
+        }
         .task {
             for await next in model.state {
                 guard !Task.isCancelled else { return }
                 uiState = next
-                if case .content = onEnum(of: next) {
-                    // Preserve modal visibility across background/foreground transitions.
+                if case .content(let content) = onEnum(of: next) {
+                    consumePendingPaymentCode(for: content)
                 } else {
                     isPaymentCodeModalOpen = false
                 }
@@ -295,6 +304,15 @@ struct CardView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: feedbackTrigger)
     }
 
+    private func consumePendingPaymentCode(for content: CardUiStateContent) {
+        guard session.pendingCardPaymentCode else { return }
+        guard !content.isRefreshing else { return }
+        session.pendingCardPaymentCode = false
+        guard !content.isFromCache && !content.isBlocked else { return }
+        isPaymentCodeModalOpen = true
+        model.onEvent(event: CardUiEventOpenPaymentCode.shared)
+    }
+
     private func isAuthExpired(_ error: DomainError) -> Bool {
         if case .authExpired = onEnum(of: error) { return true }
         return false
@@ -309,6 +327,7 @@ private struct CardContentView: View {
     let onOpenBalanceAlert: () -> Void
     let onOpenElectricityAlert: () -> Void
     let onFeedback: () -> Void
+    let onLogin: () -> Void
 
     @Namespace private var bottomActions
 
@@ -363,7 +382,8 @@ private struct CardContentView: View {
                         CardBillsPaneView(
                             content: content,
                             model: model,
-                            onFeedback: onFeedback
+                            onFeedback: onFeedback,
+                            onLogin: onLogin
                         )
                     case .electricity:
                         CardElectricityPaneView(
@@ -372,7 +392,8 @@ private struct CardContentView: View {
                             actionsDisabled: actionsDisabled,
                             onOpenRecharge: onOpenRecharge,
                             onOpenElectricityAlert: onOpenElectricityAlert,
-                            onFeedback: onFeedback
+                            onFeedback: onFeedback,
+                            onLogin: onLogin
                         )
                     }
                 }

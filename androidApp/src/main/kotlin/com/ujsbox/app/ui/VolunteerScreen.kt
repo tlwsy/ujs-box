@@ -352,10 +352,7 @@ internal fun CampusRecordError(error: DomainError, onLogin: () -> Unit, refresh:
     when (error) {
         is DomainError.AuthExpired -> CampusRecordLogin(onLogin)
         is DomainError.VpnConflict -> UjsVpnConflictStateView(error, { refresh(false) }, { refresh(true) })
-        else -> UjsErrorStateView(
-            if (error is DomainError.HttpFailure) DomainError.Unknown("服务暂时不可用，请稍后重试。") else error,
-            onRetry = { refresh(false) },
-        )
+        else -> UjsErrorStateView(error, onRetry = { refresh(false) })
     }
 }
 

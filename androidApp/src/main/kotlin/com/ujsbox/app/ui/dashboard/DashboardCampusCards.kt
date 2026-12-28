@@ -25,6 +25,8 @@ import com.ujsbox.feature.academic.CourseSlotKind
 import com.ujsbox.feature.academic.EmptyClassroomUiEvent
 import com.ujsbox.feature.academic.EmptyClassroomUiState
 import com.ujsbox.feature.academic.EmptyClassroomViewModel
+import com.ujsbox.feature.academic.ExamCountdownPresenter
+import com.ujsbox.feature.academic.ExamCountdownWidgetSnapshot
 import com.ujsbox.feature.academic.RenderedCourseItem
 import com.ujsbox.feature.academic.TodaySchedulePhase
 import com.ujsbox.feature.card.CardUiEvent
@@ -86,6 +88,8 @@ internal fun CourseOverview(
     onLongClick: (() -> Unit)? = null,
     onLogin: () -> Unit,
     onOpen: () -> Unit,
+    examSnapshot: ExamCountdownWidgetSnapshot? = null,
+    onOpenExams: () -> Unit = onOpen,
 ) {
     val data = state as? AcademicUiState.Content
     val week = data?.currentRealWeek?.let { " · 第 $it 周" }.orEmpty()
@@ -129,8 +133,41 @@ internal fun CourseOverview(
                         )
                     }
                 }
+                val nextUpcomingExam = examSnapshot?.let { ExamCountdownPresenter.nextExam(it, now) }
+                if (nextUpcomingExam != null && !(today?.isExam == true && today.phase != TodaySchedulePhase.NO_CLASS_TODAY && today.phase != TodaySchedulePhase.FINISHED)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = UjsTouchTarget.minimum)
+                            .combinedClickable(role = Role.Button, onClick = onOpenExams),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs / 2)) {
+                            DashboardCaption("下一场考试 · ${nextUpcomingExam.countdownText}")
+                            Text(
+                                text = listOfNotNull(
+                                    nextUpcomingExam.exam.courseName.takeIf { it.isNotBlank() },
+                                    nextUpcomingExam.exam.location.takeIf { it.isNotBlank() },
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(UjsSpacing.lg))
+                    }
+                }
                 if (state.needsReauth) LoginAction(onLogin)
-                else if (state.isOfflineCached) DashboardCaption(if (state.isRefreshing) "本地课表 · 正在同步" else "本地课表")
+                else if (state.isOfflineCached) {
+                    val synced = formatCacheFreshness(state.cachedAtEpochMillis)
+                    val label = listOfNotNull(
+                        if (state.isRefreshing) "离线课表 · 正在同步" else "离线课表",
+                        synced,
+                    ).joinToString(" · ")
+                    DashboardCaption(label)
+                }
                 state.inlineNotice?.takeIf { it.isNotBlank() }?.let { DashboardCaption(it) }
             }
             is AcademicUiState.Error -> DashboardIssue(state.error, onLogin) { viewModel.onEvent(AcademicUiEvent.Refresh) }
@@ -266,12 +303,12 @@ private fun LoginAction(onLogin: () -> Unit) {
 @Composable
 internal fun DashboardIssue(error: DomainError, onLogin: () -> Unit, retry: (Boolean) -> Unit) {
     if (error is DomainError.AuthExpired) {
+        DashboardCaption("校内登录已过期")
         LoginAction(onLogin)
         return
     }
     val message = when (error) {
         is DomainError.VpnConflict -> "请检查校园网、VPN 或代理设置。"
-        is DomainError.HttpFailure -> "服务暂不可用，请稍后重试。"
         else -> error.toReadableMessage()
     }
     DashboardCaption(message)
@@ -369,17 +406,33 @@ internal fun CardOverview(
     onLongClick: (() -> Unit)? = null,
     onLogin: () -> Unit,
     onOpen: () -> Unit,
+    onOpenPaymentCode: () -> Unit = onOpen,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val headline by viewModel.headline.collectAsStateWithLifecycle()
     val warning = headline.available && (headline.isLowBalance || headline.isLowElectricity)
+    val lastSyncedMillis = (state as? CardUiState.Content)?.lastSyncedEpochMillis
     DashboardCardView("校园卡", R.drawable.ic_credit_card, onOpen, warning = warning, onLongClick = onLongClick) {
         when {
             headline.available -> {
-                Text(
-                    text = headline.balanceFen?.let { "¥ ${formatYuanFromFen(it)}" } ?: "—",
-                    style = MaterialTheme.typography.headlineMedium.tabularNumbers(),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                ) {
+                    Text(
+                        text = headline.balanceFen?.let { "¥ ${formatYuanFromFen(it)}" } ?: "—",
+                        style = MaterialTheme.typography.headlineMedium.tabularNumbers(),
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = onOpenPaymentCode,
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
+                    ) {
+                        Text("付款码")
+                    }
+                }
                 val details = buildList {
                     if (headline.isLowBalance) add("余额偏低")
                     if (density == DashboardCardDensity.DETAILED || headline.isLowElectricity) {
@@ -388,7 +441,9 @@ internal fun CardOverview(
                             add("$dormLabel ${formatKwh(kwh)} kWh" + if (headline.isLowElectricity) " · 偏低" else "")
                         }
                     }
-                    if (headline.fromCache) add("本地缓存")
+                    if (headline.fromCache) {
+                        add(listOfNotNull("离线缓存", formatCacheFreshness(lastSyncedMillis)).joinToString(" · "))
+                    }
                 }.joinToString(" · ")
                 if (details.isNotEmpty()) DashboardCaption(details)
             }

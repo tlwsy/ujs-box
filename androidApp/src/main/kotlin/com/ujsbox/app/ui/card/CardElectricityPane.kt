@@ -32,6 +32,7 @@ import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
+import com.ujsbox.core.common.DomainError
 import com.ujsbox.feature.card.CardRechargeKind
 import com.ujsbox.feature.card.CardUiEvent
 import com.ujsbox.feature.card.ElectricityUiState
@@ -44,6 +45,7 @@ internal fun ElectricityTabContent(
     rechargeNotice: String?,
     onEvent: (CardUiEvent) -> Unit,
     onOpenAlertSettings: () -> Unit,
+    onLogin: () -> Unit = {},
 ) {
     val semantic = LocalUjsSemanticColors.current
     val dorm = electricity.boundDorm
@@ -214,10 +216,15 @@ internal fun ElectricityTabContent(
             }
 
             electricity.error?.let { err ->
+                val isAuth = err is DomainError.AuthExpired
                 item(key = "elec-error") {
                     UjsErrorStateView(
                         error = err,
-                        onRetry = { onEvent(CardUiEvent.RefreshElectricity) },
+                        retryLabel = if (isAuth) "重新登录" else "重试",
+                        onRetry = {
+                            if (isAuth) onLogin()
+                            else onEvent(CardUiEvent.RefreshElectricity)
+                        },
                     )
                 }
             }
