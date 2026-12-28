@@ -24,6 +24,9 @@ jobs:
     name: Shared Tests & Android Debug Build
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      # API 35 for Robolectric 4.18. Update together with the Maven Central SHA-512 below.
+      ROBOLECTRIC_SDK: 15-robolectric-14663667-2-i7
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -38,6 +41,41 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
+
+      - name: Cache Robolectric SDKs
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ env.ROBOLECTRIC_SDK }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-${{ runner.os }}-${{ env.ROBOLECTRIC_SDK }}-
+
+      - name: Prefetch and verify Robolectric SDK
+        run: |
+          path="org/robolectric/android-all-instrumented/$ROBOLECTRIC_SDK/android-all-instrumented-$ROBOLECTRIC_SDK.jar"
+          jar="$HOME/.m2/repository/$path"
+          sha512="e2eaa7eb7ddc939e24b3d34205cb727469e979d4228a2b16a28436f8f62605a15991b701b202e5b3dfc36a6a9b4d19538d4f37a0b92275d9eccf380561df8145"
+          if [[ -f "$jar" ]]; then
+            echo "$sha512  $jar" | sha512sum --check
+            exit $?
+          fi
+
+          mkdir -p "$(dirname "$jar")"
+          trap 'rm -f "$jar.tmp"' EXIT
+          for repo in \
+            https://maven-central.storage-download.googleapis.com/maven2 \
+            https://repo.maven.apache.org/maven2 \
+            https://maven.aliyun.com/repository/central
+          do
+            curl -fsSL --connect-timeout 10 --max-time 120 --retry 2 --retry-delay 2 --retry-max-time 120 \
+              "$repo/$path" -o "$jar.tmp" || continue
+            [[ -s "$jar.tmp" ]] || continue
+            echo "$sha512  $jar.tmp" | sha512sum --check || continue
+            mv "$jar.tmp" "$jar"
+            exit 0
+          done
+          echo "::error::Failed to download and verify Robolectric SDK $ROBOLECTRIC_SDK"
+          exit 1
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x gradlew
