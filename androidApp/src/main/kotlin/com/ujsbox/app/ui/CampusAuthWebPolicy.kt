@@ -20,7 +20,15 @@ private val webVpnCasDirPathRegex = Regex(
 )
 private val allowedStaticSubresourceDests = setOf("script", "style", "image", "font")
 private val webVpnStaticAssetRegex = Regex(
-    """^https://webvpn\.ujs\.edu\.cn/wengine-vpn/(?:[^\s?#]*)(?:\?[^\s#]*)?$""",
+    """^https://webvpn\.ujs\.edu\.cn/wengine-vpn/(?:[^\s?#]+)\.(?:js|css|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot|otf)(?:\?[^\s#]*)?$""",
+    RegexOption.IGNORE_CASE,
+)
+private val webVpnCookieBridgeRegex = Regex(
+    """^https://webvpn\.ujs\.edu\.cn/wengine-vpn/cookie\?[^\s#]+$""",
+    RegexOption.IGNORE_CASE,
+)
+private val campusHostParamRegex = Regex(
+    """^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ujs\.edu\.cn$""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -81,6 +89,50 @@ internal fun sanitizeLandingUrl(
     fallbackLoginUrl
 }
 
+private val cookieBridgeMethods = mapOf("get" to "GET", "set" to "POST")
+private val allowedBridgeSchemes = setOf("http", "https")
+
+private fun isAllowedWebVpnCookieBridge(
+    url: String,
+    method: String?,
+    dest: String?,
+): Boolean {
+    if ((dest != null && dest != "empty") || !webVpnCookieBridgeRegex.matches(url)) return false
+    val entries = url.substringAfter('?', "")
+        .split('&')
+        .mapNotNull { pair ->
+            val eq = pair.indexOf('=')
+            if (eq > 0) pair.substring(0, eq).lowercase() to pair.substring(eq + 1) else null
+        }
+    val params = entries.toMap()
+    val expectedHttpMethod = cookieBridgeMethods[params["method"]?.lowercase()]
+    val host = params["host"]?.lowercase().orEmpty()
+    val scheme = params["scheme"]?.lowercase()
+    return params.size == entries.size &&
+        expectedHttpMethod != null &&
+        method.equals(expectedHttpMethod, ignoreCase = true) &&
+        campusHostParamRegex.matches(host) &&
+        (scheme == null || scheme in allowedBridgeSchemes)
+}
+
+internal fun isAllowedWebVpnGatewaySubresource(
+    url: String,
+    method: String?,
+    isForMainFrame: Boolean,
+    secFetchDest: String?,
+    viaWebVpn: Boolean,
+): Boolean {
+    val subresourceOnVpn = !isForMainFrame && viaWebVpn
+    val encodedPath = url.substringBefore('?').removePrefix("https://webvpn.ujs.edu.cn")
+    val safeUrl = url.none { it.isWhitespace() || it.isISOControl() } && !hasUnsafeStaticGatewayPath(encodedPath)
+    if (!subresourceOnVpn || !safeUrl) return false
+    val dest = secFetchDest?.lowercase()
+    val allowedStatic = method.equals("GET", ignoreCase = true) &&
+        (dest == null || dest in allowedStaticSubresourceDests) &&
+        webVpnStaticAssetRegex.matches(url)
+    return allowedStatic || isAllowedWebVpnCookieBridge(url, method, dest)
+}
+
 internal fun shouldBlockCampusWebLoginRequest(
     url: String,
     method: String?,
@@ -92,21 +144,27 @@ internal fun shouldBlockCampusWebLoginRequest(
     if (campusSessionClient.isAllowedWebLoginUrl(url, viaWebVpn)) {
         return false
     }
-    if (!isForMainFrame &&
-        method.equals("GET", ignoreCase = true) &&
-        secFetchDest?.lowercase() in allowedStaticSubresourceDests
+    if (isAllowedWebVpnGatewaySubresource(
+            url = url,
+            method = method,
+            isForMainFrame = isForMainFrame,
+            secFetchDest = secFetchDest,
+            viaWebVpn = viaWebVpn,
+        )
     ) {
-        val encodedPath = url.substringBefore('?').removePrefix("https://webvpn.ujs.edu.cn")
-        val allowedStaticGatewayAsset = viaWebVpn &&
-            webVpnStaticAssetRegex.matches(url) &&
-            url.none { it.isWhitespace() || it.isISOControl() } &&
-            !hasUnsafeStaticGatewayPath(encodedPath)
-        if (allowedStaticGatewayAsset) {
-            return false
-        }
+        return false
     }
     return true
 }
+
+private val webVpnGatewayLandingUrls = setOf(
+    WEBVPN_GATEWAY_ROOT_URL,
+    "https://webvpn.ujs.edu.cn/m/portal",
+    "https://webvpn.ujs.edu.cn/m/portal/",
+    "https://webvpn.ujs.edu.cn/portal",
+    "https://webvpn.ujs.edu.cn/portal/",
+    "https://webvpn.ujs.edu.cn/wengine-vpn-token-login",
+)
 
 internal fun shouldAutoSubmitWebLogin(
     landedUrl: String,
@@ -116,7 +174,7 @@ internal fun shouldAutoSubmitWebLogin(
 ): Boolean {
     if (!campusSessionClient.isAllowedWebLoginUrl(landedUrl, viaWebVpn)) return false
     return if (viaWebVpn) {
-        landedUrl == WEBVPN_GATEWAY_ROOT_URL &&
+        landedUrl.substringBefore('#').substringBefore('?') in webVpnGatewayLandingUrls &&
             cookies.any {
                 it.domain == "webvpn.ujs.edu.cn" &&
                     it.path == "/" &&

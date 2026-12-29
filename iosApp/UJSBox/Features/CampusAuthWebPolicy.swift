@@ -49,7 +49,15 @@ enum CampusAuthWebPolicy {
             return false
         }
         if viaWebVpn {
-            guard landedUrl == webVpnGatewayRootUrl else { return false }
+            let withoutFragment = landedUrl.components(separatedBy: "#").first ?? landedUrl
+            let base = withoutFragment.components(separatedBy: "?").first ?? withoutFragment
+            let onGatewayLanding = base == webVpnGatewayRootUrl ||
+                base == "https://webvpn.ujs.edu.cn/m/portal" ||
+                base == "https://webvpn.ujs.edu.cn/m/portal/" ||
+                base == "https://webvpn.ujs.edu.cn/portal" ||
+                base == "https://webvpn.ujs.edu.cn/portal/" ||
+                base == "https://webvpn.ujs.edu.cn/wengine-vpn-token-login"
+            guard onGatewayLanding else { return false }
             return syncedCookies.contains {
                 $0.domain == "webvpn.ujs.edu.cn" &&
                     $0.path == "/" &&
@@ -75,6 +83,55 @@ enum CampusAuthWebPolicy {
             return nil
         }
         return activeUrl
+    }
+
+    static func frameKind(for navigationAction: WKNavigationAction) -> WebLoginFrameKind {
+        guard let targetFrame = navigationAction.targetFrame else {
+            return .newWindow
+        }
+        return targetFrame.isMainFrame ? .mainFrame : .subFrame
+    }
+
+    static func isIgnorableNoopScriptUrl(_ url: String) -> Bool {
+        let lower = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "javascript:" ||
+            lower == "javascript:;" ||
+            lower == "javascript:void(0)" ||
+            lower == "javascript:void(0);"
+    }
+
+    static func shouldRedirectNewWindowToMainFrame(
+        url: String,
+        method: String?,
+        viaWebVpn: Bool,
+        campusSessionClient: CampusSessionClient
+    ) -> Bool {
+        let normalizedMethod = (method ?? "GET").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard normalizedMethod == "GET" || normalizedMethod == "HEAD" else {
+            return false
+        }
+        return campusSessionClient.isAllowedWebLoginUrl(url: url, viaWebVpn: viaWebVpn)
+    }
+
+    static func nextNavigationPhase(
+        current: WebLoginNavigationPhase,
+        url: String?,
+        method: String?,
+        frameKind: WebLoginFrameKind,
+        isFinishedLoad: Bool
+    ) -> WebLoginNavigationPhase {
+        let normalizedMethod = (method ?? "GET").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let lower = url?.lowercased() ?? ""
+        if frameKind == .mainFrame && normalizedMethod == "POST" {
+            return .submitLogin
+        }
+        if frameKind == .mainFrame && current == .submitLogin && normalizedMethod == "GET" {
+            return .postLoginCallback
+        }
+        if isFinishedLoad && frameKind == .mainFrame && current == .openPage && lower.contains("/cas/login") {
+            return .sliderCaptcha
+        }
+        return current
     }
 
     @MainActor

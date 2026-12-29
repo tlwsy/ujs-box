@@ -89,6 +89,30 @@ class CampusAuthWebPolicyTest {
         val ordinary = ticket.copy(name = "show_vpn", value = "1")
 
         assertTrue(shouldAutoSubmitWebLogin(WEBVPN_GATEWAY_ROOT_URL, viaWebVpn = true, cookies = listOf(ticket), campusSessionClient = client))
+        assertTrue(
+            shouldAutoSubmitWebLogin(
+                "https://webvpn.ujs.edu.cn/m/portal",
+                viaWebVpn = true,
+                cookies = listOf(ticket),
+                campusSessionClient = client,
+            ),
+        )
+        assertTrue(
+            shouldAutoSubmitWebLogin(
+                "https://webvpn.ujs.edu.cn/wengine-vpn-token-login?token=11111111-2222-3333-4444-555555555555",
+                viaWebVpn = true,
+                cookies = listOf(ticket),
+                campusSessionClient = client,
+            ),
+        )
+        assertFalse(
+            shouldAutoSubmitWebLogin(
+                "https://webvpn.ujs.edu.cn/wengine-vpn-token-login",
+                viaWebVpn = true,
+                cookies = listOf(ticket),
+                campusSessionClient = client,
+            ),
+        )
         assertFalse(shouldAutoSubmitWebLogin(WEBVPN_GATEWAY_ROOT_URL, viaWebVpn = true, cookies = listOf(wrongCase), campusSessionClient = client))
         assertFalse(shouldAutoSubmitWebLogin(WEBVPN_GATEWAY_ROOT_URL, viaWebVpn = true, cookies = listOf(wrongPath), campusSessionClient = client))
         assertFalse(shouldAutoSubmitWebLogin(WEBVPN_GATEWAY_ROOT_URL, viaWebVpn = true, cookies = listOf(blankValue), campusSessionClient = client))
@@ -111,18 +135,93 @@ class CampusAuthWebPolicyTest {
         assertFalse(shouldBlockCampusWebLoginRequest(rewrittenCas, "POST", true, "document", true, client))
         assertFalse(shouldBlockCampusWebLoginRequest(rewrittenCas, "GET", false, null, true, client))
         assertFalse(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/js/main.js?ver=1", "GET", false, "script", true, client))
+        assertFalse(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/js/main.js?ver=20211207", "GET", false, null, true, client))
         assertFalse(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/js/css/login.css", "GET", false, "style", true, client))
+        assertFalse(
+            shouldBlockCampusWebLoginRequest(
+                "https://webvpn.ujs.edu.cn/wengine-vpn/cookie?method=get&host=pass.ujs.edu.cn&scheme=https&path=/cas/login&vpn_timestamp=1700000000000",
+                "GET",
+                false,
+                null,
+                true,
+                client,
+            ),
+        )
+        assertFalse(
+            shouldBlockCampusWebLoginRequest(
+                "https://webvpn.ujs.edu.cn/wengine-vpn/cookie?method=set&host=pass.ujs.edu.cn&scheme=https&path=/cas/login&ck_data=LOCALE%3Dzh_CN",
+                "POST",
+                false,
+                "empty",
+                true,
+                client,
+            ),
+        )
 
-        // Missing or unknown Sec-Fetch-Dest on non-allowed URLs must fail closed
+        // Missing or unknown Sec-Fetch-Dest on non-allowed URLs and unsafe /wengine-vpn paths must fail closed
         assertTrue(shouldBlockCampusWebLoginRequest("https://graph.qq.com/frame", "GET", false, null, true, client))
         assertTrue(shouldBlockCampusWebLoginRequest("https://graph.qq.com/script.js", "GET", false, "script", true, client))
         assertTrue(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/arbitrary", "GET", false, null, true, client))
-        assertTrue(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/js/main.js", "GET", false, null, true, client))
+        assertTrue(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/arbitrary", "GET", false, null, true, client))
+        assertTrue(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/js/main.js", "GET", false, "document", true, client))
+        assertTrue(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/js/main.js", "GET", false, "iframe", true, client))
+        assertTrue(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/js/main.js", "GET", true, null, true, client))
+        assertTrue(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/js/main.js", "POST", false, "script", true, client))
         assertTrue(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/../login", "GET", false, "script", true, client))
         assertTrue(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/.%2e/login", "GET", false, "script", true, client))
         assertTrue(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/%2e./login", "GET", false, "script", true, client))
         assertTrue(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/%2E/main.js", "GET", false, "script", true, client))
         assertTrue(shouldBlockCampusWebLoginRequest("https://webvpn.ujs.edu.cn/wengine-vpn/js/main.js", "GET", false, "script", false, client))
+        assertTrue(
+            shouldBlockCampusWebLoginRequest(
+                "https://webvpn.ujs.edu.cn/wengine-vpn/cookie?method=get&host=graph.qq.com&scheme=https&path=/",
+                "GET",
+                false,
+                null,
+                true,
+                client,
+            ),
+        )
+        assertTrue(
+            shouldBlockCampusWebLoginRequest(
+                "https://webvpn.ujs.edu.cn/wengine-vpn/cookie?method=set&host=pass.ujs.edu.cn&scheme=https&path=/cas/login",
+                "GET",
+                false,
+                null,
+                true,
+                client,
+            ),
+        )
+        assertTrue(
+            shouldBlockCampusWebLoginRequest(
+                "https://webvpn.ujs.edu.cn/wengine-vpn/cookie?method=get&host=pass.ujs.edu.cn&scheme=https&path=/cas/login",
+                "GET",
+                true,
+                "document",
+                true,
+                client,
+            ),
+        )
+        assertTrue(
+            shouldBlockCampusWebLoginRequest(
+                "https://webvpn.ujs.edu.cn/wengine-vpn/cookie?method=get&host=pass.ujs.edu.cn&scheme=https&path=/cas/login",
+                "GET",
+                false,
+                "script",
+                true,
+                client,
+            ),
+        )
+        assertTrue(
+            shouldBlockCampusWebLoginRequest(
+                "https://webvpn.ujs.edu.cn/wengine-vpn/cookie?method=get&host=pass.ujs.edu.cn&scheme=https&path=/cas/login",
+                "GET",
+                false,
+                null,
+                false,
+                client,
+            ),
+        )
         assertTrue(shouldBlockCampusWebLoginRequest("https://graph.qq.com/oauth2.0/authorize", "GET", true, "document", true, client))
         assertTrue(shouldBlockCampusWebLoginRequest("https://graph.qq.com/submit", "POST", true, "document", true, client))
         assertTrue(shouldBlockCampusWebLoginRequest("https://graph.qq.com/api", "POST", false, "empty", true, client))

@@ -40,6 +40,7 @@ import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.UjsVpnConflictStateView
 import com.ujsbox.app.design.tabularNumbers
+import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.schoolauth.CampusAuthUiEvent
 import com.ujsbox.schoolauth.CampusAuthUiState
 import com.ujsbox.schoolauth.CampusAuthViewModel
@@ -51,6 +52,7 @@ fun CampusAuthSheet(
     viewModel: CampusAuthViewModel,
     campusSessionClient: CampusSessionClient,
     modifier: Modifier = Modifier,
+    diagnostics: DiagnosticLogStore? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var webDialogDismissed by remember(state) { mutableStateOf(false) }
@@ -244,6 +246,7 @@ fun CampusAuthSheet(
                         CampusInteractiveWebLoginDialog(
                             challenge = current,
                             campusSessionClient = campusSessionClient,
+                            diagnostics = diagnostics,
                             submitGate = webSubmitGate,
                             onComplete = { landingUrl, capturedCookies ->
                                 if (!webSubmitGate.cancelled) {

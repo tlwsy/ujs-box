@@ -73,11 +73,6 @@ private suspend fun CookieManager.setPortalCookie(url: String, header: String): 
 
 private val portalCookieName = Regex("""[!#$%&'*+.^_`|~0-9a-zA-Z-]+""")
 private val portalCookieHost = Regex("""(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ujs\.edu\.cn""")
-private val portalAllowedStaticSubresourceDests = setOf("script", "style", "image", "font")
-private val portalWebVpnStaticAssetRegex = Regex(
-    """^https://webvpn\.ujs\.edu\.cn/wengine-vpn/(?:[^\s?#]*)(?:\?[^\s#]*)?$""",
-    RegexOption.IGNORE_CASE,
-)
 
 internal fun isAllowedPortalUrl(
     url: String,
@@ -104,17 +99,15 @@ internal fun shouldBlockPortalWebRequest(
 ): Boolean {
     if (url == "about:blank") return false
     if (isAllowedPortalUrl(url, viaWebVpn, campusSessionClient)) return false
-    if (!isForMainFrame &&
-        viaWebVpn &&
-        method.equals("GET", ignoreCase = true) &&
-        secFetchDest?.lowercase() in portalAllowedStaticSubresourceDests &&
-        portalWebVpnStaticAssetRegex.matches(url) &&
-        url.none { it.isWhitespace() || it.isISOControl() }
+    if (isAllowedWebVpnGatewaySubresource(
+            url = url,
+            method = method,
+            isForMainFrame = isForMainFrame,
+            secFetchDest = secFetchDest,
+            viaWebVpn = viaWebVpn,
+        )
     ) {
-        val encodedPath = url.substringBefore('?').removePrefix("https://webvpn.ujs.edu.cn")
-        if (!hasUnsafeStaticGatewayPath(encodedPath)) {
-            return false
-        }
+        return false
     }
     return true
 }

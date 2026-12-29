@@ -95,6 +95,7 @@ struct CampusAuthSheetView: View {
             CampusInteractiveWebLoginSheet(
                 challenge: item.challenge,
                 campusSessionClient: session.container.campusSessionClient,
+                diagnosticLogStore: session.container.diagnosticLogStore,
                 onComplete: { landingUrl, capturedCookies in
                     activeWebLogin = nil
                     session.campusAuthViewModel.onEvent(

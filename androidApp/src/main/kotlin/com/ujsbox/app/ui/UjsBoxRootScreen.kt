@@ -249,6 +249,7 @@ internal fun UjsBoxRootScreen(
             CampusAuthSheet(
                 viewModel = campusAuthViewModel,
                 campusSessionClient = models.campusSessionClient,
+                diagnostics = models.diagnosticLogStore,
             )
         }
     }

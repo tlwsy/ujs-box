@@ -60,9 +60,13 @@ import com.ujsbox.app.design.UjsLoadingSkeleton
 import com.ujsbox.app.design.UjsRadius
 import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
+import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.schoolauth.CampusAuthUiState
 import com.ujsbox.schoolauth.CampusSessionClient
+import com.ujsbox.schoolauth.CampusWebLoginDiagnostics
 import com.ujsbox.schoolauth.SyncedWebCookie
+import com.ujsbox.schoolauth.WebLoginFrameKind
+import com.ujsbox.schoolauth.WebLoginNavigationPhase
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -72,6 +76,7 @@ internal fun CampusInteractiveWebLoginDialog(
     campusSessionClient: CampusSessionClient,
     onComplete: (String, List<SyncedWebCookie>) -> Unit,
     onCancel: () -> Unit,
+    diagnostics: DiagnosticLogStore? = null,
     submitGate: CampusAuthWebSubmitGate = remember(challenge.loginUrl, challenge.viaWebVpn) {
         CampusAuthWebSubmitGate()
     },
@@ -86,6 +91,7 @@ internal fun CampusInteractiveWebLoginDialog(
     var blockedNotice by remember(challengeKey) {
         mutableStateOf(if (webSession == null) "独立认证容器初始化失败，请关闭后重试" else null)
     }
+    var blockedDetail by remember(challengeKey) { mutableStateOf<String?>(null) }
     var sessionEnded by remember(challengeKey) { mutableStateOf(false) }
     var hostedWebView by remember(challengeKey) { mutableStateOf<WebView?>(null) }
     val activeWebViewRef = remember(challengeKey) { AtomicReference<WebView?>(null) }
@@ -144,6 +150,7 @@ internal fun CampusInteractiveWebLoginDialog(
         sessionTerminated = true
         cookiesCleared = false
         blockedNotice = if (webSession != null) pendingReason else completedReason
+        blockedDetail = null
         validatedWebVpnCasPaths.clear()
 
         val activeView = activeWebViewRef.getAndSet(null)
@@ -338,11 +345,21 @@ internal fun CampusInteractiveWebLoginDialog(
                     contentColor = semantic.onWarningContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = notice,
-                        style = MaterialTheme.typography.bodySmall,
+                    Column(
                         modifier = Modifier.padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.sm),
-                    )
+                    ) {
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        blockedDetail?.let { detail ->
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = semantic.onWarningContainer.copy(alpha = 0.85f),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -399,11 +416,15 @@ internal fun CampusInteractiveWebLoginDialog(
                                 viaWebVpn = challenge.viaWebVpn,
                                 loginUrl = challenge.loginUrl,
                                 campusSessionClient = campusSessionClient,
+                                diagnostics = diagnostics,
                                 webSession = webSession,
                                 submitGate = submitGate,
                                 activeWebViewRef = activeWebViewRef,
                                 sessionActive = sessionActive,
-                                onNotice = { blockedNotice = it },
+                                onNotice = { notice, detail ->
+                                    blockedNotice = notice
+                                    blockedDetail = detail
+                                },
                                 onRecordWebVpnCasPath = ::recordWebVpnCasPath,
                                 snapshotValidatedCasPaths = { validatedWebVpnCasPaths.toSet() },
                                 onAutoComplete = { landedUrl, cookies ->
@@ -448,6 +469,7 @@ internal fun CampusInteractiveWebLoginDialog(
                             webView.tag = challengeKey
                             if (campusSessionClient.isAllowedWebLoginUrl(challenge.loginUrl, challenge.viaWebVpn)) {
                                 blockedNotice = null
+                                blockedDetail = null
                                 recordWebVpnCasPath(challenge.loginUrl)
                                 webView.loadUrl(challenge.loginUrl)
                             } else {
@@ -509,14 +531,51 @@ internal fun createCampusAuthWebViewClient(
     submitGate: CampusAuthWebSubmitGate,
     activeWebViewRef: AtomicReference<WebView?>,
     sessionActive: AtomicBoolean,
-    onNotice: (String?) -> Unit,
+    onNotice: (String?, String?) -> Unit,
     onRecordWebVpnCasPath: (String) -> Unit,
     snapshotValidatedCasPaths: () -> Set<String>,
     onAutoComplete: (String, List<SyncedWebCookie>) -> Unit,
     onSslFailure: (WebView) -> Unit,
     onRenderGoneActive: (WebView) -> Unit,
     onRenderGoneStale: (WebView) -> Unit,
+    diagnostics: DiagnosticLogStore? = null,
 ): WebViewClient = object : WebViewClient() {
+    private val currentPhase = AtomicReference(WebLoginNavigationPhase.OPEN_PAGE)
+
+    private fun advancePhaseForRequest(url: String, method: String?, isMainFrame: Boolean) {
+        val lower = url.lowercase()
+        when {
+            lower.contains("slidercaptcha") || lower.contains("needcaptcha") || lower.contains("verifyslider") -> {
+                currentPhase.set(WebLoginNavigationPhase.SLIDER_CAPTCHA)
+            }
+            isMainFrame && method.equals("POST", ignoreCase = true) -> {
+                currentPhase.set(WebLoginNavigationPhase.SUBMIT_LOGIN)
+            }
+            isMainFrame && currentPhase.get() == WebLoginNavigationPhase.SUBMIT_LOGIN &&
+                method.equals("GET", ignoreCase = true) -> {
+                currentPhase.set(WebLoginNavigationPhase.POST_LOGIN_CALLBACK)
+            }
+        }
+    }
+
+    private fun recordBlocked(
+        url: String?,
+        method: String?,
+        frameKind: WebLoginFrameKind,
+        callbackSource: String,
+    ) {
+        CampusWebLoginDiagnostics.recordBlockedNavigation(
+            diagnostics = diagnostics,
+            platform = "Android",
+            viaWebVpn = viaWebVpn,
+            frameKind = frameKind,
+            method = method,
+            phase = currentPhase.get(),
+            rawUrl = url,
+            callbackSource = callbackSource,
+        )
+    }
+
     private fun isCurrentActive(view: WebView?): Boolean =
         view != null &&
             view === currentView &&
@@ -530,15 +589,40 @@ internal fun createCampusAuthWebViewClient(
         if (!isCurrentActive(view)) return true
         val candidate = request?.url?.toString().orEmpty()
         val isMainFrame = request?.isForMainFrame != false
+        advancePhaseForRequest(candidate, request?.method, isMainFrame)
+        val unwrapped = if (isMainFrame && request?.method.equals("GET", ignoreCase = true)) {
+            campusSessionClient.unwrapWebVpnLoginCallbackUrl(candidate, viaWebVpn)
+        } else {
+            null
+        }
+        if (unwrapped != null) {
+            onNotice(null, null)
+            view?.loadUrl(unwrapped)
+            return true
+        }
         val valid = campusSessionClient.isAllowedWebLoginUrl(candidate, viaWebVpn)
         if (!valid) {
+            recordBlocked(
+                url = candidate,
+                method = request?.method,
+                frameKind = if (isMainFrame) WebLoginFrameKind.MAIN_FRAME else WebLoginFrameKind.SUB_FRAME,
+                callbackSource = "override",
+            )
             if (isMainFrame) {
-                onNotice("已拦截非校内目标链接，仅允许校内官方认证与受控校园域名")
+                onNotice(
+                    CampusWebLoginDiagnostics.blockedUserNotice(candidate),
+                    CampusWebLoginDiagnostics.formatBlockedBannerDetail(
+                        frameKind = WebLoginFrameKind.MAIN_FRAME,
+                        method = request?.method,
+                        phase = currentPhase.get(),
+                        rawUrl = candidate,
+                    ),
+                )
             }
             return true
         }
         if (isMainFrame) {
-            onNotice(null)
+            onNotice(null, null)
             onRecordWebVpnCasPath(candidate)
         }
         return false
@@ -553,6 +637,21 @@ internal fun createCampusAuthWebViewClient(
         }
         val candidate = request?.url?.toString().orEmpty()
         val isMainFrame = request?.isForMainFrame == true
+        advancePhaseForRequest(candidate, request?.method, isMainFrame)
+        val unwrapped = if (isMainFrame && request.method.equals("GET", ignoreCase = true)) {
+            campusSessionClient.unwrapWebVpnLoginCallbackUrl(candidate, viaWebVpn)
+        } else {
+            null
+        }
+        if (unwrapped != null) {
+            view?.post {
+                if (isCurrentActive(view)) {
+                    onNotice(null, null)
+                    view.loadUrl(unwrapped)
+                }
+            }
+            return blockedCampusWebResponse()
+        }
         val secFetchDest = request?.requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
             ?.value
@@ -565,10 +664,22 @@ internal fun createCampusAuthWebViewClient(
             campusSessionClient = campusSessionClient,
         )
         if (!blocked) return null
+        recordBlocked(
+            url = candidate,
+            method = request?.method,
+            frameKind = if (isMainFrame) WebLoginFrameKind.MAIN_FRAME else WebLoginFrameKind.SUB_FRAME,
+            callbackSource = "intercept",
+        )
         if (isMainFrame) {
+            val detail = CampusWebLoginDiagnostics.formatBlockedBannerDetail(
+                frameKind = WebLoginFrameKind.MAIN_FRAME,
+                method = request.method,
+                phase = currentPhase.get(),
+                rawUrl = candidate,
+            )
             view?.post {
                 if (isCurrentActive(view)) {
-                    onNotice("已拦截非校内目标链接，仅允许校内官方认证与受控校园域名")
+                    onNotice(CampusWebLoginDiagnostics.blockedUserNotice(candidate), detail)
                     view.stopLoading()
                 }
             }
@@ -581,7 +692,21 @@ internal fun createCampusAuthWebViewClient(
         val startedUrl = url?.trim().orEmpty()
         if (startedUrl.isBlank() || startedUrl == "about:blank") return
         if (!campusSessionClient.isAllowedWebLoginUrl(startedUrl, viaWebVpn)) {
-            onNotice("已拦截非校内目标链接，仅允许校内官方认证与受控校园域名")
+            recordBlocked(
+                url = startedUrl,
+                method = "GET",
+                frameKind = WebLoginFrameKind.MAIN_FRAME,
+                callbackSource = "started",
+            )
+            onNotice(
+                CampusWebLoginDiagnostics.blockedUserNotice(startedUrl),
+                CampusWebLoginDiagnostics.formatBlockedBannerDetail(
+                    frameKind = WebLoginFrameKind.MAIN_FRAME,
+                    method = "GET",
+                    phase = currentPhase.get(),
+                    rawUrl = startedUrl,
+                ),
+            )
             view?.stopLoading()
             return
         }
@@ -594,10 +719,29 @@ internal fun createCampusAuthWebViewClient(
         if (finishedUrl.isBlank()) return
         if (!campusSessionClient.isAllowedWebLoginUrl(finishedUrl, viaWebVpn)) {
             if (finishedUrl != "about:blank") {
-                onNotice("已拦截非校内目标链接，仅允许校内官方认证与受控校园域名")
+                recordBlocked(
+                    url = finishedUrl,
+                    method = "GET",
+                    frameKind = WebLoginFrameKind.MAIN_FRAME,
+                    callbackSource = "finished",
+                )
+                onNotice(
+                    CampusWebLoginDiagnostics.blockedUserNotice(finishedUrl),
+                    CampusWebLoginDiagnostics.formatBlockedBannerDetail(
+                        frameKind = WebLoginFrameKind.MAIN_FRAME,
+                        method = "GET",
+                        phase = currentPhase.get(),
+                        rawUrl = finishedUrl,
+                    ),
+                )
                 view?.stopLoading()
             }
             return
+        }
+        if (finishedUrl.contains("/cas/login", ignoreCase = true) &&
+            currentPhase.get() == WebLoginNavigationPhase.OPEN_PAGE
+        ) {
+            currentPhase.set(WebLoginNavigationPhase.SLIDER_CAPTCHA)
         }
         onRecordWebVpnCasPath(finishedUrl)
         if (submitGate.closed || submitGate.submitBlocked) return

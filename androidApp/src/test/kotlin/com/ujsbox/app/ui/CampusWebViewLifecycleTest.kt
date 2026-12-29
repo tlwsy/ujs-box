@@ -187,7 +187,7 @@ class CampusWebViewLifecycleTest {
             submitGate = submitGate,
             activeWebViewRef = activeRef,
             sessionActive = sessionActive,
-            onNotice = {},
+            onNotice = { _, _ -> },
             onRecordWebVpnCasPath = {},
             snapshotValidatedCasPaths = { emptySet() },
             onAutoComplete = { _, _ -> },

@@ -1,5 +1,6 @@
 package com.ujsbox.schoolauth
 
+import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.core.common.DomainError
 import com.ujsbox.core.network.*
 import com.ujsbox.core.storage.*
@@ -210,17 +211,63 @@ class CampusLoginTest {
                 assertFalse(client.isAllowedWebLoginUrl(direct, true))
                 assertTrue(client.isAllowedWebLoginUrl(wrd.rewrite(direct), true))
             }
-            for (candidate in listOf("$gateway/", "$gateway/login", gatewayEntry, "$gatewayEntry&ticket=ST-1")) {
+            for (candidate in listOf(
+                "$gateway/",
+                "$gateway/#/home",
+                "$gateway/m/portal",
+                "$gateway/m/portal/",
+                "$gateway/portal",
+                "$gateway/login",
+                gatewayEntry,
+                "$gatewayEntry&ticket=ST-1",
+                "$gateway/login?ticket=ST-1&cas_login=true",
+                "$gateway/wengine-vpn-token-login?token=11111111-2222-3333-4444-555555555555",
+                "$gateway/wengine-vpn-token-login?token=eyJ0eXAiOiJKV1Qi.abc_123-xyz",
+                "$gateway:443/wengine-vpn-token-login?token=abc_123&",
+            )) {
                 assertTrue(client.isAllowedWebLoginUrl(candidate, true))
                 assertFalse(client.isAllowedWebLoginUrl(candidate, false))
+                assertNull(client.unwrapWebVpnLoginCallbackUrl(candidate, true))
                 assertFailsWith<IllegalArgumentException> { client.resolveTargetUrl(candidate) }
                 assertFailsWith<IllegalArgumentException> { client.get(candidate) }
                 f.repo.completeWebLogin("", false, false, candidate, listOf(gatewayCookie))
                 assertIs<DomainError.ParseFailure>(assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error)
             }
+            val encGateway = "77726476706e69737468656265737421e7f2438a373e2645741bc7a99c406d3610"
+            for (directCallback in listOf(
+                "$gatewayEntry&ticket=ST-1",
+                "$gateway/login?ticket=ST-1&cas_login=true",
+                "$gateway/wengine-vpn-token-login?token=11111111-2222-3333-4444-555555555555",
+            )) {
+                val wrappedCallback = "$gateway/https/$encGateway${directCallback.removePrefix(gateway)}"
+                assertTrue(client.isAllowedWebLoginUrl(wrappedCallback, true))
+                assertFalse(client.isAllowedWebLoginUrl(wrappedCallback, false))
+                assertEquals(directCallback, client.unwrapWebVpnLoginCallbackUrl(wrappedCallback, true))
+                assertNull(client.unwrapWebVpnLoginCallbackUrl(wrappedCallback, false))
+                assertFailsWith<IllegalArgumentException> { client.resolveTargetUrl(wrappedCallback) }
+                assertFailsWith<IllegalArgumentException> { client.get(wrappedCallback) }
+            }
+            for (invalidWrapped in listOf(
+                "$gateway/https/$encGateway/",
+                "$gateway/https/$encGateway/login",
+                "$gateway/https/$encGateway/login?cas_login=true",
+                "$gateway/https/$encGateway/login?cas_login=true&ticket=",
+                "$gateway/https/$encGateway/login?cas_login=true&ticket=ST-1&ticket=ST-2",
+                "$gateway/https/$encGateway/login?redirect=https://graph.qq.com/",
+                "$gateway/https/$encGateway/arbitrary",
+                "$gateway/https/$encGateway/..%2flogin?cas_login=true&ticket=ST-1",
+            )) {
+                assertFalse(client.isAllowedWebLoginUrl(invalidWrapped, true), invalidWrapped)
+                assertNull(client.unwrapWebVpnLoginCallbackUrl(invalidWrapped, true), invalidWrapped)
+            }
             for (invalid in listOf("http://webvpn.ujs.edu.cn/login", "https://graph.qq.com/", "javascript:alert(1)",
                 "about:blank", "$gateway/..%2flogin", "$gateway/arbitrary", "$gateway:444/login", "$gateway@other.invalid/login",
                 "$gateway/login/", "$gateway/login#fragment", "$gateway/login?redirect=https://graph.qq.com/",
+                "$gateway/wengine-vpn-auth-login?token=abc",
+                "$gateway/wengine-vpn-token-login", "$gateway/wengine-vpn-token-login?token=",
+                "$gateway/wengine-vpn-token-login?token=a&token=b",
+                "$gateway/wengine-vpn-token-login?token=abc&redirect=https://graph.qq.com/",
+                "$gateway/wengine-vpn-token-login?token=abc%0a", "$gateway/wengine-vpn-token-login?token=abc#frag",
                 "$gatewayEntry&ticket=", "$gatewayEntry&ticket=ST-1&ticket=ST-2", "$gatewayEntry&ticket=ST-1%0a",
                 wrd.rewrite("https://graph.qq.com/"), wrd.rewrite("$url/..%2flogin"), "$gateway/https/bad/cas/login")) {
                 for (vpn in listOf(false, true)) assertFalse(client.isAllowedWebLoginUrl(invalid, vpn), invalid)
@@ -229,6 +276,73 @@ class CampusLoginTest {
             }
             assertTrue(f.cookies.get(Url(gateway)).isEmpty())
         }
+    }
+
+    @Test fun blockedWebLoginDiagnosticsSanitizeSecretsAndClassifyCombinedLogin() {
+        val wrd = WrdWebVpnUrlRewriter()
+        val store = DiagnosticLogStore()
+        val secretTicket = "ST-secret-fixture-99887766"
+        val secretUser = "2026998877"
+        val secretPwd = "FixtureSecretPass99"
+
+        val gatewayBlocked = "https://webvpn.ujs.edu.cn/portal/step;jsessionid=SECRET_SESS_01" +
+            "?cas_login=true&ticket=$secretTicket&username=$secretUser&password=$secretPwd&ticket=ST-dup"
+        val line = CampusWebLoginDiagnostics.recordBlockedNavigation(
+            diagnostics = store,
+            platform = "iOS",
+            viaWebVpn = true,
+            frameKind = WebLoginFrameKind.MAIN_FRAME,
+            method = "GET",
+            phase = WebLoginNavigationPhase.POST_LOGIN_CALLBACK,
+            rawUrl = gatewayBlocked,
+            callbackSource = "action",
+        )
+        val banner = CampusWebLoginDiagnostics.formatBlockedBannerDetail(
+            frameKind = WebLoginFrameKind.MAIN_FRAME,
+            method = "GET",
+            phase = WebLoginNavigationPhase.POST_LOGIN_CALLBACK,
+            rawUrl = gatewayBlocked,
+        )
+        val exported = store.exportText()
+        assertFalse(exported.contains("[REDACTED]"), exported)
+        assertContains(exported, "platform=iOS")
+        assertContains(exported, "channel=WEBVPN")
+        assertContains(exported, "phase=post_login_callback")
+        assertContains(exported, "frame=MAIN_FRAME")
+        assertContains(exported, "method=GET")
+        assertContains(exported, "scheme=https")
+        assertContains(exported, "host=webvpn.ujs.edu.cn")
+        assertContains(exported, "path=/portal/step;[m]")
+        assertContains(exported, "keys=cas_login,grant_key*2,acct_key,cred_key")
+        assertContains(banner, "主框架 GET")
+        assertContains(banner, "登录后回调")
+        assertContains(banner, "https://webvpn.ujs.edu.cn/portal/step;[m]")
+        for (secret in listOf(secretTicket, secretUser, secretPwd, "SECRET_SESS_01", "ST-dup")) {
+            assertFalse(line.contains(secret), secret)
+            assertFalse(exported.contains(secret), secret)
+            assertFalse(banner.contains(secret), secret)
+        }
+
+        val qqDirect = "https://graph.qq.com/oauth2.0/authorize?client_id=123456&redirect_uri=https://pass.ujs.edu.cn/cas/login"
+        val qqRewritten = wrd.rewrite(qqDirect)
+        assertEquals(WebLoginBlockCategory.EXTERNAL_COMBINED_LOGIN, CampusWebLoginDiagnostics.classifyBlockedNavigation(qqDirect))
+        assertEquals(WebLoginBlockCategory.EXTERNAL_COMBINED_LOGIN, CampusWebLoginDiagnostics.classifyBlockedNavigation(qqRewritten))
+        assertContains(CampusWebLoginDiagnostics.blockedUserNotice(qqDirect), "QQ")
+        assertContains(CampusWebLoginDiagnostics.blockedUserNotice(qqRewritten), "QQ")
+        val rewrittenRecord = CampusWebLoginDiagnostics.recordBlockedNavigation(
+            diagnostics = store,
+            platform = "iOS",
+            viaWebVpn = true,
+            frameKind = WebLoginFrameKind.NEW_WINDOW,
+            method = "GET",
+            phase = WebLoginNavigationPhase.SLIDER_CAPTCHA,
+            rawUrl = qqRewritten,
+            callbackSource = "create_webview",
+        )
+        assertContains(rewrittenRecord, "frame=NEW_WINDOW")
+        assertContains(rewrittenRecord, "path=/https/<enc_ext:graph.qq.com>/oauth2.0/authorize")
+        assertContains(rewrittenRecord, "cat=EXTERNAL_COMBINED_LOGIN")
+        assertFalse(store.exportText().contains("[REDACTED]"))
     }
 
     @Test fun ordinaryWebVpnRequestsCannotFollowGatewayLoginRedirects(): Unit = runBlocking {
