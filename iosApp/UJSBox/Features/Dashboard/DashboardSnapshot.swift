@@ -20,6 +20,8 @@ final class DashboardSnapshot {
     var hasCampusAccess: Bool { activeScope != nil }
     var connected: Bool { hasCampusAccess && !offline }
     var accountLabel = "未登录"
+    var authState: CampusAuthUiState?
+    var autoLogin: CampusAutoLoginStatus = CampusAutoLoginPresentation.emptyStatus()
     var laundrySheets: Set<UjsSession.AppTab> = []
     var networkLabel = "自动"
     var authConflict: DomainErrorVpnConflict?
@@ -46,17 +48,22 @@ final class DashboardSnapshot {
         self.offline = scope != nil && offline
         guard scope != activeScope else { return }
         activeScope = scope
-        if scope == nil { accountLabel = "未登录" }
+        if scope == nil { accountLabel = autoLogin.sessionKickedOut ? "会话已下线" : (autoLogin.hasLoggedInBefore ? "当前线路未连接" : "未登录") }
         volunteer = nil
         volunteerLoad = .initial
         mail = nil
         mailLoad = .initial
-        academic = nil
-        examSnapshot = nil
         study = nil
         studyHeadline = nil
         card = nil
         cardState = nil
+    }
+
+    func clearLocalCampusSchedule() {
+        academic = nil
+        examSnapshot = nil
+        latestTodaySummary = nil
+        latestAcademicTermLabel = "当前学期"
     }
 
     func refreshCampusBadges(using session: UjsSession) async {
@@ -79,6 +86,7 @@ final class DashboardSnapshot {
     }
 
     func updateIdentity(_ state: CampusAuthUiState) {
+        authState = state
         authConflict = nil
         let mode: CampusNetworkMode
         switch onEnum(of: state) {
@@ -87,10 +95,18 @@ final class DashboardSnapshot {
             accountLabel = value.studentId.count > 4 ? "•••• \(value.studentId.suffix(4))" : "已认证"
         case .signedOut(let value):
             mode = value.networkMode
-            accountLabel = "未登录"
+            if autoLogin.isAutoLoginPaused {
+                accountLabel = "自动登录已暂停"
+            } else if autoLogin.sessionKickedOut {
+                accountLabel = "会话已下线"
+            } else if autoLogin.hasLoggedInBefore {
+                accountLabel = "当前线路未连接"
+            } else {
+                accountLabel = "未登录"
+            }
         case .signingIn(let value):
             mode = value.networkMode
-            accountLabel = "正在认证"
+            accountLabel = autoLogin.hasLoggedInBefore ? "正在重连" : "正在认证"
         case .captchaRequired(let value):
             mode = value.networkMode
             accountLabel = "待完成验证"
@@ -109,6 +125,13 @@ final class DashboardSnapshot {
         case .auto: networkLabel = "自动"
         case .campusDirect: networkLabel = "校园直连"
         case .webvpn: networkLabel = "WebVPN"
+        }
+    }
+
+    func updateAutoLogin(_ status: CampusAutoLoginStatus) {
+        autoLogin = status
+        if let state = authState {
+            updateIdentity(state)
         }
     }
 
@@ -290,6 +313,12 @@ struct DashboardSubscriptions: ViewModifier {
                 for await value in session.campusAuthViewModel.state {
                     guard !Task.isCancelled else { return }
                     dashboard.updateIdentity(value)
+                }
+            }
+            .task {
+                for await value in session.campusAuthViewModel.autoLoginStatus {
+                    guard !Task.isCancelled else { return }
+                    dashboard.updateAutoLogin(value)
                 }
             }
             .task(id: activeScope) {

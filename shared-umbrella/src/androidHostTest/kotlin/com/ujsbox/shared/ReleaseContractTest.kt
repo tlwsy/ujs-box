@@ -212,8 +212,13 @@ class AppDataWipeTest {
             app.remoteConfigStore.setModuleAvailabilityOverride(ModuleId.BATH,
                 ModuleAvailability.Maintenance(MaintenanceNotice("notice", "", null)))
             app.diagnosticLogStore.record("test", "sample")
+            app.campusAuthRepository.saveAutoLoginCredentials("fixture", "fixture-secret", true, false)
+            assertTrue(app.campusAuthRepository.autoLoginStatus.value.hasSavedCredentials)
             assertFalse(app.hasUnsettledWaterSession())
             val result = assertIs<AppDataWipeResult.Success>(app.wipeAllLocalData())
+            assertFalse(app.campusAuthRepository.autoLoginStatus.value.hasSavedCredentials)
+            assertNull(secure.read(StorageNamespace.SCHOOL_AUTH, "autoLoginCredentials"))
+            assertNull(secure.read(StorageNamespace.SCHOOL_AUTH, "autoLoginPromptDismissed"))
             assertEquals(StorageNamespace.entries.toList(), result.clearedNamespaces)
             StorageNamespace.entries.forEach {
                 assertNull(db.read(it, "marker"))

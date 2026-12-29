@@ -46,6 +46,7 @@ import com.ujsbox.app.design.UjsSpacing
 import com.ujsbox.app.design.UjsTouchTarget
 import com.ujsbox.app.design.tabularNumbers
 import com.ujsbox.schoolauth.CampusAuthUiState
+import com.ujsbox.schoolauth.CampusAutoLoginStatus
 import kotlinx.coroutines.delay
 
 private const val UNLOCK_TAP_TIMEOUT_MS = 1_500L
@@ -140,9 +141,15 @@ internal fun RootScaffold(
                             Text(if (toLaundry) "洗衣" else "饮水", Modifier.padding(start = UjsSpacing.sm))
                         }
                     }
-                    if ((page == null && selectedTab.showAccount) || page == ServicePage.PORTAL ||
-                        page == ServicePage.WEB || (access.offline && (page == ServicePage.MAIL ||
-                            page == ServicePage.VOLUNTEER || page == ServicePage.STUDY || page == ServicePage.CARD))) {
+                    val showTopAccountPill = when {
+                        page == ServicePage.PORTAL || page == ServicePage.WEB -> true
+                        access.offline && (page == ServicePage.MAIL || page == ServicePage.VOLUNTEER ||
+                            page == ServicePage.STUDY || page == ServicePage.CARD) -> true
+                        page == null && selectedTab.showAccount ->
+                            !access.autoLogin.hasLoggedInBefore || !access.signedIn || access.offline
+                        else -> false
+                    }
+                    if (showTopAccountPill) {
                         FilledTonalButton(
                             onClick = onLogin,
                             shape = UjsRadius.capsuleShape,
@@ -160,7 +167,8 @@ internal fun RootScaffold(
                                     modifier = Modifier.size(UjsSpacing.lg),
                                 )
                                 Text(
-                                    text = if (access.offline) "离线" else if (access.signedIn) "已连接" else authBadgeText(access.authState),
+                                    text = if (access.offline) "离线" else if (access.signedIn) "已连接"
+                                        else authBadgeText(access.authState, access.autoLogin),
                                     style = MaterialTheme.typography.labelLarge.tabularNumbers(),
                                 )
                             }
@@ -212,12 +220,15 @@ internal fun RootScaffold(
     }
 }
 
-private fun authBadgeText(state: CampusAuthUiState): String = when (state) {
-    is CampusAuthUiState.SignedOut -> "登录"
-    is CampusAuthUiState.SigningIn -> "登录中"
-    is CampusAuthUiState.CaptchaRequired -> "验证"
-    is CampusAuthUiState.WebLoginRequired -> "验证"
-    is CampusAuthUiState.Authenticated -> "验证中"
-    is CampusAuthUiState.VpnConflict -> "冲突"
-    is CampusAuthUiState.Error -> "重连"
+private fun authBadgeText(state: CampusAuthUiState, autoLogin: CampusAutoLoginStatus): String {
+    if (autoLogin.isAutoLoggingIn) return "重连中"
+    return when (state) {
+        is CampusAuthUiState.SignedOut -> if (autoLogin.hasLoggedInBefore) "重连" else "登录"
+        is CampusAuthUiState.SigningIn -> if (autoLogin.hasLoggedInBefore) "重连中" else "登录中"
+        is CampusAuthUiState.CaptchaRequired -> "验证"
+        is CampusAuthUiState.WebLoginRequired -> "验证"
+        is CampusAuthUiState.Authenticated -> "验证中"
+        is CampusAuthUiState.VpnConflict -> "冲突"
+        is CampusAuthUiState.Error -> "重连"
+    }
 }

@@ -93,7 +93,11 @@ class CardRepository(
         owner()
     }.distinctUntilChanged()
     internal fun check(owner: Owner) {
-        if (owner != owner()) expired()
+        if (owner != owner()) {
+            if (session.sessionState.value == CampusAuthSessionState.Expired)
+                throw CampusFailure(DomainError.AuthExpired(CAMPUS_SESSION_EXPIRED_NOTICE))
+            expired()
+        }
     }
 
     // Run independently of screen lifetime. A cold start may still be restoring the same private scope.

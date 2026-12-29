@@ -111,8 +111,8 @@ struct DashboardIssue: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
             switch onEnum(of: error) {
-            case .authExpired:
-                Text("校内登录已过期")
+            case .authExpired(let auth):
+                Text(auth.userMessage.isEmpty ? "校内登录已过期，可能在其他设备或网页登录后下线，本地数据未丢失。" : auth.userMessage)
                 Button(action: onLogin) { action("重新登录") }
             case .vpnConflict(let conflict):
                 Text("校内服务暂不可达，请检查 VPN 或代理。")

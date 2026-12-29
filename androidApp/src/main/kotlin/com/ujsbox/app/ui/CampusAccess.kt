@@ -14,6 +14,7 @@ import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusAuthUiEvent
 import com.ujsbox.schoolauth.CampusAuthUiState
 import com.ujsbox.schoolauth.CampusAuthViewModel
+import com.ujsbox.schoolauth.CampusAutoLoginStatus
 import com.ujsbox.schoolauth.CampusSessionClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,7 @@ internal data class CampusAccess(
     val hasLocalCampusScope: Boolean,
     val signedIn: Boolean,
     val offline: Boolean,
+    val autoLogin: CampusAutoLoginStatus = CampusAutoLoginStatus(),
 ) {
     val canViewRecords: Boolean get() = signedIn || offline
 }
@@ -35,6 +37,7 @@ internal fun observeCampusAccess(
 ): CampusAccess {
     var hasLocalCampusScope by remember { mutableStateOf(false) }
     val authState by campusAuthViewModel.state.collectAsStateWithLifecycle()
+    val autoLogin by campusAuthViewModel.autoLoginStatus.collectAsStateWithLifecycle()
     val session by campusSessionClient.sessionState.collectAsStateWithLifecycle()
     val offlineAccess by campusSessionClient.offlineAccess.collectAsStateWithLifecycle()
     val signedIn = hasLocalCampusScope && session == CampusAuthSessionState.Authenticated &&
@@ -73,7 +76,7 @@ internal fun observeCampusAccess(
         }
     }
 
-    return CampusAccess(authState, hasLocalCampusScope, signedIn, offline)
+    return CampusAccess(authState, hasLocalCampusScope, signedIn, offline, autoLogin)
 }
 
 private fun clearAndroidCampusWebViewSession() {

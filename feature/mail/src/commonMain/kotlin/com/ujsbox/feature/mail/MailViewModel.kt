@@ -75,7 +75,8 @@ class MailViewModel internal constructor(
                 runOperation(MailUiEvent.Refresh(false)) {
                     val cached = withContext(worker) { repo.restore(next) }
                     if (!next.active && !next.offline) {
-                        screen.value = MailUiState(error = DomainError.AuthExpired("请登录校园账号"))
+                        screen.value = MailUiState(error = DomainError.AuthExpired(if (next.auth == CampusAuthSessionState.Expired)
+                            CAMPUS_SESSION_EXPIRED_NOTICE else "请登录校园账号"))
                         return@runOperation
                     }
                     if (cached != null) {
@@ -206,7 +207,8 @@ class MailViewModel internal constructor(
         val context = owner ?: return
         if (context != repo.current()) return
         if (!context.active) {
-            screen.value = before.copy(error = DomainError.AuthExpired("请重新连接校园账号"))
+            screen.value = before.copy(error = DomainError.AuthExpired(if (context.auth == CampusAuthSessionState.Expired)
+                CAMPUS_SESSION_EXPIRED_NOTICE else "请重新连接校园账号"))
             return
         }
         val pending = retry

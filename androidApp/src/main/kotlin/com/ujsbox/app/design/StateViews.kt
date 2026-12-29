@@ -58,7 +58,9 @@ fun DomainError.toReadableMessage(): String = when (this) {
         else -> "服务暂时不可用，请稍后重试。"
     }
     is DomainError.ParseFailure -> userMessage.ifBlank { "数据解析失败，请稍后重试。" }
-    is DomainError.AuthExpired -> userMessage.ifBlank { "校园登录状态已过期，请重新登录。" }
+    is DomainError.AuthExpired -> userMessage.ifBlank {
+        "校内认证已过期，可能是你在其他设备或网页登录后导致本机下线，本地数据未丢失。"
+    }
     is DomainError.VpnConflict -> userMessage.ifBlank { "检测到当前系统网络或 VPN 可能影响校内服务访问。" }
     DomainError.BluetoothOff -> "当前未开启蓝牙，请在弱网环境下开启蓝牙后重试。"
     DomainError.BluetoothPermissionDenied -> "尚未获得蓝牙权限，请前往系统设置授予权限。"

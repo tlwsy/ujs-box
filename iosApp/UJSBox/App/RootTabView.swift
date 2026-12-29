@@ -31,6 +31,8 @@ struct RootTabView: View {
     )
     @State private var showDiagnosticsSheet = false
     @State private var showAuthSheet = false
+    @State private var promptDismissedForSession = false
+    @State private var lastAutoOpenedChallengeKey: String?
     @State private var scanPresentation: ScanPresentation?
     @State private var pendingScannedRaw: String?
     @State private var pendingTimetableImportTask: Task<Void, Never>?
@@ -52,6 +54,7 @@ struct RootTabView: View {
             hasLocalCampusScope: previousCacheScope != nil,
             autoSyncCourse: $autoSyncCourseLiveActivity,
             onLogin: { showAuthSheet = true },
+            onTriggerAutoLogin: { triggerAutoLoginOrOpenChallenge() },
             onDiagnostics: diagnosticsEntryEnabled ? { showDiagnosticsSheet = true } : nil
         )
         TabView(selection: $bindableSession.selectedTab) {
@@ -155,8 +158,7 @@ struct RootTabView: View {
                 previousCacheScope = nextScope
                 updateDashboardAccess()
                 if scopeChanged || signedOutAtLaunch {
-                    dashboard.latestTodaySummary = nil
-                    dashboard.latestAcademicTermLabel = "当前学期"
+                    dashboard.clearLocalCampusSchedule()
                     session.liveActivities.endAllCourseAndExamActivities()
                     GradeWatchBridge.clearDeliveredNotifications()
                     session.portalViewModel.onEvent(event: PortalUiEventDismissLaunchPlan.shared)
@@ -210,9 +212,59 @@ struct RootTabView: View {
                 )
             }
         }
-        .sheet(isPresented: $showAuthSheet) {
-            CampusAuthSheetView()
+        .onChange(of: dashboard.autoLogin.shouldPromptSetup) { _, shouldPrompt in
+            if !shouldPrompt {
+                promptDismissedForSession = false
+            }
+        }
+        .onChange(of: CampusAutoLoginPresentation.interactiveChallengeKey(from: dashboard.authState)) { _, nextKey in
+            handleInteractiveChallengeAutoOpen(challengeKey: nextKey)
+        }
+        .onChange(of: shouldShowRootAutoLoginPrompt) { _, showingPrompt in
+            if !showingPrompt {
+                handleInteractiveChallengeAutoOpen(
+                    challengeKey: CampusAutoLoginPresentation.interactiveChallengeKey(from: dashboard.authState)
+                )
+            }
+        }
+        .sheet(
+            isPresented: $showAuthSheet,
+            onDismiss: {
+                session.campusAuthViewModel.clearPendingLoginRetry()
+            }
+        ) {
+            CampusAuthSheetView(promptDismissedForSession: $promptDismissedForSession)
                 .environment(session)
+        }
+        .sheet(isPresented: Binding(
+            get: { shouldShowRootAutoLoginPrompt },
+            set: { _ in }
+        )) {
+            let isAuth: Bool = {
+                guard let state = dashboard.authState else { return false }
+                if case .authenticated = onEnum(of: state) { return true }
+                return false
+            }()
+            CampusAutoLoginPromptSheet(
+                prefillStudentId: CampusAutoLoginPresentation.prefillStudentId(from: dashboard.authState),
+                isAuthenticated: isAuth,
+                isBusy: dashboard.autoLogin.isAutoLoggingIn,
+                authError: CampusAutoLoginPresentation.authError(from: dashboard.authState),
+                onSaveCredentials: { studentId, password, enableAutoLogin, triggerLoginIfNeeded in
+                    session.campusAuthViewModel.onEvent(
+                        event: CampusAuthUiEventSaveAutoLoginCredentials(
+                            studentId: studentId,
+                            password: password,
+                            enableAutoLogin: enableAutoLogin,
+                            triggerLoginIfNeeded: triggerLoginIfNeeded
+                        )
+                    )
+                },
+                onDismissPrompt: {
+                    promptDismissedForSession = true
+                    session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDismissAutoLoginPrompt.shared)
+                }
+            )
         }
         .sheet(item: Binding(
             get: { inspectedCrash.map(CrashReportSheetItem.init) },
@@ -308,6 +360,40 @@ struct RootTabView: View {
     private func updateDashboardAccess() {
         let scope = (authenticated || offlineAccess) && previousCacheScope != nil ? privateScope : nil
         dashboard.setCampusScope(scope, offline: offlineAccess)
+    }
+
+    private var shouldShowRootAutoLoginPrompt: Bool {
+        !showAuthSheet &&
+            !showDiagnosticsSheet &&
+            !session.showUnifiedScanner &&
+            scanPresentation == nil &&
+            alertCrash == nil &&
+            inspectedCrash == nil &&
+            !promptDismissedForSession &&
+            CampusAutoLoginPresentation.shouldPresentPrompt(
+                authState: dashboard.authState,
+                autoLogin: dashboard.autoLogin
+            )
+    }
+
+    private func triggerAutoLoginOrOpenChallenge() {
+        lastAutoOpenedChallengeKey = nil
+        if let existingKey = CampusAutoLoginPresentation.interactiveChallengeKey(from: dashboard.authState) {
+            lastAutoOpenedChallengeKey = existingKey
+            showAuthSheet = true
+        } else {
+            session.campusAuthViewModel.onEvent(event: CampusAuthUiEventTriggerAutoLogin.shared)
+        }
+    }
+
+    private func handleInteractiveChallengeAutoOpen(challengeKey: String?) {
+        guard let challengeKey else {
+            lastAutoOpenedChallengeKey = nil
+            return
+        }
+        guard !shouldShowRootAutoLoginPrompt, challengeKey != lastAutoOpenedChallengeKey else { return }
+        lastAutoOpenedChallengeKey = challengeKey
+        showAuthSheet = true
     }
 
     // A bus screen may be retained in more than one stack, but tracking has a single owner.

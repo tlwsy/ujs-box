@@ -3,6 +3,7 @@ package com.ujsbox.feature.academic
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ujsbox.core.common.DomainError
+import com.ujsbox.schoolauth.CAMPUS_SESSION_EXPIRED_NOTICE
 import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusFailure
 import kotlinx.coroutines.*
@@ -127,7 +128,8 @@ class EmptyClassroomViewModel internal constructor(
                             if (session == CampusAuthSessionState.Authenticated) query(filter, refresh = true)
                             else if (snapshot != null && screen.value !is EmptyClassroomUiState.VpnConflict) {
                                 cached = true
-                                snapshot = snapshot?.copy(warning = "请重新登录统一身份认证，当前显示缓存")
+                                snapshot = snapshot?.copy(warning = if (session == CampusAuthSessionState.Expired)
+                                    "当前显示缓存。$CAMPUS_SESSION_EXPIRED_NOTICE" else "请重新登录统一身份认证，当前显示缓存")
                                 render()
                             }
                         }
@@ -182,7 +184,8 @@ class EmptyClassroomViewModel internal constructor(
                         renderWithStudyDay(repo, scope)
                     }
                     if (repo.sessionState.value != CampusAuthSessionState.Authenticated) {
-                        throw CampusFailure(DomainError.AuthExpired("请重新登录统一身份认证"))
+                        throw CampusFailure(DomainError.AuthExpired(if (repo.sessionState.value == CampusAuthSessionState.Expired)
+                            CAMPUS_SESSION_EXPIRED_NOTICE else "请重新登录统一身份认证"))
                     }
                 }
                 val requested = if (initial && filter.dayOffsetOrCustom != 0)
@@ -206,7 +209,7 @@ class EmptyClassroomViewModel internal constructor(
                 val offline = initial && repo.sessionState.value != CampusAuthSessionState.Authenticated
                 if (snapshot != null && error !is DomainError.VpnConflict && (offline || error !is DomainError.AuthExpired)) {
                     cached = true
-                    snapshot = snapshot?.copy(warning = "${message(error)}，当前显示缓存")
+                    snapshot = snapshot?.copy(warning = "当前显示缓存。${message(error)}")
                     renderWithStudyDay(repo, scope)
                 } else fail(error)
             }

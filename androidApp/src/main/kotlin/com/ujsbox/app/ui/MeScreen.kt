@@ -58,6 +58,7 @@ import com.ujsbox.feature.quzhi.QuzhiAccountState
 import com.ujsbox.feature.quzhi.QuzhiViewModel
 import com.ujsbox.feature.volunteer.VolunteerViewModel
 import com.ujsbox.schoolauth.CampusAuthUiState
+import com.ujsbox.schoolauth.CampusAutoLoginStatus
 import com.ujsbox.shared.AppAccountManagementCoordinator
 import com.ujsbox.shared.AppAccountService
 import com.ujsbox.shared.AppDataWipeResult
@@ -96,6 +97,8 @@ internal fun MeScreen(
     onGrades: () -> Unit,
     onNative: (String) -> Unit,
     onDiagnostics: (() -> Unit)?,
+    autoLogin: CampusAutoLoginStatus = CampusAutoLoginStatus(),
+    onTriggerAutoLogin: () -> Unit = onLogin,
 ) {
     val scope = rememberCoroutineScope()
     val semantic = LocalUjsSemanticColors.current
@@ -134,14 +137,40 @@ internal fun MeScreen(
     val campusNeedsRelogin = auth is CampusAuthUiState.Error ||
         auth is CampusAuthUiState.VpnConflict ||
         auth is CampusAuthUiState.CaptchaRequired ||
-        auth is CampusAuthUiState.WebLoginRequired
-    val identity = if (offline) "校园账号 · 离线缓存" else when (auth) {
-        is CampusAuthUiState.Authenticated -> student ?: "正在确认登录状态"
-        is CampusAuthUiState.SignedOut -> "登录校园账号"
-        is CampusAuthUiState.SigningIn -> "正在登录"
-        is CampusAuthUiState.CaptchaRequired, is CampusAuthUiState.WebLoginRequired -> "待完成验证 · 点此继续"
-        is CampusAuthUiState.Error -> "会话已过期或连接异常 · 一键重登"
-        is CampusAuthUiState.VpnConflict -> "疑似网络冲突 · 点此排查"
+        auth is CampusAuthUiState.WebLoginRequired ||
+        autoLogin.sessionKickedOut ||
+        autoLogin.isAutoLoginPaused
+    val signedOutNotice = (auth as? CampusAuthUiState.SignedOut)?.noticeMessage?.takeIf { it.isNotBlank() }
+    val identity = when {
+        offline -> "校园账号 · 离线缓存"
+        autoLogin.isAutoLoggingIn -> "正在自动恢复校园连接…"
+        auth is CampusAuthUiState.Authenticated -> student ?: "正在确认登录状态"
+        auth is CampusAuthUiState.SignedOut && autoLogin.isAutoLoginPaused -> "自动登录已暂停"
+        auth is CampusAuthUiState.SignedOut && autoLogin.sessionKickedOut -> "校园会话已下线"
+        auth is CampusAuthUiState.SignedOut && autoLogin.hasLoggedInBefore -> "当前线路未连接"
+        auth is CampusAuthUiState.SignedOut -> "登录校园账号"
+        auth is CampusAuthUiState.SigningIn -> if (autoLogin.hasLoggedInBefore) "正在重新连接" else "正在登录"
+        auth is CampusAuthUiState.CaptchaRequired || auth is CampusAuthUiState.WebLoginRequired -> "待完成验证 · 点此继续"
+        auth is CampusAuthUiState.Error -> "会话已下线或连接异常 · 点此恢复"
+        auth is CampusAuthUiState.VpnConflict -> "疑似网络冲突 · 点此排查"
+        else -> "登录校园账号"
+    }
+    val campusAccountDetail = when {
+        autoLogin.isAutoLoggingIn -> "正在自动恢复校园连接…"
+        signedIn -> when {
+            autoLogin.isAutoLoginPaused -> "已连接 · 自动登录已暂停"
+            autoLogin.autoLoginEnabled -> "已连接 · 已开启自动登录"
+            autoLogin.hasSavedCredentials -> "已连接 · 已存密码（可一键重登）"
+            else -> "已连接 · 切换网络或配置自动登录"
+        }
+        offline -> "离线缓存 · 恢复网络后自动同步"
+        autoLogin.sessionKickedOut -> autoLogin.lastFailure?.userMessage
+            ?: signedOutNotice
+            ?: "可能因其他设备或网页登录下线，本地数据未丢失"
+        autoLogin.hasLoggedInBefore -> autoLogin.lastFailure?.userMessage
+            ?: signedOutNotice
+            ?: "当前网络线路未连接，可切换线路或重新连接"
+        else -> identity
     }
     val cardStatus = when {
         !signedIn && !offline -> "需先登录统一身份认证"
@@ -201,9 +230,31 @@ internal fun MeScreen(
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (signedIn && inbox.available && inbox.accountAddress.isNotBlank()) {
                         Text(inbox.accountAddress, style = MaterialTheme.typography.bodyMedium)
+                    } else if (!signedIn && !offline && autoLogin.hasLoggedInBefore) {
+                        Text(
+                            text = autoLogin.lastFailure?.userMessage
+                                ?: signedOutNotice
+                                ?: if (autoLogin.sessionKickedOut) {
+                                    "可能因其他设备或网页登录下线，本地数据未丢失"
+                                } else {
+                                    "当前网络线路未连接，可切换线路或重新连接"
+                                },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-                Icon(painterResource(R.drawable.ic_chevron_right), "管理校园账号")
+                if (!signedIn && !offline && autoLogin.hasSavedCredentials && !autoLogin.isAutoLoggingIn) {
+                    FilledTonalButton(
+                        onClick = onTriggerAutoLogin,
+                        shape = UjsRadius.capsuleShape,
+                        modifier = Modifier.heightIn(min = UjsTouchTarget.minimum),
+                    ) {
+                        Text("一键重登")
+                    }
+                } else {
+                    Icon(painterResource(R.drawable.ic_chevron_right), "管理校园账号")
+                }
             }
         }
         if (signedIn || offline) {
@@ -237,9 +288,9 @@ internal fun MeScreen(
             SettingsRow(
                 icon = R.drawable.ic_school,
                 title = "江苏大学统一身份认证",
-                detail = if (signedIn) "已连接 · 切换网络或退出登录" else identity,
+                detail = campusAccountDetail,
                 alert = campusNeedsRelogin,
-                onSignOut = if (signedIn || offline) ({ confirmLogoutService = AppAccountService.CAMPUS }) else null,
+                onSignOut = if (signedIn || offline || autoLogin.hasLoggedInBefore) ({ confirmLogoutService = AppAccountService.CAMPUS }) else null,
                 onOpen = onLogin,
             )
             SettingsRow(

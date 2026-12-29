@@ -1,6 +1,7 @@
 package com.ujsbox.feature.academic
 
 import com.ujsbox.core.common.DomainError
+import com.ujsbox.schoolauth.CAMPUS_SESSION_EXPIRED_NOTICE
 import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusFailure
 import kotlinx.coroutines.*
@@ -317,7 +318,7 @@ internal class AcademicGradesCoordinator(
                     (screen.value as? AcademicUiState.Content)?.grades?.isNotEmpty() == true
                 gradesError = when {
                     hasLocalGrades || sync -> null
-                    expired -> DomainError.AuthExpired("暂无本地成绩缓存，请重新登录统一身份认证后同步")
+                    expired -> DomainError.AuthExpired("暂无本地成绩缓存。$CAMPUS_SESSION_EXPIRED_NOTICE")
                     else -> null
                 }
                 gradesVpnConflict = null

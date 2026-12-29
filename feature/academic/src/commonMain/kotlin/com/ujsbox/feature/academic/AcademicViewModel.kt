@@ -3,6 +3,7 @@ package com.ujsbox.feature.academic
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ujsbox.core.common.*
+import com.ujsbox.schoolauth.CAMPUS_SESSION_EXPIRED_NOTICE
 import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusFailure
 import kotlinx.coroutines.*
@@ -12,7 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
 import kotlin.time.Clock
 
-private const val AUTH_EXPIRED_NOTICE = "校内认证已过期，当前显示本地缓存"
+private const val AUTH_EXPIRED_NOTICE = "当前显示本地缓存。$CAMPUS_SESSION_EXPIRED_NOTICE"
 private const val INVALID_DATE = "日期无效，请使用 YYYY-MM-DD 格式"
 
 class AcademicViewModel internal constructor(
@@ -546,7 +547,7 @@ class AcademicViewModel internal constructor(
                         },
                     )
                     sync -> AcademicUiState.Loading
-                    expired -> AcademicUiState.Error(DomainError.AuthExpired("该学期暂无本地缓存，请重新登录统一身份认证后同步"))
+                    expired -> AcademicUiState.Error(DomainError.AuthExpired("该学期暂无本地缓存。$CAMPUS_SESSION_EXPIRED_NOTICE"))
                     else -> AcademicUiState.Empty
                 }
                 if (!sync || !stillCurrent()) return@launch

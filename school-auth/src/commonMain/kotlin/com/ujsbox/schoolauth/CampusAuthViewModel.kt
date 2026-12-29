@@ -3,6 +3,7 @@ package com.ujsbox.schoolauth
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ujsbox.core.common.DomainError
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -18,7 +19,17 @@ sealed interface CampusAuthUiState {
 }
 enum class CampusAuthPreset { SIGNED_OUT, SIGNING_IN, CAPTCHA_REQUIRED, WEB_LOGIN_REQUIRED, AUTHENTICATED, VPN_CONFLICT, ERROR }
 sealed interface CampusAuthUiEvent {
-    class SubmitLogin(val studentId: String, val password: String, val rememberAccount: Boolean, val captchaCode: String?) : CampusAuthUiEvent
+    class SubmitLogin(val studentId: String, val password: String, val rememberAccount: Boolean, val captchaCode: String?) : CampusAuthUiEvent {
+        override fun toString() = "SubmitLogin([REDACTED])"
+    }
+    class SaveAutoLoginCredentials(val studentId: String, val password: String, val enableAutoLogin: Boolean,
+        val triggerLoginIfNeeded: Boolean) : CampusAuthUiEvent {
+        override fun toString() = "SaveAutoLoginCredentials([REDACTED])"
+    }
+    data class SetAutoLoginEnabled(val enabled: Boolean) : CampusAuthUiEvent
+    data object ClearSavedAutoLoginCredentials : CampusAuthUiEvent
+    data object TriggerAutoLogin : CampusAuthUiEvent
+    data object DismissAutoLoginPrompt : CampusAuthUiEvent
     data class OpenWebLogin(val studentId: String, val rememberAccount: Boolean) : CampusAuthUiEvent
     class CompleteWebLogin(val studentId: String, val rememberAccount: Boolean, val viaWebVpn: Boolean,
         val landingUrl: String, val cookies: List<SyncedWebCookie>) : CampusAuthUiEvent {
@@ -36,13 +47,23 @@ class CampusAuthViewModel(private val repository: CampusAuthRepository) : ViewMo
     private val preview = MutableStateFlow<CampusAuthUiState?>(null)
     val state: StateFlow<CampusAuthUiState> = combine(repository.authUiState, preview) { real, debug -> debug ?: real }
         .stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, repository.authUiState.value)
+    val autoLoginStatus: StateFlow<CampusAutoLoginStatus> = combine(repository.autoLoginStatus, preview) { real, debug ->
+        when (debug) {
+            null -> real
+            is CampusAuthUiState.Authenticated -> CampusAutoLoginStatus(hasLoggedInBefore = true, shouldPromptSetup = true)
+            else -> CampusAutoLoginStatus()
+        }
+    }.stateIn(viewModelScope + Dispatchers.Default, SharingStarted.Eagerly, repository.autoLoginStatus.value)
     val sessionDiagnostics: StateFlow<CampusSessionDiagnosticsUiState> = repository.sessionDiagnostics.stateIn(
         viewModelScope + Dispatchers.Default,
         SharingStarted.WhileSubscribed(replayExpirationMillis = 0),
         CampusSessionDiagnosticsUiState.Loading,
     )
     private var operation: Job? = null
-    private var retry: CampusAuthUiEvent? = null
+    private var settingsWrite = false
+    // Only the UI thread selects the slot. The worker can discard its contents, never re-arm a password.
+    private class LoginRetry(@Volatile var event: CampusAuthUiEvent? = null)
+    private var retry = LoginRetry()
     private var foreground: Job? = null
 
     /** Called on the UI thread by the root lifecycle. Initial restore remains explicit. */
@@ -63,27 +84,51 @@ class CampusAuthViewModel(private val repository: CampusAuthRepository) : ViewMo
             }
         }
     }
+    /** Call on the UI thread when leaving campus authentication. Does not cancel the current request. */
+    fun clearPendingLoginRetry() {
+        if (retry.event is CampusAuthUiEvent.SubmitLogin) retry.event = null
+    }
+
     /** Dispatch from the native UI thread. Serialize cancellation before starting the next intent. */
     fun onEvent(event: CampusAuthUiEvent) {
+        // Serialize preference writes in dispatch order without cancelling an in-flight restore.
         val previous = operation
-        previous?.cancel()
+        val write = event is CampusAuthUiEvent.SetAutoLoginEnabled || event == CampusAuthUiEvent.ClearSavedAutoLoginCredentials ||
+            event == CampusAuthUiEvent.DismissAutoLoginPrompt || event is CampusAuthUiEvent.SaveAutoLoginCredentials
+        if (!write && !settingsWrite) previous?.cancel()
+        settingsWrite = write
+        // Register before dispatch: dismissal can race a queued login or the first conflict emission.
+        val slot = when (event) {
+            CampusAuthUiEvent.RetryAfterVpnConflict, CampusAuthUiEvent.IgnoreVpnConflictAndRetry -> retry
+            is CampusAuthUiEvent.SubmitLogin, is CampusAuthUiEvent.OpenWebLogin, CampusAuthUiEvent.TriggerAutoLogin -> LoginRetry(event)
+            else -> LoginRetry()
+        }
+        retry = slot
         operation = viewModelScope.launch(Dispatchers.Default) {
             previous?.join()
             preview.value = null
-            val pending = retry
-            retry = null
             when (event) {
-                is CampusAuthUiEvent.SubmitLogin, is CampusAuthUiEvent.OpenWebLogin -> login(event, false)
+                is CampusAuthUiEvent.SaveAutoLoginCredentials -> {
+                    repository.saveAutoLoginCredentials(event.studentId, event.password, event.enableAutoLogin, event.triggerLoginIfNeeded)
+                    if (event.triggerLoginIfNeeded && repository.authUiState.value is CampusAuthUiState.VpnConflict)
+                        slot.event = CampusAuthUiEvent.TriggerAutoLogin
+                }
+                is CampusAuthUiEvent.SetAutoLoginEnabled -> repository.setAutoLoginEnabled(event.enabled)
+                CampusAuthUiEvent.ClearSavedAutoLoginCredentials -> repository.clearSavedAutoLoginCredentials()
+                CampusAuthUiEvent.DismissAutoLoginPrompt -> repository.dismissAutoLoginPrompt()
+                CampusAuthUiEvent.TriggerAutoLogin,
+                is CampusAuthUiEvent.SubmitLogin, is CampusAuthUiEvent.OpenWebLogin -> login(event, false, slot)
                 is CampusAuthUiEvent.CompleteWebLogin -> repository.completeWebLogin(event.studentId, event.rememberAccount,
                     event.viaWebVpn, event.landingUrl, event.cookies)
                 CampusAuthUiEvent.CancelWebLogin -> repository.cancelWebLogin()
                 is CampusAuthUiEvent.SelectNetworkMode -> repository.setNetworkMode(event.mode)
                 CampusAuthUiEvent.RetryAfterVpnConflict, CampusAuthUiEvent.IgnoreVpnConflictAndRetry -> {
                     if (repository.authUiState.value is CampusAuthUiState.VpnConflict) {
-                        if (pending != null) login(pending, event == CampusAuthUiEvent.IgnoreVpnConflictAndRetry)
+                        val pending = slot.event
+                        if (pending != null) login(pending, event == CampusAuthUiEvent.IgnoreVpnConflictAndRetry, slot)
                         else if (event == CampusAuthUiEvent.IgnoreVpnConflictAndRetry) repository.restoreSessionIgnoringVpnConflict()
                         else repository.restoreSession()
-                    }
+                    } else slot.event = null
                 }
                 CampusAuthUiEvent.SignOut -> repository.signOut()
                 CampusAuthUiEvent.RefreshSession -> repository.restoreSession()
@@ -91,21 +136,20 @@ class CampusAuthViewModel(private val repository: CampusAuthRepository) : ViewMo
             }
         }
     }
-    private suspend fun login(event: CampusAuthUiEvent, ignore: Boolean) {
-        // A conflict can be observed and retried before the repository call returns.
-        retry = event
+    private suspend fun login(event: CampusAuthUiEvent, ignore: Boolean, slot: LoginRetry) {
         try {
             when (event) {
+                CampusAuthUiEvent.TriggerAutoLogin -> repository.triggerAutoLogin(ignore)
                 is CampusAuthUiEvent.SubmitLogin -> repository.login(event.studentId, event.password, event.rememberAccount, event.captchaCode, ignore)
                 is CampusAuthUiEvent.OpenWebLogin -> repository.openWebLogin(event.studentId, event.rememberAccount, ignore)
                 else -> error("Unexpected login intent")
             }
         } finally {
-            if (retry === event && repository.authUiState.value !is CampusAuthUiState.VpnConflict) retry = null
+            if (repository.authUiState.value !is CampusAuthUiState.VpnConflict) slot.event = null
         }
     }
     suspend fun loadCaptchaImage(): ByteArray? = repository.loadCaptchaImage()
-    override fun onCleared() { retry = null }
+    override fun onCleared() { retry.event = null }
     private fun preset(preset: CampusAuthPreset, mode: CampusNetworkMode): CampusAuthUiState = when (preset) {
         CampusAuthPreset.SIGNED_OUT -> CampusAuthUiState.SignedOut("", mode, null)
         CampusAuthPreset.SIGNING_IN -> CampusAuthUiState.SigningIn("示例学号", mode)

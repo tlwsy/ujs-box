@@ -35,13 +35,16 @@ class CampusFeatureCookies(
     private data class Owner(val generation: String?, val mode: CampusNetworkMode, val route: CampusNetworkMode)
     private var owner: Owner? = null
     private fun context() = Owner(
-        auth.privateCacheScope.value.takeIf { auth.state.value == CampusAuthSessionState.Authenticated },
+        auth.privateCacheScope.value.takeIf {
+            auth.state.value == CampusAuthSessionState.Authenticated && !auth.autoLoginStatus.value.sessionKickedOut
+        },
         auth.networkMode.value, auth.sessionRoute,
     )
     private fun checkOwner() {
         // The portal also serves public pages. Anonymous leases cannot access the parent jar.
         if (owner != context() || owner?.generation == null && namespace != StorageNamespace.PORTAL)
-            throw CampusFailure(DomainError.AuthExpired("校园账号已变更，请重新登录"))
+            throw CampusFailure(DomainError.AuthExpired(if (auth.state.value == CampusAuthSessionState.Expired)
+                CAMPUS_SESSION_EXPIRED_NOTICE else "校园账号已变更，请重新登录"))
     }
     internal suspend fun <T> lease(block: suspend () -> T): T {
         val start = context()

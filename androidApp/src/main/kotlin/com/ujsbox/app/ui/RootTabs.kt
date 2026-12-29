@@ -54,6 +54,7 @@ internal class RootTabScope(
     val access: CampusAccess,
     val navigation: RootNavigation,
     val onLogin: () -> Unit,
+    val onTriggerAutoLogin: () -> Unit = onLogin,
     val onDiagnostics: (() -> Unit)?,
     val dynamicColorEnabled: Boolean = true,
     val onSetDynamicColor: (Boolean) -> Unit = {},
@@ -99,6 +100,10 @@ internal val rootTabs = listOf(
             onOpenExams = { navigation.openAcademic(AcademicTab.EXAMS, access.canViewRecords) },
             onOpenPaymentCode = { navigation.openCardPaymentCode(access.canViewRecords) },
             onOpenScan = navigation::openUnifiedScanner,
+            autoLogin = access.autoLogin,
+            signedOutNotice = (access.authState as? com.ujsbox.schoolauth.CampusAuthUiState.SignedOut)?.noticeMessage,
+            hasLocalCampusScope = access.hasLocalCampusScope,
+            onTriggerAutoLogin = onTriggerAutoLogin,
         )
     },
     RootTab(
@@ -160,6 +165,8 @@ internal val rootTabs = listOf(
             onGrades = { navigation.openAcademic(AcademicTab.GRADES, access.canViewRecords) },
             onNative = { navigation.openNative(it, access.canViewRecords) },
             onDiagnostics = onDiagnostics,
+            autoLogin = access.autoLogin,
+            onTriggerAutoLogin = onTriggerAutoLogin,
         )
     },
 )

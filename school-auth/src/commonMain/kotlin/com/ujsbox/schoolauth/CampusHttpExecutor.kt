@@ -14,7 +14,7 @@ import kotlinx.io.readByteArray
 import kotlinx.coroutines.CancellationException
 
 enum class CampusNetworkMode { AUTO, CAMPUS_DIRECT, WEBVPN }
-internal enum class WebLoginProbe { PREFLIGHT, VALIDATION }
+internal enum class WebLoginProbe { PREFLIGHT, VALIDATION, GATEWAY_SUBMIT }
 data class CampusResponse(val statusCode: Int, val finalUrl: String, val body: String, val viaWebVpn: Boolean,
     val requestUrl: String = finalUrl, val requiresLogin: Boolean = false, val serviceAuthorization: String? = null) {
     val needsAuthentication: Boolean get() = statusCode == 401 || (statusCode in 200..299 && requiresLogin)
@@ -102,8 +102,14 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
     suspend fun get(campusUrl: String, mode: CampusNetworkMode, ignoreVpnConflict: Boolean) = execute(campusUrl, null, mode, ignoreVpnConflict)
     internal suspend fun probeWebLogin(serviceUrl: String, mode: CampusNetworkMode, ignoreVpnConflict: Boolean,
         probe: WebLoginProbe): CampusResponse {
-        if (httpClient.namespace != NetworkNamespace.SCHOOL_AUTH) protocolFailure()
+        if (httpClient.namespace != NetworkNamespace.SCHOOL_AUTH || probe == WebLoginProbe.GATEWAY_SUBMIT) protocolFailure()
         return execute(serviceUrl, null, mode, ignoreVpnConflict, webLoginProbe = probe)
+    }
+    internal suspend fun submitGatewayCas(page: CampusResponse, params: Map<String, String>, ignore: Boolean): CampusResponse {
+        val original = casPage(page)
+        if (httpClient.namespace != NetworkNamespace.SCHOOL_AUTH || !page.viaWebVpn || page.requestUrl != WEBVPN_LOGIN_URL ||
+            Url(original).parameters.getAll("service")?.singleOrNull() != WEBVPN_LOGIN_URL) protocolFailure()
+        return execute(original, params, CampusNetworkMode.WEBVPN, ignore, webLoginProbe = WebLoginProbe.GATEWAY_SUBMIT)
     }
     suspend fun postForm(campusUrl: String, formParams: Map<String, String>, mode: CampusNetworkMode, ignoreVpnConflict: Boolean) =
         execute(campusUrl, formParams, mode, ignoreVpnConflict)
@@ -213,7 +219,7 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
                     webLogin -> webLoginTargetOrNull(address, vpn, urlRewriter) ?: protocolFailure()
                     strictTargets -> validateCampusTarget(address, urlRewriter)
                     else -> trusted(address).also {
-                        // Only the interactive authentication probes may visit the gateway itself.
+                        // Only the scoped authentication exchange may visit the gateway itself.
                         if (it.host == "webvpn.ujs.edu.cn") trusted(urlRewriter.restore(address) ?: protocolFailure())
                     }
                 }
@@ -285,6 +291,9 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
                     response.bodyAsChannel().cancel(null)
                     hops++
                     address = resolveUrl(address, location)
+                    if (webLogin && vpn && form != null) {
+                        address = unwrapWebVpnLoginCallbackOrNull(address, true, urlRewriter) ?: address
+                    }
                     if (httpClient.namespace == NetworkNamespace.MAIL) {
                         val original = if (vpn) urlRewriter.restore(address) ?: protocolFailure() else address
                         val upgraded = secureMailLanding(original)

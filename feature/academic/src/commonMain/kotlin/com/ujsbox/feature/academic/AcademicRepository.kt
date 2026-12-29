@@ -526,8 +526,11 @@ class DefaultAcademicRepository(private val client: CampusSessionClient, private
         if (key in setOf("kbList", "items", "totalPage", "totalResult", "currentPage", "code", "message", "data")) key else "[other]"
     }
     private fun expired(): Nothing {
-        val message = if (client.sessionState.value == CampusAuthSessionState.Authenticated)
-            "教务系统仍需验证，请从校园门户打开本科教务系统" else "请重新登录统一身份认证"
+        val message = when (client.sessionState.value) {
+            CampusAuthSessionState.Authenticated -> "教务系统仍需验证，请从校园门户打开本科教务系统"
+            CampusAuthSessionState.Expired -> CAMPUS_SESSION_EXPIRED_NOTICE
+            CampusAuthSessionState.SignedOut -> "请重新登录统一身份认证"
+        }
         throw CampusFailure(DomainError.AuthExpired(message))
     }
 }

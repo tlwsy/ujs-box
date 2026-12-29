@@ -30,6 +30,12 @@ interface CampusAuthRepository {
     // Unlike a timetable profile, private inbox data cannot survive a new unidentified web login.
     val privateCacheScope: StateFlow<String?> get() = cacheScope
     val authUiState: StateFlow<CampusAuthUiState>
+    val autoLoginStatus: StateFlow<CampusAutoLoginStatus>
+    suspend fun saveAutoLoginCredentials(studentId: String, password: String, enableAutoLogin: Boolean, triggerLoginIfNeeded: Boolean)
+    suspend fun setAutoLoginEnabled(enabled: Boolean)
+    suspend fun clearSavedAutoLoginCredentials()
+    suspend fun triggerAutoLogin(ignoreVpnConflict: Boolean = false)
+    suspend fun dismissAutoLoginPrompt()
     // Native consumers subscribe to the lifecycle-bound StateFlow on CampusAuthViewModel only.
     @OptIn(kotlin.experimental.ExperimentalObjCRefinement::class)
     @HiddenFromObjC
@@ -59,8 +65,25 @@ class StubCampusAuthRepository : CampusAuthRepository {
     override val state = session.asStateFlow()
     override val networkMode = mode.asStateFlow()
     override val authUiState = ui.asStateFlow()
+    private val auto = MutableStateFlow(CampusAutoLoginStatus())
+    override val autoLoginStatus = auto.asStateFlow()
+    override suspend fun saveAutoLoginCredentials(studentId: String, password: String, enableAutoLogin: Boolean, triggerLoginIfNeeded: Boolean) {
+        if (studentId.isBlank() || password.isEmpty()) return
+        auto.value = CampusAutoLoginStatus(hasSavedCredentials = true, savedStudentIdHint = studentHint(studentId.trim()),
+            autoLoginEnabled = enableAutoLogin)
+        if (triggerLoginIfNeeded) triggerAutoLogin()
+    }
+    override suspend fun setAutoLoginEnabled(enabled: Boolean) {
+        auto.value = auto.value.copy(autoLoginEnabled = enabled && auto.value.hasSavedCredentials)
+    }
+    override suspend fun clearSavedAutoLoginCredentials() { auto.value = CampusAutoLoginStatus() }
+    override suspend fun dismissAutoLoginPrompt() { auto.value = auto.value.copy(shouldPromptSetup = false) }
+    override suspend fun triggerAutoLogin(ignoreVpnConflict: Boolean) {
+        auto.value = auto.value.copy(lastFailure = AutoLoginFailureReason.NETWORK.info())
+        ui.value = CampusAuthUiState.Error(com.ujsbox.core.common.DomainError.NetworkUnavailable, mode.value)
+    }
     override suspend fun savedStudentId() = ""
-    override suspend fun setNetworkMode(mode: CampusNetworkMode) { this.mode.value = mode; signOut() }
+    override suspend fun setNetworkMode(mode: CampusNetworkMode) { this.mode.value = mode; restoreSession() }
     override suspend fun login(studentId: String, password: String, rememberAccount: Boolean, captchaCode: String?, ignoreVpnConflict: Boolean) {
         ui.value = CampusAuthUiState.Error(com.ujsbox.core.common.DomainError.NetworkUnavailable, mode.value)
     }
@@ -69,12 +92,12 @@ class StubCampusAuthRepository : CampusAuthRepository {
     }
     override suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean, landingUrl: String,
         capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean) = openWebLogin(studentId, rememberAccount, ignoreVpnConflict)
-    override suspend fun cancelWebLogin() = signOut()
+    override suspend fun cancelWebLogin() = restoreSession()
     override suspend fun restoreSessionIgnoringVpnConflict() = restoreSession()
-    override suspend fun restoreSession() = signOut()
+    override suspend fun restoreSession() { ui.value = CampusAuthUiState.SignedOut("", mode.value, null) }
     override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) {
         throw CampusFailure(com.ujsbox.core.common.DomainError.NetworkUnavailable)
     }
     override suspend fun loadCaptchaImage(): ByteArray? = null
-    override suspend fun signOut() { session.value = CampusAuthSessionState.SignedOut; ui.value = CampusAuthUiState.SignedOut("", mode.value, null) }
+    override suspend fun signOut() { clearSavedAutoLoginCredentials(); restoreSession() }
 }

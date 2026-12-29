@@ -68,7 +68,9 @@ class DefaultPortalRepository(private val client: CampusSessionClient, private v
             else listOf(target, "https://pass.ujs.edu.cn/cas/login", "https://pass.ujs.edu.cn/")
         val cookies = origins.distinct().flatMap { client.exportCookiesForUrl(it) }
             .distinctBy { Triple(it.domain.lowercase(), it.path, it.name) }
-        if (context() != start) throw CampusFailure(DomainError.AuthExpired("会话已变更，请重新打开服务"))
+        val current = context()
+        if (current != start) throw CampusFailure(DomainError.AuthExpired(if (current.session == CampusAuthSessionState.Expired)
+            CAMPUS_SESSION_EXPIRED_NOTICE else "会话已变更，请重新打开服务"))
         cache.write(StorageNamespace.PORTAL, "lastService.v1", entry.serviceId)
         diagnostics?.record("Portal", "service=${entry.serviceId} target=${sanitizeUrlForLog(target)} viaWebVpn=${response.viaWebVpn} grants=${cookies.size} domains=${cookies.map { it.domain }.distinct().joinToString()}")
         PortalLaunchPlan(entry.serviceId, entry.title, target, response.viaWebVpn, cookies)

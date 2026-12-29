@@ -19,7 +19,7 @@ func domainErrorMessage(_ error: DomainError) -> String {
     case .parseFailure(let failure):
         return failure.userMessage.isEmpty ? "数据解析失败，请稍后重试。" : failure.userMessage
     case .authExpired(let auth):
-        return auth.userMessage.isEmpty ? "校园登录状态已过期，请重新登录。" : auth.userMessage
+        return auth.userMessage.isEmpty ? "校内认证已过期，可能是你在其他设备或网页登录后导致本机下线，本地数据未丢失。" : auth.userMessage
     case .vpnConflict(let conflict):
         return conflict.userMessage.isEmpty ? "检测到当前系统网络或 VPN 可能影响校内服务访问。" : conflict.userMessage
     case .bluetoothOff:

@@ -28,6 +28,7 @@ struct MeView: View {
     let updateState: AppUpdateUiState?
     @Binding var autoSyncCourse: Bool
     let onLogin: () -> Void
+    var onTriggerAutoLogin: (() -> Void)? = nil
     let onDiagnostics: (() -> Void)?
     @State private var activeSheet: ActiveSheet?
     @State private var pendingSheet: ActiveSheet?
@@ -302,33 +303,90 @@ struct MeView: View {
     }
 
     private var identity: some View {
-        Button(action: onLogin) {
-            HStack(spacing: UjsSpacing.md) {
-                Image(systemName: dashboard.connected ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
-                    .font(.largeTitle).foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: UjsSpacing.xs) {
-                    Text("江苏大学统一身份认证").font(.headline)
-                    Text("\(dashboard.offline ? "离线模式" : dashboard.accountLabel) · \(dashboard.networkLabel)")
-                        .font(.subheadline).monospacedDigit().foregroundStyle(.secondary).privacySensitive()
-                    Text(dashboard.offline ? "仅显示缓存，下拉重试连接" : (dashboard.connected ? "管理登录与网络通道" : "登录后查看个人校园数据"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+        let autoLogin = dashboard.autoLogin
+        let signedOutNotice = CampusAutoLoginPresentation.signedOutNotice(from: dashboard.authState)
+        let subtitle: String = {
+            if dashboard.offline { return "仅显示缓存，下拉重试连接" }
+            if autoLogin.isAutoLoggingIn { return "正在自动恢复校内连接…" }
+            if dashboard.connected {
+                if autoLogin.isAutoLoginPaused { return "已连接 · 自动登录已暂停，点击查看" }
+                if autoLogin.autoLoginEnabled { return "已连接 · 已开启自动登录" }
+                return "管理登录、自动登录与网络通道"
             }
-            .frame(minHeight: UjsTouchTarget.minimum)
-            .contentShape(Rectangle())
+            if autoLogin.sessionKickedOut {
+                return autoLogin.lastFailure?.userMessage
+                    ?? signedOutNotice
+                    ?? "可能因其他设备或网页登录下线，本地数据未丢失"
+            }
+            if autoLogin.hasLoggedInBefore {
+                return autoLogin.lastFailure?.userMessage
+                    ?? signedOutNotice
+                    ?? "当前网络线路未连接，可切换线路或重新连接"
+            }
+            return "登录后查看个人校园数据"
+        }()
+
+        return HStack(spacing: UjsSpacing.md) {
+            Button(action: onLogin) {
+                HStack(spacing: UjsSpacing.md) {
+                    Image(systemName: dashboard.connected ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
+                        .font(.largeTitle).foregroundStyle(.tint)
+                    VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                        Text("江苏大学统一身份认证").font(.headline)
+                        Text("\(dashboard.offline ? "离线模式" : dashboard.accountLabel) · \(dashboard.networkLabel)")
+                            .font(.subheadline).monospacedDigit().foregroundStyle(.secondary).privacySensitive()
+                        Text(subtitle)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if dashboard.connected || dashboard.offline || !autoLogin.hasSavedCredentials || autoLogin.isAutoLoggingIn {
+                        Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(minHeight: UjsTouchTarget.minimum)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if !dashboard.connected && !dashboard.offline && autoLogin.hasSavedCredentials && !autoLogin.isAutoLoggingIn {
+                Button {
+                    if let onTriggerAutoLogin {
+                        onTriggerAutoLogin()
+                    } else {
+                        session.campusAuthViewModel.onEvent(event: CampusAuthUiEventTriggerAutoLogin.shared)
+                    }
+                } label: {
+                    Text("一键重登")
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: UjsTouchTarget.minimum)
+                }
+                .ujsGlassButton(prominent: false)
+            }
         }
-        .buttonStyle(.plain)
     }
 
     private var campusAccountRow: some View {
-        Button(action: onLogin) {
+        let autoLogin = dashboard.autoLogin
+        let statusText: String = {
+            if autoLogin.isAutoLoggingIn { return "自动重连中…" }
+            if dashboard.connected {
+                if autoLogin.isAutoLoginPaused { return "已连接 · 自动登录已暂停" }
+                if autoLogin.autoLoginEnabled { return "已连接 · 自动登录" }
+                return "已连接"
+            }
+            if dashboard.offline { return "离线缓存" }
+            if autoLogin.sessionKickedOut { return "会话已下线" }
+            if autoLogin.hasLoggedInBefore { return "当前线路未连接" }
+            return dashboard.accountLabel
+        }()
+        let needsAttention = dashboard.authConflict != nil || autoLogin.sessionKickedOut || autoLogin.isAutoLoginPaused
+
+        return Button(action: onLogin) {
             LabeledContent {
-                Text(dashboard.connected ? "已连接" : (dashboard.offline ? "离线缓存" : dashboard.accountLabel))
+                Text(statusText)
                     .font(.subheadline)
                     .monospacedDigit()
-                    .foregroundStyle(dashboard.authConflict != nil ? UjsSemanticColors.dangerTint : .secondary)
+                    .foregroundStyle(needsAttention ? UjsSemanticColors.dangerTint : .secondary)
             } label: {
                 Label("统一身份认证", systemImage: "graduationcap")
             }
@@ -336,7 +394,7 @@ struct MeView: View {
         }
         .buttonStyle(.plain)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if dashboard.hasCampusAccess {
+            if dashboard.hasCampusAccess || autoLogin.hasLoggedInBefore {
                 Button(role: .destructive) {
                     promptLogout(.campus)
                 } label: {
@@ -345,7 +403,7 @@ struct MeView: View {
             }
         }
         .contextMenu {
-            if dashboard.hasCampusAccess {
+            if dashboard.hasCampusAccess || autoLogin.hasLoggedInBefore {
                 Button(role: .destructive) {
                     promptLogout(.campus)
                 } label: {

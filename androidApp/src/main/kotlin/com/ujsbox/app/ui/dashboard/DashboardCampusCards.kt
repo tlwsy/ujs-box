@@ -304,6 +304,10 @@ private fun LoginAction(onLogin: () -> Unit) {
 internal fun DashboardIssue(error: DomainError, onLogin: () -> Unit, retry: (Boolean) -> Unit) {
     if (error is DomainError.AuthExpired) {
         DashboardCaption("校内登录已过期")
+        val detail = error.userMessage.trim()
+        if (detail.isNotEmpty() && detail != "会话已过期" && detail != "校内登录已过期") {
+            DashboardCaption(detail)
+        }
         LoginAction(onLogin)
         return
     }

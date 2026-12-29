@@ -8,6 +8,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +33,8 @@ import com.ujsbox.feature.academic.AcademicUiState
 import com.ujsbox.feature.academic.AcademicViewModel
 import com.ujsbox.feature.feedback.FeedbackUiEvent
 import com.ujsbox.feature.feedback.FeedbackViewModel
+import com.ujsbox.schoolauth.CampusAuthUiEvent
+import com.ujsbox.schoolauth.CampusAuthUiState
 import com.ujsbox.schoolauth.CampusAuthViewModel
 import com.ujsbox.shared.AppDataWipeResult
 import kotlinx.coroutines.flow.first
@@ -86,12 +89,45 @@ internal fun UjsBoxRootScreen(
     val access = observeCampusAccess(campusAuthViewModel, models.campusSessionClient)
     var showDevSheet by remember { mutableStateOf(false) }
     var showAuthSheet by remember { mutableStateOf(false) }
+    var promptDismissedForSession by remember { mutableStateOf(false) }
+    var lastAutoOpenedChallengeKey by remember { mutableStateOf<String?>(null) }
     var inspectedCrash by remember { mutableStateOf<CrashReport?>(null) }
     var scanPresentation by remember { mutableStateOf<UnifiedScanPresentation?>(null) }
     var pendingTimetableImport by remember { mutableStateOf<Pair<String, String?>?>(null) }
     val pendingCrash = crashReporter?.unacknowledgedCrash?.collectAsStateWithLifecycle()?.value
     val updateState by models.appUpdateViewModel.state.collectAsStateWithLifecycle()
     val onLogin = { showAuthSheet = true }
+    val onTriggerAutoLogin: () -> Unit = {
+        lastAutoOpenedChallengeKey = null
+        if (interactiveChallengeKey(access.authState) != null) {
+            lastAutoOpenedChallengeKey = interactiveChallengeKey(access.authState)
+            showAuthSheet = true
+        } else {
+            campusAuthViewModel.onEvent(CampusAuthUiEvent.TriggerAutoLogin)
+        }
+    }
+
+    LaunchedEffect(access.autoLogin.shouldPromptSetup) {
+        if (!access.autoLogin.shouldPromptSetup) {
+            promptDismissedForSession = false
+        }
+    }
+
+    val hasCrashModal = crashReporter != null && (pendingCrash != null || inspectedCrash != null)
+    val showAutoLoginPrompt = !hasCrashModal &&
+        postWipeWarning == null &&
+        !promptDismissedForSession &&
+        shouldPresentAutoLoginPrompt(access.authState, access.autoLogin)
+
+    val challengeKey = interactiveChallengeKey(access.authState)
+    LaunchedEffect(challengeKey, showAutoLoginPrompt) {
+        if (challengeKey == null) {
+            lastAutoOpenedChallengeKey = null
+        } else if (!showAutoLoginPrompt && challengeKey != lastAutoOpenedChallengeKey) {
+            lastAutoOpenedChallengeKey = challengeKey
+            showAuthSheet = true
+        }
+    }
 
     LaunchedEffect(pendingTimetableImport) {
         val (shareCode, nicknameOverride) = pendingTimetableImport ?: return@LaunchedEffect
@@ -180,6 +216,7 @@ internal fun UjsBoxRootScreen(
                     access = access,
                     navigation = navigation,
                     onLogin = onLogin,
+                    onTriggerAutoLogin = onTriggerAutoLogin,
                     onDiagnostics = if (developerModeEnabled) ({ showDevSheet = true }) else null,
                     dynamicColorEnabled = dynamicColorEnabled,
                     onSetDynamicColor = onSetDynamicColor,
@@ -241,6 +278,9 @@ internal fun UjsBoxRootScreen(
     }
 
     if (showAuthSheet) {
+        DisposableEffect(campusAuthViewModel) {
+            onDispose { campusAuthViewModel.clearPendingLoginRetry() }
+        }
         ModalBottomSheet(
             onDismissRequest = { showAuthSheet = false },
             shape = UjsRadius.sheetShape,
@@ -308,6 +348,29 @@ internal fun UjsBoxRootScreen(
             report = inspectedCrash!!,
             crashReporter = crashReporter,
             onDismiss = { inspectedCrash = null },
+        )
+    }
+
+    if (showAutoLoginPrompt) {
+        CampusAutoLoginPromptDialog(
+            prefillStudentId = resolvePrefillStudentId(access.authState),
+            isAuthenticated = access.authState is CampusAuthUiState.Authenticated,
+            isBusy = access.autoLogin.isAutoLoggingIn,
+            authError = (access.authState as? CampusAuthUiState.Error)?.error,
+            onSaveCredentials = { studentId, password, enableAutoLogin, triggerLoginIfNeeded ->
+                campusAuthViewModel.onEvent(
+                    CampusAuthUiEvent.SaveAutoLoginCredentials(
+                        studentId = studentId,
+                        password = password,
+                        enableAutoLogin = enableAutoLogin,
+                        triggerLoginIfNeeded = triggerLoginIfNeeded,
+                    ),
+                )
+            },
+            onDismissPrompt = {
+                promptDismissedForSession = true
+                campusAuthViewModel.onEvent(CampusAuthUiEvent.DismissAutoLoginPrompt)
+            },
         )
     }
 

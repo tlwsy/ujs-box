@@ -77,20 +77,22 @@ struct SystemActivitySubscriptions: ViewModifier {
                     syncParcelWidgetSnapshot(snapshot: snapshot)
                 }
             }
-            .task(id: dashboard.activeScope) {
-                let owner = dashboard.activeScope
+            .task(id: campusScope) {
+                let retainedScope = campusScope
                 for await academicState in session.academicViewModel.state {
-                    guard !Task.isCancelled, dashboard.activeScope == owner else { return }
-                    if owner != nil { dashboard.academic = academicState }
-                    if campusScope != nil, case .content(let content) = onEnum(of: academicState) {
-                        let termLabel = content.termLabel.isEmpty ? "当前学期" : content.termLabel
-                        dashboard.latestTodaySummary = content.todaySummary
-                        dashboard.latestAcademicTermLabel = termLabel
-                        session.liveActivities.autoSyncTodayCourse(
-                            summary: content.todaySummary,
-                            semesterLabel: termLabel,
-                            autoSyncEnabled: autoSyncCourseLiveActivity
-                        )
+                    guard !Task.isCancelled, campusScope == retainedScope else { return }
+                    if retainedScope != nil {
+                        dashboard.academic = academicState
+                        if case .content(let content) = onEnum(of: academicState) {
+                            let termLabel = content.termLabel.isEmpty ? "当前学期" : content.termLabel
+                            dashboard.latestTodaySummary = content.todaySummary
+                            dashboard.latestAcademicTermLabel = termLabel
+                            session.liveActivities.autoSyncTodayCourse(
+                                summary: content.todaySummary,
+                                semesterLabel: termLabel,
+                                autoSyncEnabled: autoSyncCourseLiveActivity
+                            )
+                        }
                     }
                 }
             }

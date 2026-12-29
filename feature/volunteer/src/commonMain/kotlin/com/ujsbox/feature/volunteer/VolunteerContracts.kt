@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.ujsbox.core.common.DomainError
 import com.ujsbox.core.storage.SecureStorage
 import com.ujsbox.schoolauth.CampusSessionClient
+import com.ujsbox.schoolauth.CAMPUS_SESSION_EXPIRED_NOTICE
 import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusFailure
 import com.ujsbox.schoolauth.VpnConflictException
@@ -72,7 +73,7 @@ class VolunteerViewModel internal constructor(
                 updatedGoal = null
                 badge.value = VolunteerHeadlineSnapshot()
                 screen.value = VolunteerUiState(loading = next.active, error = when (next.auth) {
-                    CampusAuthSessionState.Expired -> DomainError.AuthExpired("校内登录已失效，请重新认证")
+                    CampusAuthSessionState.Expired -> DomainError.AuthExpired(CAMPUS_SESSION_EXPIRED_NOTICE)
                     else -> null
                 })
                 load(next, ignore = false, signedOut = signedOut)
@@ -91,7 +92,8 @@ class VolunteerViewModel internal constructor(
         val owner = session ?: return
         if (!current(owner)) return
         if (!owner.active && (!owner.offline || event is VolunteerUiEvent.UpdateGoal || event is VolunteerUiEvent.Refresh)) {
-            screen.value = screen.value.copy(error = DomainError.AuthExpired("请重新连接校园账号"))
+            screen.value = screen.value.copy(error = DomainError.AuthExpired(if (owner.auth == CampusAuthSessionState.Expired)
+                CAMPUS_SESSION_EXPIRED_NOTICE else "请重新连接校园账号"))
             return
         }
         val ui = screen.value

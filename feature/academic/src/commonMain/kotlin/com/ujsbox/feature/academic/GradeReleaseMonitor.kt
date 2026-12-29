@@ -1,6 +1,7 @@
 package com.ujsbox.feature.academic
 
 import com.ujsbox.core.common.DomainError
+import com.ujsbox.schoolauth.CAMPUS_SESSION_EXPIRED_NOTICE
 import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusFailure
 import kotlinx.coroutines.CancellationException
@@ -242,7 +243,7 @@ class GradeReleaseMonitor internal constructor(
         val fresh = try {
             checkScope(scope)
             if (repository.sessionState.value == CampusAuthSessionState.Expired)
-                throw CampusFailure(DomainError.AuthExpired("请重新登录统一身份认证"))
+                throw CampusFailure(DomainError.AuthExpired(CAMPUS_SESSION_EXPIRED_NOTICE))
             repository.refreshGradesForWatch()
         } catch (cancel: CancellationException) { throw cancel }
         catch (e: Exception) { return@withLock finish(scope, null, e, fromTab = false) }

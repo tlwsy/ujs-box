@@ -7,7 +7,9 @@ struct TodayDashboardView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let hub: CampusHubState?
     let uxPrefs: AppUxPreferencesState
+    let hasLocalCampusScope: Bool
     let onLogin: () -> Void
+    let onTriggerAutoLogin: (() -> Void)?
     @State private var isEditing: Bool
     @State private var showGuideSheet = false
     @State private var pendingLoginAfterGuide = false
@@ -22,12 +24,16 @@ struct TodayDashboardView: View {
             dndEndHour: 7,
             preferenceError: false
         ),
+        hasLocalCampusScope: Bool = false,
         onLogin: @escaping () -> Void,
+        onTriggerAutoLogin: (() -> Void)? = nil,
         initialEditing: Bool = false
     ) {
         self.hub = hub
         self.uxPrefs = uxPrefs
+        self.hasLocalCampusScope = hasLocalCampusScope
         self.onLogin = onLogin
+        self.onTriggerAutoLogin = onTriggerAutoLogin
         _isEditing = State(initialValue: initialEditing)
     }
 
@@ -129,7 +135,13 @@ struct TodayDashboardView: View {
                     } else if !dashboard.connected || dashboard.authConflict != nil {
                         signInCard
                     }
-                    let cards = hub.cards.filter { $0.visible && (dashboard.hasCampusAccess || !$0.requiresCampusAccess) }
+                    let cards = hub.cards.filter { item in
+                        item.visible && (
+                            dashboard.hasCampusAccess ||
+                                !item.requiresCampusAccess ||
+                                (item.key == "academic" && hasLocalCampusScope)
+                        )
+                    }
                     ForEach(rows(cards), id: \.id) { row in
                         if let second = row.second {
                             HStack(alignment: .top, spacing: UjsSpacing.md) {
@@ -191,20 +203,54 @@ struct TodayDashboardView: View {
         }
     }
 
-    private var identity: some View {
-        Button(action: onLogin) {
-            Label(dashboard.offline ? "离线模式" : (dashboard.connected ? "校内已连接" : "校内未连接"),
-                  systemImage: dashboard.connected ? "checkmark.circle.fill" : "person.crop.circle")
-                .font(.subheadline)
-                .foregroundStyle(dashboard.connected ? UjsSemanticColors.successTint : .secondary)
-                .frame(minHeight: UjsTouchTarget.minimum)
+    @ViewBuilder private var identity: some View {
+        if dashboard.connected && dashboard.autoLogin.hasLoggedInBefore {
+            EmptyView()
+        } else {
+            Button(action: onLogin) {
+                let labelText: String = {
+                    if dashboard.offline { return "离线模式" }
+                    if dashboard.connected { return "校内已连接" }
+                    if dashboard.autoLogin.isAutoLoggingIn { return "自动重连中…" }
+                    if dashboard.autoLogin.sessionKickedOut { return "会话已下线" }
+                    if dashboard.autoLogin.hasLoggedInBefore { return "当前线路未连接" }
+                    return "校内未连接"
+                }()
+                let symbol: String = {
+                    if dashboard.connected { return "checkmark.circle.fill" }
+                    if dashboard.autoLogin.isAutoLoggingIn { return "arrow.triangle.2.circlepath" }
+                    if dashboard.autoLogin.sessionKickedOut { return "exclamationmark.triangle" }
+                    return "person.crop.circle"
+                }()
+                Label(labelText, systemImage: symbol)
+                    .font(.subheadline)
+                    .foregroundStyle(
+                        dashboard.connected
+                            ? UjsSemanticColors.successTint
+                            : (dashboard.autoLogin.sessionKickedOut ? UjsSemanticColors.warningTint : .secondary)
+                    )
+                    .frame(minHeight: UjsTouchTarget.minimum)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder private var signInCard: some View {
         if let conflict = dashboard.authConflict {
             CampusConnectionIssue(conflict: conflict)
+        } else if dashboard.autoLogin.hasLoggedInBefore {
+            TodayCampusSessionRecoveryCardView(
+                autoLogin: dashboard.autoLogin,
+                signedOutNotice: CampusAutoLoginPresentation.signedOutNotice(from: dashboard.authState),
+                onTriggerAutoLogin: {
+                    if let onTriggerAutoLogin {
+                        onTriggerAutoLogin()
+                    } else {
+                        session.campusAuthViewModel.onEvent(event: CampusAuthUiEventTriggerAutoLogin.shared)
+                    }
+                },
+                onLogin: onLogin
+            )
         } else if !uxPrefs.onboardingDismissed {
             TodayFirstRunCardView(
                 onLogin: onLogin,

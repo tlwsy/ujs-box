@@ -315,7 +315,7 @@ cd iosApp && xcodegen generate
 - 🗂️ **[docs/archive/README.md](docs/archive/README.md)**：早期 `phase-1` ~ `phase-4` 交接与重构基线归档（共 10 份，仅作历史溯源）
 
 <details>
-<summary>📑 <strong>展开查看当前有效的 20 份跨端共享契约与发布文档索引（<code>docs/</code>）</strong></summary>
+<summary>📑 <strong>展开查看当前有效的 21 份跨端共享契约与发布文档索引（<code>docs/</code>）</strong></summary>
 
 <br />
 
@@ -324,6 +324,9 @@ cd iosApp && xcodegen generate
 - [docs/release-config-hosting.md](docs/release-config-hosting.md) — 远程熔断配置与版本清单自定义域名托管与回退部署指南
 - [docs/feedback-contracts.md](docs/feedback-contracts.md) — 应用内匿名意见反馈与离线同步契约
 - [docs/ux-audit-issue-19.md](docs/ux-audit-issue-19.md) — 使用体验走查与设置中心演进记录
+
+### 校园认证（`:school-auth`）
+- [docs/campus-auto-login-contracts.md](docs/campus-auto-login-contracts.md) — 会话失效提示、自动登录、验证降级与凭据清理
 
 ### 教务、课表与成绩（`:feature:academic`）
 - [docs/timetable-offline-first-contracts.md](docs/timetable-offline-first-contracts.md) — 教务离线优先与缓存刷新契约

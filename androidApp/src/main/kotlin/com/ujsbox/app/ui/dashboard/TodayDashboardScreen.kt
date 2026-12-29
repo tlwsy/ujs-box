@@ -20,10 +20,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.ujsbox.app.R
 import com.ujsbox.app.design.*
 import com.ujsbox.app.ui.ServiceShortcuts
+import com.ujsbox.app.ui.TodayCampusSessionRecoveryCard
 import com.ujsbox.app.ui.serviceBadges
 import com.ujsbox.app.ui.settings.OnboardingGuideSheet
 import com.ujsbox.app.ui.settings.TodayFirstRunCard
 import com.ujsbox.app.ui.settings.TodaySignedOutCard
+import com.ujsbox.schoolauth.CampusAutoLoginStatus
 import com.ujsbox.feature.academic.AcademicUiEvent
 import com.ujsbox.feature.academic.AcademicUiState
 import com.ujsbox.feature.academic.AcademicViewModel
@@ -89,6 +91,10 @@ internal fun TodayDashboardScreen(
     onOpenExams: () -> Unit = onAcademic,
     onOpenPaymentCode: () -> Unit = { onNative("card") },
     onOpenScan: () -> Unit = {},
+    autoLogin: CampusAutoLoginStatus = CampusAutoLoginStatus(),
+    signedOutNotice: String? = null,
+    hasLocalCampusScope: Boolean = false,
+    onTriggerAutoLogin: () -> Unit = onLogin,
 ) {
     var editing by rememberSaveable(initialEditing) { mutableStateOf(initialEditing) }
     var showGuideSheet by remember { mutableStateOf(false) }
@@ -111,7 +117,13 @@ internal fun TodayDashboardScreen(
     val cardState by card.state.collectAsStateWithLifecycle()
     val canViewRecords = signedIn || offline
     val badges = serviceBadges(canViewRecords, volunteer, mail, water, laundry, study, parcel, card, bath)
-    val visibleCards = prefs.cards.filter { it.visible && (canViewRecords || !it.requiresCampusAccess) }
+    val visibleCards = prefs.cards.filter { cardItem ->
+        cardItem.visible && (
+            canViewRecords ||
+                !cardItem.requiresCampusAccess ||
+                (cardItem.key == "academic" && hasLocalCampusScope)
+            )
+    }
     val allVisibleKeys = prefs.cards.filter { it.visible }.map { it.key }
     val showBus = "bus" in allVisibleKeys
     val showStudy = "study" in allVisibleKeys
@@ -324,7 +336,14 @@ internal fun TodayDashboardScreen(
                 }
             } else if (!signedIn) {
                 item(key = "login") {
-                    if (uxState != null && !uxState.onboardingDismissed) {
+                    if (autoLogin.hasLoggedInBefore) {
+                        TodayCampusSessionRecoveryCard(
+                            autoLogin = autoLogin,
+                            signedOutNotice = signedOutNotice,
+                            onTriggerAutoLogin = onTriggerAutoLogin,
+                            onLogin = onLogin,
+                        )
+                    } else if (uxState != null && !uxState.onboardingDismissed) {
                         TodayFirstRunCard(
                             onLogin = onLogin,
                             onOpenGuide = { showGuideSheet = true },

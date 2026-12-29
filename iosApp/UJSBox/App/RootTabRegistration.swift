@@ -9,6 +9,7 @@ struct RootTabContext {
     let hasLocalCampusScope: Bool
     let autoSyncCourse: Binding<Bool>
     let onLogin: () -> Void
+    let onTriggerAutoLogin: () -> Void
     let onDiagnostics: (() -> Void)?
 }
 
@@ -26,7 +27,13 @@ struct RootTabRegistration: Identifiable {
 
     static let all: [Self] = [
         Self(id: .today, title: "今日", symbol: "sun.max") { context in
-            AnyView(TodayDashboardView(hub: context.hub, uxPrefs: context.uxPrefs, onLogin: context.onLogin))
+            AnyView(TodayDashboardView(
+                hub: context.hub,
+                uxPrefs: context.uxPrefs,
+                hasLocalCampusScope: context.hasLocalCampusScope,
+                onLogin: context.onLogin,
+                onTriggerAutoLogin: context.onTriggerAutoLogin
+            ))
         },
         Self(
             id: .academic, title: "课表", symbol: "calendar", aliases: ["schedule"],
@@ -54,6 +61,7 @@ struct RootTabRegistration: Identifiable {
                 updateState: context.updateState,
                 autoSyncCourse: context.autoSyncCourse,
                 onLogin: context.onLogin,
+                onTriggerAutoLogin: context.onTriggerAutoLogin,
                 onDiagnostics: context.onDiagnostics
             ))
         }
