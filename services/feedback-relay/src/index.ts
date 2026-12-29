@@ -49,6 +49,10 @@ export async function handle(request: Request, env: Env, gh: GitHub = github(env
     return json({error: "not_found"}, 404)
   } catch (error) {
     if (error instanceof HttpError) {
+      if (error.status === 502) {
+        const safe = /^github_(jwt_invalid|configuration|token_error|(token|issue|comment)_4\d\d|upstream_error|unavailable)$/
+        return json({error: safe.test(error.message) ? error.message : "github_unavailable"}, 502)
+      }
       return json({error: error.message}, error.status, error.retry ? {"Retry-After": String(error.retry)} : {})
     }
     return json({error: "service_unavailable"}, 503)

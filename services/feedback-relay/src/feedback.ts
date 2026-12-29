@@ -1,6 +1,6 @@
 import { check, clean, Env, HttpError, input, uuid } from "./common"
 import { describe, Image, imageColumns } from "./attachments"
-import { GitHub, Rejected } from "./github"
+import { GitHub, GitHubError, Rejected } from "./github"
 
 export type Item = {
   id: string, submitter_id: string, client_submission_id: string, category: string, title: string, description: string,
@@ -85,7 +85,7 @@ async function deliver<T>(db: D1Database, key: string, create: (marker: string) 
     if (error instanceof Rejected) {
       await db.prepare("DELETE FROM deliveries WHERE marker=?").bind(marker).run()
     }
-    throw new HttpError(502, "github_unavailable")
+    throw error instanceof GitHubError ? error : new GitHubError("github_unavailable")
   }
 }
 

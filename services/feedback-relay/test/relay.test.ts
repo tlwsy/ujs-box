@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers"
 import { applyD1Migrations } from "cloudflare:test"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { Env, hex, hmac, utf8 } from "../src/common"
-import { github, GitHub } from "../src/github"
+import { derElement, github, GitHub } from "../src/github"
 import { handle } from "../src/index"
 
 const bindings = env as unknown as Env & {MIGRATIONS: Parameters<typeof applyD1Migrations>[1]}
@@ -47,6 +47,118 @@ function client(r2 = false) {
   }
   return {call, gh, user, settings, upload, submit, hook, payload}
 }
+
+describe("GitHub delivery", () => {
+  let pem: string
+  beforeAll(async () => {
+    const pair = await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:2048,
+      publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["sign","verify"]) as CryptoKeyPair
+    const der = await crypto.subtle.exportKey("pkcs8", pair.privateKey)
+    if (!(der instanceof ArrayBuffer)) throw new Error("Expected binary PKCS#8")
+    // WebCrypto RSA-2048 PKCS#8 has a four-byte SEQUENCE header, version and
+    // algorithm (18 bytes), then a four-byte OCTET STRING header.
+    const bytes = new Uint8Array(der)
+    expect(Array.from(bytes.slice(22,24))).toEqual([4, 0x82])
+    pem = " \uFEFF\r\n-----BEGIN RSA PRIVATE KEY-----\\n" + btoa(String.fromCharCode(...bytes.slice(26))) +
+      "\\n-----END RSA PRIVATE KEY-----\r\n "
+  })
+  const installation = () => Response.json({token:secret(),expires_at:new Date(Date.now()+3600000).toISOString()})
+
+  it.each([
+    ["token", 301], ["token", 302], ["token", 307],
+    ["issue", 303], ["issue", 308], ["issue", 304], ["issue", 399],
+  ] as const)("blocks %s redirects (%i) in workerd without contacting Location", async (stage, status) => {
+    const c = client()
+    c.settings.GITHUB_APP_PRIVATE_KEY = pem
+    const calls: string[] = []
+    Object.assign(c.gh, github(c.settings, async (url, init) => {
+      // Use workerd's Request constructor with the actual options, even though the network is stubbed.
+      const request = new Request(url, init)
+      const exchange = request.url.endsWith("/access_tokens")
+      calls.push([new URL(request.url).host, exchange ? "token" : "issue", init?.redirect, request.redirect].join(" "))
+      if (exchange && stage === "issue") return installation()
+      return new Response(null, {status, headers: {Location: "https://redirect.invalid/other"}})
+    }))
+    const result = await c.submit()
+    const expected = ["api.github.com token manual manual"]
+    if (stage === "issue") expected.push("api.github.com issue manual manual")
+    expect(calls).toEqual(expected)
+    expect(result.status).toBe(502)
+    expect(await result.json()).toEqual({error: stage === "token" ? "github_token_error" : "github_upstream_error"})
+  })
+
+  it("encodes minimal DER lengths", () => {
+    for (const [size, length] of [[0,[0]], [127,[127]], [128,[129,128]], [255,[129,255]],
+      [256,[130,1,0]], [65536,[131,1,0,0]]] as const) {
+      expect(Array.from(derElement(4,new Uint8Array(size)).slice(0,1+length.length))).toEqual([4,...length])
+    }
+  })
+
+  it("normalizes BOM and whitespace in GitHub configuration and accepts PKCS#1", async () => {
+    const c = client()
+    const app = c.settings.GITHUB_APP_ID, install = c.settings.GITHUB_INSTALLATION_ID
+    for (const name of ["GITHUB_APP_ID","GITHUB_INSTALLATION_ID","GITHUB_REPO_OWNER","GITHUB_REPO_NAME"] as const) {
+      c.settings[name] = " \uFEFF\r\n" + c.settings[name] + "\r\n "
+    }
+    c.settings.GITHUB_APP_PRIVATE_KEY = pem
+    const paths: string[] = []
+    Object.assign(c.gh, github(c.settings, async (url, init) => {
+      paths.push(new URL(String(url)).pathname)
+      if (paths.length === 1) {
+        const claims = new Headers(init?.headers).get("Authorization")!.split(".")[1]
+        expect(JSON.parse(atob(claims.replace(/-/g,"+").replace(/_/g,"/"))).iss).toBe(app)
+        expect(JSON.parse(String(init?.body)).repositories).toEqual(["project"])
+        return installation()
+      }
+      return Response.json({number:++issue, html_url:"https://github.com/owner/project/issues/" + issue})
+    }))
+    expect((await c.submit()).status).toBe(200)
+    expect(paths).toEqual(["/app/installations/" + install + "/access_tokens","/repos/owner/project/issues"])
+    expect((await c.hook("issues","closed",issue)).status).toBe(200)
+  })
+
+  it.each([
+    ["jwt", 0, "github_jwt_invalid", false],
+    ["token", 401, "github_token_401", false], ["token", 403, "github_token_403", false],
+    ["token", 404, "github_token_404", false], ["token", 422, "github_token_422", false],
+    ["token", 503, "github_token_error", false], ["token", 0, "github_token_error", false],
+    ["token", 302, "github_token_error", false], ["issue", 307, "github_upstream_error", true],
+    ["comment", 308, "github_upstream_error", true],
+    ["issue", 403, "github_issue_403", false], ["issue", 404, "github_issue_404", false],
+    ["issue", 410, "github_issue_410", false], ["issue", 422, "github_issue_422", false],
+    ["issue", 408, "github_upstream_error", true], ["issue", 429, "github_upstream_error", true],
+    ["issue", 503, "github_upstream_error", true], ["issue", 0, "github_upstream_error", true],
+    ["issue", 201, "github_upstream_error", true], ["comment", 201, "github_upstream_error", true],
+    ["comment", 403, "github_comment_403", false], ["comment", 404, "github_comment_404", false],
+    ["comment", 422, "github_comment_422", false], ["comment", 502, "github_upstream_error", true],
+  ] as const)("sanitizes %s %i and preserves the correct reservation", async (stage,status,code,keep) => {
+    const c = client()
+    let send = () => c.submit()
+    if (stage === "comment") {
+      const ticket = await (await c.submit()).json<{id:string}>()
+      const data = {clientCommentId:id(),body:"private fixture"}
+      send = () => c.call("feedback/" + ticket.id + "/comments","POST",data)
+    }
+    c.settings.GITHUB_APP_PRIVATE_KEY = stage === "jwt" ? "invalid" : pem
+    let writes = 0, searches = 0
+    Object.assign(c.gh, github(c.settings, async (url, init) => {
+      if (String(url).endsWith("access_tokens")) {
+        if (stage !== "token") return installation()
+      } else if (init?.method === "GET") {
+        searches++
+        return Response.json([])
+      } else writes++
+      if (!status) throw new Error("private fixture")
+      return Response.json({message:"private fixture"},{status})
+    }))
+    const first = await send()
+    expect(first.status).toBe(502)
+    expect(await first.json()).toEqual({error:code})
+    expect((await send()).status).toBe(keep ? 409 : 502)
+    expect(searches).toBe(keep ? 1 : 0)
+    expect(writes).toBe(stage === "jwt" || stage === "token" ? 0 : keep ? 1 : 2)
+  })
+})
 
 describe("feedback relay", () => {
   it.each([false,true])("stores a single signed image with R2=%s", async r2 => {

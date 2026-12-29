@@ -19,7 +19,7 @@ export async function webhook(request: Request, env: Env) {
   const event = parse(raw) as Event
   const kind = request.headers.get("X-GitHub-Event")
   if (kind !== "issues" && kind !== "issue_comment") return
-  check(event.repository?.full_name.toLowerCase() === (env.GITHUB_REPO_OWNER + "/" + env.GITHUB_REPO_NAME).toLowerCase(), 403)
+  check(event.repository?.full_name.toLowerCase() === (env.GITHUB_REPO_OWNER.trim() + "/" + env.GITHUB_REPO_NAME.trim()).toLowerCase(), 403)
   const issue = event.issue
   check(issue && Number.isSafeInteger(issue.number))
   const db = env.DB

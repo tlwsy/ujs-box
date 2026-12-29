@@ -135,7 +135,7 @@ class FeedbackTest {
         withTimeout(5000) { next.store.records.first { it.ticket(id)?.remoteFeedbackId == remoteId } }
         withTimeout(5000) { next.refreshing.first { !it } }
         assertNull(next.store.bytes(image))
-        assertEquals(listOf(image, image), uploaded)
+        assertEquals(List(3) { image }, uploaded)
         assertEquals(1, submissions)
         val saved = cache.read(StorageNamespace.FEEDBACK, "feedback.v1.0")!!
         assertFalse(kotlin.io.encoding.Base64.decode(saved).decodeToString().contains(headers.single().removePrefix("Bearer ")))
@@ -157,7 +157,7 @@ class FeedbackTest {
         failedComment = false
         List(4) { async { m.checkAndSync(FeedbackSyncSource.NETWORK_RESTORED) } }.awaitAll()
         assertEquals(1, submissions)
-        assertEquals(listOf(comment.clientCommentId, comment.clientCommentId), sent)
+        assertEquals(List(3) { comment.clientCommentId }, sent)
         assertTrue(ticket().pendingComments.isEmpty())
         replies += RemoteComment(uid(), null, "maintainer", "维护者", "已收到", 3, 3)
         val update = m.checkAndSync(FeedbackSyncSource.BACKGROUND, true)
@@ -211,7 +211,7 @@ class FeedbackTest {
                 t.outboxState == FeedbackOutboxState.ATTACHMENT_FAILED && t.attachments.first().status == FeedbackAttachmentStatus.UPLOADED
             }
         }
-        assertEquals(3, uploaded.size)
+        assertEquals(5, uploaded.size)
         assertEquals(0, submissions)
         assertNull(restored.store.bytes(images.first().attachmentId))
         assertNotNull(restored.store.bytes(images.last().attachmentId))
@@ -220,6 +220,73 @@ class FeedbackTest {
         assertNull(restored.store.bytes(images.last().attachmentId))
         assertEquals(1, ticket().attachments.size)
         assertEquals(1, submissions)
+    }
+
+    @Test fun productionHistoryMergesOnceAfterOverrideClearsAndKeepsUploadedIds() = runBlocking {
+        val log = DiagnosticLogStore()
+        val source = FeedbackStore(cache, FeedbackRelayEndpointConfig(LEGACY_RELAY))
+        source.load()
+        source.edit { it.copy(title = "标题", description = "描述") }
+        val id = source.enqueue(null)
+        val remoteImage = uid()
+        val image = Uploaded(remoteImage, "$LEGACY_RELAY/v1/attachments/$remoteImage?token=fixture", 4, "image/jpeg", uid())
+        source.change(id) { it.copy(attachments = listOf(image.item(LEGACY_RELAY)), outboxState = FeedbackOutboxState.FAILED) }
+        source.merge { it.copy(cursor = 123, lastSync = 999) }
+        source.setEndpoint(PRODUCTION_RELAY)
+        val target = FeedbackStore(cache, FeedbackRelayEndpointConfig(PRODUCTION_RELAY), log)
+        target.load()
+        assertTrue(target.records.value.tickets.isEmpty())
+        assertTrue(log.entries.value.isEmpty())
+        target.setEndpoint(null)
+        val migrated = target.records.value
+        assertEquals(0L, migrated.cursor)
+        assertNull(migrated.lastSync)
+        val old = migrated.tickets.single()
+        assertEquals(id, old.localId)
+        assertEquals(remoteImage, old.attachments.single().remoteAttachmentId)
+        assertNull(old.attachments.single().url)
+        assertContains(log.entries.value.single().message, "stage=migrate_origin outcome=ok")
+        val rollback = FeedbackStore(cache, FeedbackRelayEndpointConfig(LEGACY_RELAY))
+        rollback.load()
+        assertTrue(rollback.records.value.tickets.isEmpty())
+        val fresh = image.copy(url = "$PRODUCTION_RELAY/v1/attachments/$remoteImage?token=fresh")
+        val mock = IsolatedHttpClient(NetworkNamespace.FEEDBACK, HttpClient(MockEngine { request ->
+            assertEquals("/v1/feedback", request.url.encodedPath)
+            if (request.method == HttpMethod.Post) {
+                val payload = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                assertEquals(JsonArray(listOf(JsonPrimitive(remoteImage))), payload["attachmentIds"])
+                respond(codec.encodeToString(RemoteTicket(remoteId, id, "bug", "标题", "描述", null, "open", 1,
+                    "https://github.com/test/test/issues/1", false, 1, 1, listOf(fresh), emptyList())))
+            } else {
+                assertEquals("0", request.url.parameters["since"])
+                respond(codec.encodeToString(UpdatePage(emptyList(), 1)))
+            }
+        }), ConstantCookiesStorage())
+        try {
+            val m = FeedbackReplyMonitor(FeedbackModuleEntry(config), cache, secure, mock,
+                FeedbackRelayEndpointConfig(PRODUCTION_RELAY), scope, log)
+            assertNull(m.checkAndSync(FeedbackSyncSource.MANUAL).error)
+            assertEquals(fresh.url, m.store.records.value.tickets.single().attachments.single().url)
+            assertEquals(1, log.entries.value.count { "stage=migrate_origin" in it.message })
+            assertFalse("fixture" in log.exportText() || "fresh" in log.exportText())
+        } finally { mock.close() }
+    }
+
+    @Test fun adoptionDeduplicatesByEitherIdAndPreservesTargetHistoryAndOutbox() {
+        val ticket = FeedbackTicket(uid(), FeedbackCategory.BUG, "目标", "描述", null, 1, 1, remoteFeedbackId = remoteId)
+        val first = FeedbackPendingComment(uid(), "一", 1)
+        val second = FeedbackPendingComment(uid(), "二", 2)
+        val localDuplicate = ticket.copy(title = "旧", remoteFeedbackId = null, pendingComments = listOf(first))
+        val remoteDuplicate = ticket.copy(localId = uid(), pendingComments = listOf(first, second))
+        val unique = ticket.copy(localId = uid(), remoteFeedbackId = null)
+        val data = LocalData(byOrigin = mapOf(
+            LEGACY_RELAY to Records(listOf(localDuplicate, remoteDuplicate)),
+            PRODUCTION_RELAY to Records(listOf(ticket, unique), 222, 444),
+        ))
+        val merged = data.adoptHistory()
+        assertEquals(setOf(PRODUCTION_RELAY), merged.byOrigin.keys)
+        assertEquals(Records(listOf(ticket.copy(pendingComments = listOf(first, second)), unique)), merged.byOrigin[PRODUCTION_RELAY])
+        assertEquals(merged, merged.adoptHistory())
     }
 
     @Test fun invalidRelayResponseDoesNotAdvanceCursor() = runBlocking {

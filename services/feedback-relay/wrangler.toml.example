@@ -1,6 +1,11 @@
 name = "ujsbox-feedback"
 main = "src/index.ts"
 compatibility_date = "2026-06-01"
+workers_dev = true
+
+# Keep workers.dev for existing apps, screenshot URLs and webhook deliveries.
+# Replace the hostname with one in your Cloudflare zone and uncomment before deployment.
+# routes = [{ pattern = "feedback.example.com", custom_domain = true }]
 
 [observability]
 enabled = false

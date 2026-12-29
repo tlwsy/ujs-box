@@ -71,8 +71,10 @@ enum class FeedbackError(val message: String) {
     UNCONFIGURED("反馈服务尚未配置，内容已保存在本机"),
     MAINTENANCE("反馈服务维护中"), INVALID_ENDPOINT("反馈服务地址无效"),
     STORAGE("本机反馈数据读写失败"), IDENTITY("无法读取或保存匿名身份"),
-    NETWORK("网络不可用，稍后重试"), TIMEOUT("反馈请求超时"), UNAUTHORIZED("匿名身份验证失败"),
-    RATE_LIMITED("请求过于频繁，请稍后重试"), SERVER("反馈服务暂时不可用"), PARSE("无法解析反馈服务响应"),
+    NETWORK("无法连接反馈服务，请检查网络。待发送内容已保存在本机，联网后会自动重试"),
+    TIMEOUT("反馈请求超时。待发送内容已保存在本机，稍后会自动重试"),
+    UNAUTHORIZED("匿名身份验证失败"), RATE_LIMITED("请求过于频繁，请稍后重试"),
+    SERVER("反馈服务暂时不可用。待发送内容已保存在本机，稍后会自动重试"), PARSE("无法解析反馈服务响应"),
     INVALID_INPUT("请检查反馈内容和长度"), INVALID_ATTACHMENT("最多 3 张 JPEG 或 PNG 截图，请压缩至每张 300 KB 以内"),
     NOT_FOUND("找不到这条反馈"), REJECTED("反馈服务未接受此请求"),
 }

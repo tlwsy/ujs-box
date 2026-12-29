@@ -167,7 +167,8 @@ class AppContainer(platformDependencies: PlatformDependencies) {
     private val parcel = ParcelModuleEntry(remoteConfigStore)
     private val feedback = FeedbackModuleEntry(remoteConfigStore)
     val feedbackReplyMonitor = FeedbackReplyMonitor(feedback, platformDependencies.cache, secureStorage,
-        clients.getValue(NetworkNamespace.FEEDBACK), platformDependencies.feedbackRelayEndpoint ?: FeedbackRelayEndpointConfig(null), scope)
+        clients.getValue(NetworkNamespace.FEEDBACK), platformDependencies.feedbackRelayEndpoint ?: FeedbackRelayEndpointConfig(null),
+        scope, diagnostics = diagnosticLogStore)
     fun makeFeedbackViewModel() = FeedbackViewModel(feedbackReplyMonitor)
     private val parcelRepository = ParcelRepository(platformDependencies.cache)
     private val parcelNativeGateway: ParcelNativeGateway = DefaultParcelMtopClient(clients.getValue(NetworkNamespace.PARCEL), parcelCookies)

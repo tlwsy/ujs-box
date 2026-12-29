@@ -166,30 +166,7 @@ struct FeedbackView: View {
         case .content(let content):
             List {
                 if relaySettings?.relayConfigured == false {
-                    if notificationStatus == .notDetermined || notificationStatus == .denied {
                     Section {
-                        HStack(spacing: UjsSpacing.sm) {
-                            Text("开启通知以接收维护者回复提醒。")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 0)
-                            Button("开启通知") {
-                                if notificationStatus == .notDetermined {
-                                    Task {
-                                        notificationStatus = await FeedbackWatchBridge.requestNotificationAuthorization()
-                                    }
-                                } else if let settingsUrl = URL(string: UIApplication.openSettingsURLString) {
-                                    openURL(settingsUrl)
-                                }
-                            }
-                            .font(.footnote.weight(.semibold))
-                            .frame(minHeight: UjsTouchTarget.minimum)
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                }
-
-                Section {
                         HStack(spacing: UjsSpacing.sm) {
                             Text("中继暂未配置，反馈已保存在本机。")
                                 .font(.footnote)
@@ -209,30 +186,7 @@ struct FeedbackView: View {
                 }
 
                 if let error = content.error {
-                    if notificationStatus == .notDetermined || notificationStatus == .denied {
                     Section {
-                        HStack(spacing: UjsSpacing.sm) {
-                            Text("开启通知以接收维护者回复提醒。")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 0)
-                            Button("开启通知") {
-                                if notificationStatus == .notDetermined {
-                                    Task {
-                                        notificationStatus = await FeedbackWatchBridge.requestNotificationAuthorization()
-                                    }
-                                } else if let settingsUrl = URL(string: UIApplication.openSettingsURLString) {
-                                    openURL(settingsUrl)
-                                }
-                            }
-                            .font(.footnote.weight(.semibold))
-                            .frame(minHeight: UjsTouchTarget.minimum)
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                }
-
-                Section {
                         HStack(spacing: UjsSpacing.sm) {
                             Text(error.message)
                                 .font(.footnote)

@@ -1,5 +1,6 @@
 package com.ujsbox.feature.feedback
 
+import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.core.common.ModuleAvailability
 import com.ujsbox.core.network.IsolatedHttpClient
 import com.ujsbox.core.storage.*
@@ -11,8 +12,14 @@ import kotlinx.coroutines.sync.withLock
 class FeedbackReplyMonitor(
     internal val entry: FeedbackModuleEntry, cache: NamespacedCacheStore, private val secure: SecureStorage,
     private val http: IsolatedHttpClient, config: FeedbackRelayEndpointConfig, private val scope: CoroutineScope,
+    private val diagnostics: DiagnosticLogStore? = null,
 ) {
-    internal val store = FeedbackStore(cache, config)
+    constructor(
+        entry: FeedbackModuleEntry, cache: NamespacedCacheStore, secure: SecureStorage,
+        http: IsolatedHttpClient, config: FeedbackRelayEndpointConfig, scope: CoroutineScope,
+    ) : this(entry, cache, secure, http, config, scope, null)
+
+    internal val store = FeedbackStore(cache, config, diagnostics)
     private val sync = Mutex()
     internal val refreshing = MutableStateFlow(false)
     internal val problem = MutableStateFlow<FeedbackError?>(null)
@@ -50,8 +57,9 @@ class FeedbackReplyMonitor(
 
     private fun relay(): FeedbackRelay {
         if (!active) fail(FeedbackError.MAINTENANCE)
-        val origin = store.settings.value.effectiveBaseUrl ?: fail(FeedbackError.UNCONFIGURED)
-        return FeedbackRelay(http, secure, origin) { active }
+        val settings = store.settings.value
+        val origin = settings.effectiveBaseUrl ?: fail(FeedbackError.UNCONFIGURED)
+        return FeedbackRelay(http, secure, origin, settings = settings, diagnostics = diagnostics) { active }
     }
 
     suspend fun registerPushToken(platform: String, token: String): Boolean = withContext(Dispatchers.Default) {
@@ -186,21 +194,16 @@ class FeedbackReplyMonitor(
 
     private suspend fun pull(api: FeedbackRelay, source: FeedbackSyncSource): FeedbackReplyNotification? {
         var cursor = store.records.value.cursor
-        val items = mutableListOf<RemoteTicket>()
+        val items = mutableListOf<FeedbackTicket>()
         do {
             val page = api.updates(cursor)
-            if (page.serverTimeEpochMillis < cursor || (page.hasMore && page.serverTimeEpochMillis == cursor)) {
-                fail(FeedbackError.PARSE)
-            }
             cursor = page.serverTimeEpochMillis
             items.addAll(page.items)
         } while (page.hasMore && items.size < 360)
-        val base = requireNotNull(store.settings.value.effectiveBaseUrl)
         val changed = mutableListOf<String>()
         store.merge { original ->
             var next = original
-            for (item in items.associateBy { it.id }.values) {
-                val ticket = item.model(base)
+            for (ticket in items.associateBy { it.remoteFeedbackId }.values) {
                 val old = next.ticket(ticket.localId)
                 val known = old?.comments.orEmpty().map { it.id }.toSet()
                 val newReplies = ticket.comments.count { it.authorRole == FeedbackAuthorRole.MAINTAINER && it.id !in known }

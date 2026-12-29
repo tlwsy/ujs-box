@@ -40,6 +40,15 @@ npx wrangler d1 migrations apply ujsbox-feedback --remote
 
 ## 4. 配置密钥并部署
 
+在本地 `wrangler.toml` 第一个表头之前配置自定义域名。将示例主机名替换为 Cloudflare 托管区域内的主机名，并取消 routes 行的注释。
+
+```toml
+workers_dev = true
+# routes = [{ pattern = "feedback.example.com", custom_domain = true }]
+```
+
+生产迁移将 `ujsbox-feedback.487965.xyz` 与 `ujsbox-feedback.forupage.workers.dev` 绑定至同一个 Worker，保留原 D1、R2 和签名密钥。保持 `workers_dev = true`，让 v0.5.0、历史截图和旧 Webhook 继续可用。确认双域健康检查、测试反馈写入及回调成功后，再将移动端构建变量切到新 HTTPS 源。
+
 在交互式提示中依次输入值。仓库 owner 和 name 分开输入，不能带路径。私钥可以使用保留换行的 PEM 文件经标准输入导入，路径需指向仓库外的文件。普通单行提示也支持将 PEM 换行表示为字面量 `\n`。
 
 ```powershell
@@ -64,6 +73,9 @@ npx wrangler deploy
 - 用测试数据断网创建带图工单和追评，联网后确认每条只写入一次。让维护者回复、修改、删除回复和关闭、重新打开工单，确认应用刷新后状态同步。将工单标记为 invalid 或 spam，确认不再生成通知。清除本机数据前提示用户可能失去历史访问权，已公开的内容仍然存在。
 
 ## 运维边界
+
+- 502 只返回安全错误码。`github_jwt_invalid` 提示检查 App ID 和 PEM，`github_token_4xx` 提示核对安装 ID、仓库授权与 App 权限，`github_issue_4xx`、`github_comment_4xx` 提示核对仓库、Issues 开关、写权限与请求校验。后缀为实际 HTTP 状态码。禁止记录上游响应正文、请求头及私钥。
+- 签名或换取安装令牌失败（含 `github_token_error`）时尚未发出写请求，可释放本次预约。写请求的 408、429、5xx 或响应异常返回 `github_upstream_error`，保留预约并走标记找回。未知异常使用 `github_unavailable`。
 
 - 每小时按匿名身份和 IP 分别计数。新建 5 次、追评 20 次、上传 15 次、读取 120 次、登记推送 20 次。超额返回 429 和 Retry-After。IP 只作为散列桶键。公共图片地址由签名能力令牌保护，另可在边缘按需限制下载流量。避免开启记录请求头、请求体或完整 URL 查询参数的日志。
 - 图片 URL 出现在公开 Issue，缓存有效期一年。不要上传敏感图片。轮换签名密钥前需规划旧链接迁移，已有 URL 的令牌摘要保存在 D1。定期审查未关联的图片、废弃推送令牌和限流记录的保留周期。删除 R2 数据前核查 D1 引用。

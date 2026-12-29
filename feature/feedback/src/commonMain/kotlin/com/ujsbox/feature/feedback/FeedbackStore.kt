@@ -1,5 +1,6 @@
 package com.ujsbox.feature.feedback
 
+import com.ujsbox.core.common.DiagnosticLogStore
 import com.ujsbox.core.storage.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -35,7 +36,10 @@ internal fun FeedbackDraft.validation(): String? = when {
     else -> null
 }
 
-internal class FeedbackStore(private val cache: NamespacedCacheStore, private val config: FeedbackRelayEndpointConfig) {
+internal class FeedbackStore(
+    private val cache: NamespacedCacheStore, private val config: FeedbackRelayEndpointConfig,
+    private val diagnostics: DiagnosticLogStore? = null,
+) {
     private val ns = StorageNamespace.FEEDBACK
     private val mutex = Mutex()
     private val key = "feedback.v1"
@@ -84,15 +88,19 @@ internal class FeedbackStore(private val cache: NamespacedCacheStore, private va
 
     private fun commit(next: LocalData, remove: List<String> = emptyList(), add: Pair<String, ByteArray>? = null) {
         val current = settings(next.override)
-        val origin = current.effectiveBaseUrl.orEmpty()
-        // Adopt offline records exactly once. Never post existing records to a different origin.
-        val saved = if (origin.isNotEmpty() && "" in next.byOrigin) {
+        val origin = current.storageOrigin
+        val migration = if (next.override == null && current.adoptLegacy && LEGACY_RELAY in next.byOrigin) {
+            RelayAttempt(RelayStage.MIGRATE_ORIGIN, origin, diagnostics)
+        } else null
+        // Unconfigured offline records retain their existing first-endpoint adoption behavior.
+        val adopted = if (origin.isNotEmpty() && "" in next.byOrigin) {
             val pending = next.byOrigin.getValue("").tickets
             val records = next.byOrigin[origin] ?: Records()
             next.copy(byOrigin = next.byOrigin - "" + (origin to records.copy(tickets = pending + records.tickets)))
         } else next
+        val saved = if (migration != null) adopted.adoptHistory() else adopted
         var nextCount = chunkCount
-        guarded(FeedbackError.STORAGE) {
+        migration.persist(FeedbackError.STORAGE) {
             cache.transaction {
                 add?.let { cache.write(ns, "image.${it.first}", Base64.encode(it.second)) }
                 if (saved.draft != data.draft) cache.write(ns, "draft.v1", codec.encodeToString(saved.draft))
@@ -167,7 +175,7 @@ internal class FeedbackStore(private val cache: NamespacedCacheStore, private va
     }
 
     private fun save(records: Records, remove: List<String> = emptyList(), draft: FeedbackDraft = data.draft) {
-        val origin = settings.value.effectiveBaseUrl.orEmpty()
+        val origin = settings.value.storageOrigin
         commit(data.copy(draft = draft, byOrigin = data.byOrigin + (origin to records)), remove)
     }
 

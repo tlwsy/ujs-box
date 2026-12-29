@@ -65,6 +65,22 @@ Swift 事件构造方法统一为 FeedbackUiEvent 加下表子类型名与同名
 - 系统网络恢复派发 NetworkRestored 或以 NETWORK_RESTORED 调 monitor。前台唤醒用 FOREGROUND_AUTO。手动刷新用 Refresh。观察 state.ready，按 shouldRunBackgroundChecks 和 recommendedIntervalMinutes 安排或取消 JobScheduler / BGAppRefreshTask。后台只投递非空 notification，禁止自行从未读数生成重复通知。推送注册仅预留，平台 android 或 ios。
 - 匿名身份隔离到中继地址。仅信任构建或手动调试指定的 HTTPS 源，禁止由外部链接设置。显式允许调试时仅 localhost、127.0.0.1、10.0.2.2 可用 HTTP。开发机使用独立测试数据。
 
+## 生产域名迁移与失败恢复（Issue 46）
+
+双端继续使用原有的 `FeedbackRelayEndpointConfig`、`FeedbackUiEvent`、各 UiState 和 `FeedbackError` 枚举。直接展示共享的 `error.message` 与待发送项的 `lastErrorMessage`。NETWORK、TIMEOUT、SERVER 文案分别说明连接失败、超时、服务不可用和本机待发送队列的自动重试。AppContainer 注入 diagnosticLogStore，保留 FeedbackReplyMonitor 六参数构造，新增末尾可选参数 diagnostics。
+
+仅在无调试覆盖且构建配置为 `https://ujsbox-feedback.487965.xyz` 时，接收旧源 `https://ujsbox-feedback.forupage.workers.dev` 的数据。首次使用新源身份时，仅在目标键不存在且旧身份有效时复制安全存储中的匿名身份，保留原键供回滚。历史和待发送项按 localId 或 remoteFeedbackId 合并，保留已有目标记录与未发送追评，移除旧桶并重置游标。已上传附件沿用 remoteAttachmentId，旧链接待全量刷新后由新源返回。调试覆盖不能触发迁移。
+
+| 操作 | 连接超时 | 请求与套接字超时 |
+|---|---|---|
+| 拉取更新、登记推送 | 10 秒 | 20 秒 |
+| 上传截图 | 12 秒 | 45 秒 |
+| 提交、追评 | 12 秒 | 35 秒 |
+
+仅网络故障、超时及临时 502/503/504 允许 800 毫秒后再试一次，原样复用请求与客户端幂等 ID。取消、维护、4xx、配置错误和明确的 GitHub 拒绝不触发本次请求内重试。后续同步仍按本机队列恢复。写入结果不明时中继保留预约并查找机器人标记，找不到时返回 409。
+
+诊断标签 `feedback`，每次尝试或迁移只记录 stage、outcome、status、code、attempt、ms 和 host。仅记录已知错误码，缺失或不可信时使用 none。为兼容全局敏感词过滤，`github_token_*` 在诊断里显示为 `github_install_*`。禁止附带路径、原始错误、正文、标识、凭据、设备信息或附件。
+
 ## Relay v1
 
 HTTPS 请求带 X-Submitter-Id（随机 UUIDv4）及 Authorization: Bearer 加 64 位小写十六进制随机令牌。首次写入以 D1 唯一键原子绑定 SHA-256 摘要。之后校验相同身份，冲突返回 401。未注册身份的读取无数据。凭据只存 FEEDBACK 系统安全存储，绝不写日志、普通缓存、GitHub 或其他域。随机身份防猜测，首次绑定依赖 TLS 与 UUID 保密，窃取 bearer 可冒用，幂等键只防重复写入。清除凭据后不可凭 ID 找回。截图 URL 为公开分享能力链接，持有者可读取并缓存。不要提交敏感内容。
@@ -161,8 +177,10 @@ enum class FeedbackError(val message: String) {
     UNCONFIGURED("反馈服务尚未配置，内容已保存在本机"),
     MAINTENANCE("反馈服务维护中"), INVALID_ENDPOINT("反馈服务地址无效"),
     STORAGE("本机反馈数据读写失败"), IDENTITY("无法读取或保存匿名身份"),
-    NETWORK("网络不可用，稍后重试"), TIMEOUT("反馈请求超时"), UNAUTHORIZED("匿名身份验证失败"),
-    RATE_LIMITED("请求过于频繁，请稍后重试"), SERVER("反馈服务暂时不可用"), PARSE("无法解析反馈服务响应"),
+    NETWORK("无法连接反馈服务，请检查网络。待发送内容已保存在本机，联网后会自动重试"),
+    TIMEOUT("反馈请求超时。待发送内容已保存在本机，稍后会自动重试"),
+    UNAUTHORIZED("匿名身份验证失败"), RATE_LIMITED("请求过于频繁，请稍后重试"),
+    SERVER("反馈服务暂时不可用。待发送内容已保存在本机，稍后会自动重试"), PARSE("无法解析反馈服务响应"),
     INVALID_INPUT("请检查反馈内容和长度"), INVALID_ATTACHMENT("最多 3 张 JPEG 或 PNG 截图，请压缩至每张 300 KB 以内"),
     NOT_FOUND("找不到这条反馈"), REJECTED("反馈服务未接受此请求"),
 }
