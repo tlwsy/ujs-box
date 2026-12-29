@@ -13,12 +13,16 @@ on:
         description: Build unsigned artifacts without publishing
         type: boolean
         default: true
+      mirror_only:
+        description: Mirror a published GitHub Release to Gitee (requires dry_run=false)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag_name || github.ref }}
+  group: release-${{ inputs.tag_name || (github.ref_type == 'tag' && github.ref_name) || 'v0.5.0' }}
   cancel-in-progress: false
 
 env:
@@ -33,6 +37,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
       version: ${{ steps.version.outputs.version }}
       mirror: ${{ steps.mirror.outputs.enabled }}
     steps:
@@ -43,13 +48,23 @@ jobs:
       - id: version
         env:
           TAG: ${{ inputs.tag_name || (github.ref_type == 'tag' && github.ref_name) || 'v0.5.0' }}
+          MIRROR_ONLY: ${{ inputs.mirror_only || false }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
           [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo "::error::Invalid release tag"; exit 1; }
-          [[ "$UJSBOX_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
-          if git show-ref --verify --quiet "refs/tags/$TAG"; then
-            [[ "$(git rev-list -1 "refs/tags/$TAG")" == "$(git rev-parse HEAD)" ]] || { echo "::error::Tag points to another commit"; exit 1; }
+          commit=$(git rev-parse HEAD)
+          if [[ "$MIRROR_ONLY" == true ]]; then
+            [[ "$DRY_RUN" != true ]] || { echo "::error::Disable dry_run for mirror_only"; exit 1; }
+            git show-ref --verify --quiet "refs/tags/$TAG" || { echo "::error::Missing release tag $TAG"; exit 1; }
+            commit=$(git rev-list -1 "refs/tags/$TAG")
+          else
+            [[ "$UJSBOX_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+            if git show-ref --verify --quiet "refs/tags/$TAG"; then
+              [[ "$(git rev-list -1 "refs/tags/$TAG")" == "$commit" ]] || { echo "::error::Tag points to another commit"; exit 1; }
+            fi
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
       - id: mirror
         if: ${{ !inputs.dry_run }}
@@ -57,11 +72,19 @@ jobs:
           TOKEN: ${{ secrets.GITEE_TOKEN }}
           REPO: ${{ vars.GITEE_REPO || secrets.GITEE_REPO }}
         run: |
-          if [[ -n "$TOKEN" && -n "$REPO" ]]; then echo "enabled=true" >> "$GITHUB_OUTPUT"; fi
+          if [[ -n "$TOKEN" && -n "$REPO" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ inputs.mirror_only || false }}" == true ]]; then
+            echo "::error::Mirror-only runs require GITEE_TOKEN and GITEE_REPO"
+            exit 1
+          fi
       - uses: actions/setup-java@v6
+        if: ${{ !inputs.mirror_only }}
         with: { distribution: zulu, java-version: "21" }
       - uses: gradle/actions/setup-gradle@v6
+        if: ${{ !inputs.mirror_only }}
       - name: Verify shared and Android code
+        if: ${{ !inputs.mirror_only }}
         env:
           UJSBOX_VERSION_NAME: ${{ steps.version.outputs.version }}
         run: |
@@ -71,6 +94,7 @@ jobs:
 
   android:
     needs: verify
+    if: ${{ !inputs.mirror_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -115,6 +139,7 @@ jobs:
 
   ios:
     needs: verify
+    if: ${{ !inputs.mirror_only }}
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -148,6 +173,7 @@ jobs:
 
   publish:
     needs: [verify, android, ios]
+    if: ${{ !inputs.mirror_only }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -196,49 +222,89 @@ jobs:
 
   gitee:
     needs: [verify, publish]
-    if: ${{ !inputs.dry_run && needs.verify.outputs.mirror == 'true' }}
+    # A mirror-only dispatch intentionally skips publish and both build jobs.
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && !inputs.dry_run &&
+          needs.verify.outputs.mirror == 'true' && (inputs.mirror_only || needs.publish.result == 'success') }}
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v8
+        if: ${{ !inputs.mirror_only }}
         with: { name: distribution, path: dist }
+      - name: Download published GitHub Release
+        if: ${{ inputs.mirror_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release view "$TAG" --json body,isDraft | jq -ej 'select(.isDraft == false) | .body // ""' > dist/notes.md
+          gh release download "$TAG" --dir dist -p "UJSBox-$TAG-android-release.apk" \
+            -p "UJSBox-$TAG-ios-release-unsigned.ipa" -p SHA256SUMS.txt
+      - name: Verify both release assets before mirroring
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          apk="UJSBox-$TAG-android-release.apk"
+          ipa="UJSBox-$TAG-ios-release-unsigned.ipa"
+          # Require the manifest to cover exactly the two expected filenames.
+          diff -q <(printf '%s\n' "$apk" "$ipa" | sort) <(cut -c 67- SHA256SUMS.txt | sort)
+          sha256sum --check --strict SHA256SUMS.txt
       - name: Mirror the verified tag and release
         env:
-          TAG: ${{ needs.verify.outputs.tag }}
+          EXPECTED_COMMIT: ${{ needs.verify.outputs.commit }}
           TOKEN: ${{ secrets.GITEE_TOKEN }}
           REPO: ${{ vars.GITEE_REPO || secrets.GITEE_REPO }}
         run: |
-          [[ "$REPO" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$ ]] || exit 1
-          (cd dist && sha256sum --check SHA256SUMS.txt)
-          git show-ref --verify --quiet "refs/tags/$TAG" || git tag "$TAG" HEAD
-          [[ "$(git rev-list -1 "refs/tags/$TAG")" == "$(git rev-parse HEAD)" ]]
-          auth=$(printf '%s:%s' "${REPO%/*}" "$TOKEN" | base64 -w0)
-          echo "::add-mask::$auth"
-          git -c http.extraHeader="Authorization: Basic $auth" -c http.followRedirects=false \
+          set -euo pipefail
+          fail() { echo "::error::$1" >&2; exit 1; }
+          [[ "$REPO" =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+$ && -n "$TOKEN" ]] || fail "Invalid Gitee mirror configuration"
+          commit=$(git rev-list -1 "refs/tags/$TAG") || fail "Release tag missing"
+          [[ "$commit" == "$EXPECTED_COMMIT" ]] || fail "Release tag changed after verification"
+          AUTH_HEADER="Authorization: Basic $(printf '%s:%s' "${REPO%/*}" "$TOKEN" | base64 -w0)" \
+            git --config-env=http.extraHeader=AUTH_HEADER -c http.followRedirects=false \
             push "https://gitee.com/$REPO.git" "refs/tags/$TAG:refs/tags/$TAG"
           api="https://gitee.com/api/v5/repos/$REPO/releases"
-          request() { curl -sS -H "Authorization: token $TOKEN" "$@"; }
-          status=$(request -o existing.json -w '%{http_code}' "$api/tags/$TAG")
+          request() {
+            local operation=$1 output=$2 status
+            shift 2
+            status=$(curl -s -H "Authorization: token $TOKEN" -o "$output" -w '%{http_code}' "$@") ||
+              fail "Gitee $operation transport failure"
+            if [[ "$operation" == lookup && "$status" == 404 ]]; then
+              printf 'null' > "$output"
+            elif [[ "$status" != 2?? ]]; then
+              fail "Gitee $operation failed (HTTP $status)"
+            fi
+          }
+          request lookup existing.json "$api/tags/$TAG"
+          # Gitee also returns HTTP 200 with a JSON null for tags without a release.
+          id=$(jq -er 'if .id == null then "" else (.id | tostring) end' existing.json) || fail "Invalid Gitee release response"
           pre=false
           if [[ "$TAG" == *-* ]]; then pre=true; fi
           args=(--data-urlencode "tag_name=$TAG" --data-urlencode "name=UJS Box $TAG" --data-urlencode "body@dist/notes.md" -d "prerelease=$pre")
-          case "$status" in
-            200) id=$(jq -er '.id' existing.json)
-                 request -f -X PATCH "${args[@]}" "$api/$id" > /dev/null ;;
-            404) id=$(request -f "${args[@]}" -d "target_commitish=$(git rev-parse HEAD)" "$api" | jq -er '.id') ;;
-            *) echo "::error::Gitee release lookup returned $status"; exit 1 ;;
-          esac
-          [[ "$id" =~ ^[0-9]+$ ]]
+          if [[ -z "$id" ]]; then
+            request create created.json -X POST "${args[@]}" -d "target_commitish=$commit" "$api"
+            id=$(jq -er '.id' created.json) || fail "Gitee create returned no release ID"
+            [[ "$id" =~ ^[0-9]+$ ]] || fail "Gitee create returned an invalid release ID"
+          elif [[ "$id" =~ ^[0-9]+$ ]]; then
+            request patch /dev/null -X PATCH "${args[@]}" "$api/$id"
+          else
+            fail "Invalid Gitee release ID"
+          fi
           files="$api/$id/attach_files"
-          request -f "$files?per_page=100" > files.json
-          for f in dist/*.apk dist/*.ipa dist/SHA256SUMS.txt; do
-            previous=$(jq -r --arg name "${f##*/}" '.[] | select(.name == $name) | .id' files.json)
+          request list files.json "$files?per_page=100"
+          for f in "dist/UJSBox-$TAG-android-release.apk" "dist/UJSBox-$TAG-ios-release-unsigned.ipa" dist/SHA256SUMS.txt; do
+            previous=$(jq -r --arg name "${f##*/}" '(. // [])[] | select(.name == $name) | .id' files.json) ||
+              fail "Invalid Gitee attachment list"
             if [[ -n "$previous" ]]; then
-              [[ "$previous" =~ ^[0-9]+$ ]]
-              request -f -X DELETE "$files/$previous" > /dev/null
+              [[ "$previous" =~ ^[0-9]+$ ]] || fail "Invalid Gitee attachment ID"
+              request "delete ${f##*/}" /dev/null -X DELETE "$files/$previous"
             fi
-            request -f -F "file=@$f" "$files" > /dev/null
+            request "attach ${f##*/}" /dev/null -F "file=@$f" "$files"
           done

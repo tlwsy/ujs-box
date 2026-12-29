@@ -35,3 +35,4 @@ Android 也可从用户级 Gradle 属性或同名环境变量读取，属性优�
 - GitHub Actions Secrets 需要 `ANDROID_RELEASE_KEYSTORE_BASE64`、`ANDROID_RELEASE_STORE_PASSWORD`、`ANDROID_RELEASE_KEY_ALIAS`、`ANDROID_RELEASE_KEY_PASSWORD`。仅 Android 签名步骤解码到临时文件，校验 APK 签名并删除临时文件。Windows 本地使用文件路径变量 `ANDROID_RELEASE_KEYSTORE_PATH` 及后三项设置，全部留空时可构建未签名 Release 用于 R8 核验。不要提交密钥或在日志中输出其值。
 - 发布时从 CHANGELOG.md 的对应二级标题提取说明，例如 `## [0.5.0] - 2026-12-28`。无匹配时使用版本标题。GitHub Release 上传 `UJSBox-v0.5.0-android-release.apk`、`UJSBox-v0.5.0-ios-release-unsigned.ipa`、`SHA256SUMS.txt`。可在下载目录使用 `sha256sum --check SHA256SUMS.txt` 核对文件。未签名 IPA 需要另行签名。
 - 可选 Gitee 镜像需预建仓库，设置有推送和管理发布权限的 `GITEE_TOKEN` Secret，以及 `GITEE_REPO` 变量或 Secret（格式 `owner/repo`）。未同时配置时跳过。工作流以非强制方式同步标签，复用 GitHub 的同一组构建产物，更新同名附件。已有不同提交的同名标签会导致镜像失败，需人工核实。
+- 补同步已发布的版本时，从包含新版工作流的分支手动运行 Release，填写 `tag_name=v0.5.0`，勾选 `mirror_only` 并取消勾选 `dry_run`。此模式要求已配置 Gitee 镜像且 GitHub 标签和公开发布均存在。工作流直接下载发布说明与三个附件，核对两个安装包的 SHA-256 后同步至 Gitee，跳过构建和 GitHub 发布，保留原标签指向。
