@@ -553,9 +553,13 @@ class CampusAutoLoginUiTest {
         composeRule.waitUntil(3_000) { submitted.size == 1 }
 
         // Transition through slider challenge into an error state.
-        uiState.value = CampusAuthUiState.SliderCaptchaRequired("3210001234", CampusNetworkMode.AUTO, "ch-1", "请拖动滑块")
+        val sliderState = CampusAuthUiState.SliderCaptchaRequired("3210001234", CampusNetworkMode.AUTO, "ch-1", "请拖动滑块")
+        uiState.value = sliderState
+        composeRule.waitUntil(3_000) { viewModel.state.value == sliderState }
         composeRule.waitForIdle()
-        uiState.value = CampusAuthUiState.Error(DomainError.AuthExpired("学号或密码错误，或认证未通过"), CampusNetworkMode.AUTO)
+        val errorState = CampusAuthUiState.Error(DomainError.AuthExpired("学号或密码错误，或认证未通过"), CampusNetworkMode.AUTO)
+        uiState.value = errorState
+        composeRule.waitUntil(3_000) { viewModel.state.value == errorState }
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("学号或密码错误，或认证未通过").assertIsDisplayed()
@@ -566,9 +570,13 @@ class CampusAutoLoginUiTest {
         assertEquals("3210001234" to "secret-pass", submitted[1])
 
         // Once authenticated, the volatile draft password must be cleared.
-        uiState.value = CampusAuthUiState.Authenticated("3210001234", CampusNetworkMode.AUTO)
+        val authenticatedState = CampusAuthUiState.Authenticated("3210001234", CampusNetworkMode.AUTO)
+        uiState.value = authenticatedState
+        composeRule.waitUntil(3_000) { viewModel.state.value == authenticatedState }
         composeRule.waitForIdle()
-        uiState.value = CampusAuthUiState.SignedOut("3210001234", CampusNetworkMode.AUTO, null)
+        val signedOutState = CampusAuthUiState.SignedOut("3210001234", CampusNetworkMode.AUTO, null)
+        uiState.value = signedOutState
+        composeRule.waitUntil(3_000) { viewModel.state.value == signedOutState }
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("3210001234").assertIsDisplayed()
@@ -672,7 +680,9 @@ class CampusAutoLoginUiTest {
         composeRule.onNodeWithText("统一身份认证密码").performTextReplacement("secret-A2")
         composeRule.waitForIdle()
 
-        uiState.value = CampusAuthUiState.CaptchaRequired("3210009999", CampusNetworkMode.AUTO, null, "请输入验证码")
+        val captchaState = CampusAuthUiState.CaptchaRequired("3210009999", CampusNetworkMode.AUTO, null, "请输入验证码")
+        uiState.value = captchaState
+        composeRule.waitUntil(3_000) { viewModel.state.value == captchaState }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("图形验证码").performTextReplacement("ABCD")
         composeRule.waitForIdle()

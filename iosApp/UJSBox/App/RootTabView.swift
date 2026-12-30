@@ -236,61 +236,10 @@ struct RootTabView: View {
             CampusAuthSheetView(promptDismissedForSession: $promptDismissedForSession)
                 .environment(session)
         }
-        .sheet(item: Binding(
-            get: { rootAutoLoginModal },
-            set: { _ in }
-        )) { modal in
-            switch modal {
-            case .pendingSave(let item):
-                CampusPendingCredentialSaveSheet(
-                    item: item,
-                    isBusy: dashboard.autoLogin.isAutoLoggingIn,
-                    onConfirm: { promptId, enableAutoLogin in
-                        session.campusAuthViewModel.onEvent(
-                            event: CampusAuthUiEventConfirmPendingAutoLoginSave(
-                                promptId: promptId,
-                                enableAutoLogin: enableAutoLogin
-                            )
-                        )
-                    },
-                    onDiscard: { promptId in
-                        session.campusAuthViewModel.onEvent(
-                            event: CampusAuthUiEventDiscardPendingAutoLoginSave(promptId: promptId)
-                        )
-                    }
-                )
-            case .manualSetup:
-                let isAuth: Bool = {
-                    guard let state = dashboard.authState else { return false }
-                    if case .authenticated = onEnum(of: state) { return true }
-                    return false
-                }()
-                CampusAutoLoginPromptSheet(
-                    prefillStudentId: CampusAutoLoginPresentation.prefillStudentId(from: dashboard.authState),
-                    isAuthenticated: isAuth,
-                    isBusy: dashboard.autoLogin.isAutoLoggingIn,
-                    authError: CampusAutoLoginPresentation.authError(from: dashboard.authState),
-                    onSaveCredentials: { studentId, password, enableAutoLogin, triggerLoginIfNeeded in
-                        session.campusAuthViewModel.onEvent(
-                            event: CampusAuthUiEventSaveAutoLoginCredentials(
-                                studentId: studentId,
-                                password: password,
-                                enableAutoLogin: enableAutoLogin,
-                                triggerLoginIfNeeded: triggerLoginIfNeeded
-                            )
-                        )
-                    },
-                    onDismissPrompt: {
-                        promptDismissedForSession = true
-                        session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDismissAutoLoginPrompt.shared)
-                    }
-                )
-            }
+        .sheet(item: rootAutoLoginModalBinding) { modal in
+            rootAutoLoginModalSheet(modal)
         }
-        .sheet(item: Binding(
-            get: { inspectedCrash.map(CrashReportSheetItem.init) },
-            set: { if $0 == nil { inspectedCrash = nil } }
-        )) { item in
+        .sheet(item: inspectedCrashBinding) { item in
             CrashReportDetailSheetView(report: item.report)
         }
         .onChange(of: UjsCrashReporter.shared.unacknowledgedCrash?.id, initial: true) { _, _ in
@@ -300,33 +249,10 @@ struct RootTabView: View {
         }
         .alert(
             "上次运行发生异常退出",
-            isPresented: Binding(
-                get: { alertCrash != nil },
-                set: { presented in
-                    if !presented, let current = alertCrash {
-                        alertCrash = nil
-                        UjsCrashReporter.shared.acknowledge(current)
-                    }
-                }
-            ),
+            isPresented: alertCrashPresentedBinding,
             presenting: alertCrash
         ) { crash in
-            Button("查看崩溃报告") {
-                alertCrash = nil
-                UjsCrashReporter.shared.acknowledge(crash)
-                inspectedCrash = crash
-            }
-            if let issueURL = UjsCrashReporter.shared.githubIssueURL(for: crash) {
-                Button("提交 GitHub Issue") {
-                    alertCrash = nil
-                    UjsCrashReporter.shared.acknowledge(crash)
-                    openURL(issueURL)
-                }
-            }
-            Button("稍后再看", role: .cancel) {
-                alertCrash = nil
-                UjsCrashReporter.shared.acknowledge(crash)
-            }
+            crashAlertActions(for: crash)
         } message: { crash in
             Text("已捕获脱敏崩溃信息（\(crash.title)），不含学号、密码、Cookie 或支付串。你也可以随时在「运行诊断」中查看。")
         }
@@ -417,6 +343,103 @@ struct RootTabView: View {
         guard rootAutoLoginModal == nil, challengeKey != lastAutoOpenedChallengeKey else { return }
         lastAutoOpenedChallengeKey = challengeKey
         showAuthSheet = true
+    }
+
+    private var rootAutoLoginModalBinding: Binding<CampusAutoLoginModal?> {
+        Binding<CampusAutoLoginModal?>(
+            get: { rootAutoLoginModal },
+            set: { _ in }
+        )
+    }
+
+    private var inspectedCrashBinding: Binding<CrashReportSheetItem?> {
+        Binding<CrashReportSheetItem?>(
+            get: { inspectedCrash.map(CrashReportSheetItem.init) },
+            set: { if $0 == nil { inspectedCrash = nil } }
+        )
+    }
+
+    private var alertCrashPresentedBinding: Binding<Bool> {
+        Binding<Bool>(
+            get: { alertCrash != nil },
+            set: { presented in
+                if !presented, let current = alertCrash {
+                    alertCrash = nil
+                    UjsCrashReporter.shared.acknowledge(current)
+                }
+            }
+        )
+    }
+
+    private var isDashboardAuthenticated: Bool {
+        guard let state = dashboard.authState else { return false }
+        if case .authenticated = onEnum(of: state) { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private func rootAutoLoginModalSheet(_ modal: CampusAutoLoginModal) -> some View {
+        switch modal {
+        case .pendingSave(let item):
+            CampusPendingCredentialSaveSheet(
+                item: item,
+                isBusy: dashboard.autoLogin.isAutoLoggingIn,
+                onConfirm: { promptId, enableAutoLogin in
+                    session.campusAuthViewModel.onEvent(
+                        event: CampusAuthUiEventConfirmPendingAutoLoginSave(
+                            promptId: promptId,
+                            enableAutoLogin: enableAutoLogin
+                        )
+                    )
+                },
+                onDiscard: { promptId in
+                    session.campusAuthViewModel.onEvent(
+                        event: CampusAuthUiEventDiscardPendingAutoLoginSave(promptId: promptId)
+                    )
+                }
+            )
+        case .manualSetup:
+            CampusAutoLoginPromptSheet(
+                prefillStudentId: CampusAutoLoginPresentation.prefillStudentId(from: dashboard.authState),
+                isAuthenticated: isDashboardAuthenticated,
+                isBusy: dashboard.autoLogin.isAutoLoggingIn,
+                authError: CampusAutoLoginPresentation.authError(from: dashboard.authState),
+                onSaveCredentials: { studentId, password, enableAutoLogin, triggerLoginIfNeeded in
+                    session.campusAuthViewModel.onEvent(
+                        event: CampusAuthUiEventSaveAutoLoginCredentials(
+                            studentId: studentId,
+                            password: password,
+                            enableAutoLogin: enableAutoLogin,
+                            triggerLoginIfNeeded: triggerLoginIfNeeded
+                        )
+                    )
+                },
+                onDismissPrompt: {
+                    promptDismissedForSession = true
+                    session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDismissAutoLoginPrompt.shared)
+                }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func crashAlertActions(for crash: CrashReport) -> some View {
+        Button("查看崩溃报告") {
+            alertCrash = nil
+            UjsCrashReporter.shared.acknowledge(crash)
+            inspectedCrash = crash
+        }
+        if let issueURL = UjsCrashReporter.shared.githubIssueURL(for: crash) {
+            Button("提交 GitHub Issue") {
+                alertCrash = nil
+                UjsCrashReporter.shared.acknowledge(crash)
+                openURL(issueURL)
+            }
+        }
+        Button("稍后再看", role: .cancel) {
+            alertCrash = nil
+            UjsCrashReporter.shared.acknowledge(crash)
+        }
     }
 
     // A bus screen may be retained in more than one stack, but tracking has a single owner.
