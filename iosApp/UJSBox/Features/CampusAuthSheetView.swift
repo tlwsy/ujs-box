@@ -39,6 +39,15 @@ struct CampusAuthSheetView: View {
         return false
     }
 
+    private var autoLoginModal: CampusAutoLoginModal? {
+        guard activeWebLogin == nil, !showCredentialEditor else { return nil }
+        return CampusAutoLoginPresentation.activeModal(
+            authState: uiState,
+            autoLogin: autoLogin,
+            promptDismissedForSession: promptDismissedForSession
+        )
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -240,15 +249,8 @@ struct CampusAuthSheetView: View {
                 }
             )
         }
-        .sheet(item: Binding(
-            get: {
-                guard activeWebLogin == nil, !showCredentialEditor else { return nil }
-                return CampusAutoLoginPresentation.activeModal(
-                    authState: uiState,
-                    autoLogin: autoLogin,
-                    promptDismissedForSession: promptDismissedForSession
-                )
-            },
+        .sheet(item: Binding<CampusAutoLoginModal?>(
+            get: { autoLoginModal },
             set: { _ in }
         )) { modal in
             switch modal {

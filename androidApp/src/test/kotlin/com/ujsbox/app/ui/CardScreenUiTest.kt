@@ -78,6 +78,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -725,8 +726,12 @@ class CardScreenUiTest {
             ShadowLooper.idleMainLooper()
             seedStarted.isCompleted
         }
-        composeRule.runOnIdle { showDialog.value = false }
+        composeRule.runOnIdle {
+            Snapshot.withMutableSnapshot { showDialog.value = false }
+        }
+        composeRule.waitForIdle()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.mainClock.advanceTimeBy(100L)
             ShadowLooper.idleMainLooper()
             recordedOutcomes.isNotEmpty()
         }
