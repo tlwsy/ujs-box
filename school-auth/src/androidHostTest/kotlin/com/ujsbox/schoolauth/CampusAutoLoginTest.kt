@@ -234,6 +234,42 @@ class CampusAutoLoginTest {
         }
     }
 
+    @Test fun sliderSignatureIsObtainedBeforeSilentPasswordSubmission() = runBlocking {
+        storage.write(ns, "academicCacheScope", "kept")
+        var posts = 0
+        var solved = 0
+        Fixture { request ->
+            when (request.method) {
+                HttpMethod.Get -> respond(form + "<input id='isSliderCaptcha' value='true'>")
+                HttpMethod.Post -> {
+                    posts++
+                    val fields = parseQueryString(request.body.toByteArray().decodeToString())
+                    assertEquals(student, fields["username"])
+                    assertNotEquals(secret, fields["password"])
+                    assertEquals("fixture-slider-signature", fields["sign"])
+                    respond("登录成功", headers = grant)
+                }
+                else -> error("Unexpected method")
+            }
+        }.use {
+            it.save()
+            it.repo.sliderCaptchaSolver = CampusSliderChallengeSolver { page, ignore ->
+                solved++
+                assertEquals(cas, page.finalUrl)
+                assertFalse(ignore)
+                "fixture-slider-signature"
+            }
+            it.repo.restoreSession()
+
+            assertEquals(1, solved)
+            assertEquals(1, posts)
+            assertEquals(CampusAuthSessionState.Authenticated, it.repo.state.value)
+            assertIs<CampusAuthUiState.Authenticated>(it.repo.authUiState.value)
+            assertFalse(it.status.sessionKickedOut || it.status.isAutoLoggingIn)
+            assertNull(it.status.lastFailure)
+        }
+    }
+
     @Test fun silentCaptchaWaitsForOneTapToPresentChallengeAndNeverPosts() = runBlocking {
         for (slider in listOf(true, false)) {
             storage.write(ns, "academicCacheScope", "kept")

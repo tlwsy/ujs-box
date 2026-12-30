@@ -10,6 +10,7 @@ import io.ktor.client.plugins.cookies.*
 import io.ktor.client.request.*
 import io.ktor.http.*
 import java.io.IOException
+import java.util.Base64
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlin.test.*
@@ -41,14 +42,81 @@ class CampusLoginTest {
             for (mode in CampusNetworkMode.entries) assertTrue(f.http.get(login, mode, false).requiresLogin)
         }
     }
-    @Test fun sliderHandsOffWithoutRequestingOrPostingChallenge(): Unit = runBlocking {
+    @Test fun sliderFallsBackToWebWhenAutomaticSolveUnavailable(): Unit = runBlocking {
         val html = """<input type="hidden" id="isSliderCaptcha" value="true"/>"""
         assertFalse(CasLoginFormParser.parse(html)!!.captchaRequired)
         Fixture { req -> assertEquals(HttpMethod.Get, req.method); respond(html) }.use { f ->
+            f.repo.sliderCaptchaSolver = CampusSliderChallengeSolver { _, _ -> null }
             f.repo.login("fixture", "example", false, null)
             val handoff = assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value)
             assertEquals(url, handoff.loginUrl); assertFalse(handoff.viaWebVpn)
             f.repo.cancelWebLogin(); assertIs<CampusAuthUiState.SignedOut>(f.repo.authUiState.value)
+        }
+    }
+
+    @Test fun sliderSolverUsesScopedSessionRefreshesOnceAndSupportsWebVpn() = runBlocking {
+        val rewriter = WrdWebVpnUrlRewriter()
+        val backgroundBytes = "fixture-background-image-data-at-least-32-bytes".encodeToByteArray()
+        val pieceBytes = "fixture-piece-image-data-at-least-32-bytes".encodeToByteArray()
+        for (vpn in listOf(false, true)) {
+            var challenges = 0
+            var verifications = 0
+            Fixture { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                assertEquals(if (vpn) "webvpn.ujs.edu.cn" else "pass.ujs.edu.cn", req.url.host)
+                when (Url(rewriter.restore(req.url.toString()) ?: req.url.toString()).encodedPath) {
+                    "/cas/sliderCaptcha.do" -> {
+                        challenges++
+                        respond("""{"bigImage":"${Base64.getEncoder().encodeToString(backgroundBytes)}",""" +
+                            "\"smallImage\":\"${Base64.getEncoder().encodeToString(pieceBytes)}\"}")
+                    }
+                    "/cas/verifySliderImageCode.do" -> {
+                        verifications++
+                        assertEquals("280", req.url.parameters["canvasLength"])
+                        assertEquals("50", req.url.parameters["moveLength"])
+                        if (verifications == 1) respond("""{"code":1}""")
+                        else respond("""{"code":0,"sign":"fixture-signature"}""")
+                    }
+                    else -> error("Unexpected slider endpoint")
+                }
+            }.use { f ->
+                val solver = CampusSliderCaptchaSolver(f.http) { bytes ->
+                    when {
+                        bytes.contentEquals(backgroundBytes) -> {
+                            val pixels = IntArray(500 * 332) { 0xff808080.toInt() }
+                            for (y in 100..200) for (x in 10..82) {
+                                val edge = x == 10 || x == 82 || y == 100 || y == 200
+                                pixels[y * 500 + 263 + x] = 0xff808080.toInt()
+                                pixels[y * 500 + x] = if (edge) 0xffffffff.toInt() else 0xff202020.toInt()
+                            }
+                            CampusSliderImage(500, 332, pixels)
+                        }
+                        bytes.contentEquals(pieceBytes) -> {
+                            val pixels = IntArray(93 * 332)
+                            for (y in 100..200) for (x in 10..82) pixels[y * 93 + x] = 0xff808080.toInt()
+                            CampusSliderImage(93, 332, pixels)
+                        }
+                        else -> null
+                    }
+                }
+                val finalUrl = if (vpn) rewriter.rewrite(url) else url
+                assertEquals("fixture-signature", solver.solve(CampusResponse(200, finalUrl, "", vpn), false))
+                assertEquals(2, challenges)
+                assertEquals(2, verifications)
+            }
+        }
+    }
+
+    @Test fun sliderSolverRejectsMalformedChallengeWithoutVerification() = runBlocking {
+        var requests = 0
+        Fixture { req ->
+            requests++
+            assertEquals("/cas/sliderCaptcha.do", req.url.encodedPath)
+            respond("{not-json")
+        }.use { f ->
+            val solver = CampusSliderCaptchaSolver(f.http) { _ -> error("Malformed data reached decoder") }
+            assertNull(solver.solve(CampusResponse(200, url, "", false), false))
+            assertEquals(1, requests)
         }
     }
 
@@ -158,13 +226,14 @@ class CampusLoginTest {
         }
     }
 
-    @Test fun webVpnSliderStartsBrowserAtGatewayWithoutPostingPassword() = runBlocking {
+    @Test fun webVpnSliderFallsBackAtGatewayWithoutPostingPassword() = runBlocking {
         Fixture { req ->
             assertEquals(HttpMethod.Get, req.method)
             assertEquals(WrdWebVpnUrlRewriter().rewrite(url), req.url.toString())
             respond("""<input type="hidden" id="isSliderCaptcha" value="true"/>""")
         }.use { f ->
             f.repo.setNetworkMode(CampusNetworkMode.WEBVPN)
+            f.repo.sliderCaptchaSolver = CampusSliderChallengeSolver { _, _ -> null }
             f.repo.login("fixture", "example", false, null)
             val page = assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value)
             assertTrue(page.viaWebVpn)

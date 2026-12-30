@@ -55,7 +55,7 @@ suspend fun dismissAutoLoginPrompt()
 - 若关闭提示时安全存储写入失败，共享层保留 `shouldPromptSetup` 并报告错误。双端本次会话可暂时隐藏提示，避免反复弹出。下次启动仍按安全存储中已确认的选择展示。
 - `savedStudentIdHint` 只供展示，最多显示末四位，不能用于提交。界面提交后清空密码输入，不放入持久状态或日志。`triggerLoginIfNeeded=true` 会在尚未认证时立即尝试一次，即使静默开关关闭。已认证时仅保存。
 - `isAutoLoggingIn` 为真时禁用重复提交，暂缓显示失效提示。失败后展示 `lastFailure?.userMessage`，与 `SignedOut.noticeMessage` 避免重复。开关和暂停分别显示。关闭静默开关保留凭据，清除凭据不退出当前会话。只要保存过凭据且当前未认证，用户可以主动派发 `TriggerAutoLogin`。
-- 静默遇到验证码会停下并提示。用户主动尝试时由 `WebLoginRequired` 或 `CaptchaRequired` 接管，沿用原网页认证或图形验证码流程。网页只使用返回的登录入口，禁止注入保存的密码。VPN 冲突沿用 `RetryAfterVpnConflict` 与 `IgnoreVpnConflictAndRetry`。
+- 服务端声明需要 `longbow.slidercaptcha` 拼图/缺口滑块时，共享层在现有校内隔离会话中取得背景图与拼图块，在本机识别位移并向官方 CAS 换取 `sign`，再随加密密码提交，无需打开网页或注入密码。识别或校验失败最多刷新一次，仍失败才由 `WebLoginRequired` 接管。旧式图形验证码继续由 `CaptchaRequired` 人工处理。网页只使用返回的登录入口，禁止注入保存的密码。VPN 冲突沿用 `RetryAfterVpnConflict` 与 `IgnoreVpnConflictAndRetry`。
 - 退出整个认证页时调用 `campusAuthViewModel.clearPendingLoginRetry()`，仅释放手动密码登录的待重试事件，保留网页和一键登录重试。该方法可重复调用，不改变界面状态，不取消已提交的登录请求。认证页内暂时切换子视图时保留重试。
 - `DebugSetState(AUTHENTICATED)` 只模拟首次成功后的提示，不改变真实认证状态。
 
@@ -65,7 +65,10 @@ suspend fun dismissAutoLoginPrompt()
 
 `INVALID_CREDENTIALS` 与 `ACCOUNT_LOCKED` 会持久暂停静默重试。密码提交期间若进程被终止或协程被取消，结果未知时也暂停，并以 `SERVICE` 提示。切换开关或重启无法解除。更新凭据或成功完成密码登录可解除。失败保留教务缓存作用域。凭据、开关、暂停原因和提示确认均只写入 `StorageNamespace.SCHOOL_AUTH` 的系统安全存储。Android 使用 Keystore/Tink 与 noBackupFilesDir，iOS 使用本机 Keychain 的 AfterFirstUnlockThisDeviceOnly。退出校园账号及成功全清会清除这些数据。
 
+滑块图片只在设备内存中解码和匹配，不上传至自有服务或第三方识别服务。挑战、校验和密码提交沿用同一模块独立 Cookie 存储；直连与 WebVPN 均只允许学校官方 CAS 地址。服务端未签发有效签名前不会提交密码。Android 使用 `BitmapFactory`，iOS 使用 ImageIO/CoreGraphics 等价解码并统一为非预乘 ARGB；服务端协议或图片格式变化时必须安全降级，不能跳过验证。
+
 ## 验证入口
 
-- [CampusAutoLoginTest](../school-auth/src/androidHostTest/kotlin/com/ujsbox/schoolauth/CampusAutoLoginTest.kt) 覆盖旧版水合、提示记忆、开关和清除、一键登录、三条自动恢复路径、并发与取消、错误分类和跨重启暂停、验证码降级、WebVPN 回调与服务复核、日志脱敏、损坏记录以及预览事件。
+- [CampusAutoLoginTest](../school-auth/src/androidHostTest/kotlin/com/ujsbox/schoolauth/CampusAutoLoginTest.kt) 覆盖旧版水合、提示记忆、开关和清除、一键登录、三条自动恢复路径、并发与取消、错误分类和跨重启暂停、滑块签名提交与验证码降级、WebVPN 回调与服务复核、日志脱敏、损坏记录以及预览事件。
+- [CampusSliderCaptchaTest](../school-auth/src/commonTest/kotlin/com/ujsbox/schoolauth/CampusSliderCaptchaTest.kt) 与 [CampusLoginTest](../school-auth/src/androidHostTest/kotlin/com/ujsbox/schoolauth/CampusLoginTest.kt) 覆盖官方画布缩放、位置匹配、非法图片几何、直连/WebVPN 挑战请求、签名提取、一次刷新和畸形响应降级。
 - [ReleaseContractTest](../shared-umbrella/src/androidHostTest/kotlin/com/ujsbox/shared/ReleaseContractTest.kt) 检查全清后安全存储和内存状态。测试使用模拟网络与内存安全存储，真实 CAS 与系统密钥存储仍需在设备上联调。

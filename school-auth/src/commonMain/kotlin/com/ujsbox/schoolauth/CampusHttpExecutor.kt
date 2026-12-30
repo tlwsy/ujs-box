@@ -99,6 +99,23 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
         if (response.status.value != 200 || response.contentType()?.let { it.contentType == "image" && it.contentSubtype in setOf("png", "jpeg", "gif", "webp") } != true) protocolFailure()
         return response.bodyAsBytes()
     }
+    internal suspend fun sliderChallenge(page: CampusResponse, ignoreVpnConflict: Boolean): CampusResponse =
+        sliderRequest(page, "sliderCaptcha.do", ignoreVpnConflict = ignoreVpnConflict)
+    internal suspend fun verifySlider(page: CampusResponse, offset: Int, ignoreVpnConflict: Boolean): CampusResponse {
+        if (offset !in 0..278) protocolFailure()
+        return sliderRequest(page, "verifySliderImageCode.do", mapOf(
+            "canvasLength" to "280",
+            "moveLength" to offset.toString(),
+        ), ignoreVpnConflict)
+    }
+    private suspend fun sliderRequest(page: CampusResponse, endpoint: String,
+        query: Map<String, String> = emptyMap(), ignoreVpnConflict: Boolean): CampusResponse {
+        val base = casPage(page)
+        val address = URLBuilder(resolveUrl(base, endpoint)).apply {
+            query.forEach { (name, value) -> parameters.append(name, value) }
+        }.buildString()
+        return get(address, if (page.viaWebVpn) CampusNetworkMode.WEBVPN else CampusNetworkMode.CAMPUS_DIRECT, ignoreVpnConflict)
+    }
     suspend fun get(campusUrl: String, mode: CampusNetworkMode, ignoreVpnConflict: Boolean) = execute(campusUrl, null, mode, ignoreVpnConflict)
     internal suspend fun probeWebLogin(serviceUrl: String, mode: CampusNetworkMode, ignoreVpnConflict: Boolean,
         probe: WebLoginProbe): CampusResponse {

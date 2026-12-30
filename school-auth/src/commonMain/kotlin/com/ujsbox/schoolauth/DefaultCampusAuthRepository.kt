@@ -42,6 +42,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     private val hydration = Mutex()
     private val scopesReady = MutableStateFlow(false)
     private val auto = CampusAutoLoginStore(storage)
+    internal var sliderCaptchaSolver: CampusSliderChallengeSolver = CampusSliderCaptchaSolver(http)
 
     private suspend fun hydrateScopes() = hydration.withLock {
         if (scopesReady.value) return@withLock
@@ -223,6 +224,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         ignoreVpnConflict: Boolean, automatic: Boolean = false): LoginResult {
         val page: CampusResponse
         val form: CasLoginForm
+        var sliderSign: String? = null
         if (pending == null) {
             page = if (automatic) http.probeWebLogin(loginUrl, mode.value, ignoreVpnConflict, WebLoginProbe.PREFLIGHT)
                 else http.get(loginUrl, mode.value, ignoreVpnConflict)
@@ -236,7 +238,11 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
             page.checked()
             form = CasLoginFormParser.parse(page.body) ?: protocolFailure()
             val needs = form.sliderCaptchaRequired || form.captchaRequired || needsCaptcha(page, id, ignoreVpnConflict)
-            if (needs) return LoginResult(page, form)
+            if (needs) {
+                if (!form.sliderCaptchaRequired) return LoginResult(page, form)
+                sliderSign = sliderCaptchaSolver.solve(page, ignoreVpnConflict)
+                if (sliderSign == null) return LoginResult(page, form)
+            }
         } else { page = pending.page; form = pending.form }
         val route = route(page)
         val original = http.casPage(page)
@@ -245,6 +251,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
             put("username", id); put("password", WiscomCasCrypto.encryptPassword(password, form.pwdEncryptSalt))
             put("lt", form.lt); put("dllt", form.dllt); put("cllt", form.cllt); put("execution", form.execution)
             put("_eventId", form.eventId); put("rmShown", form.rmShown)
+            sliderSign?.let { put("sign", it) }
             if (pending != null) put("captchaResponse", captchaCode!!)
         }
         val gateway = page.viaWebVpn && page.requestUrl == WEBVPN_LOGIN_URL
