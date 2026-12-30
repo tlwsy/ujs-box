@@ -22,6 +22,11 @@ iosApp/DerivedData/
 iosApp/Vendor/AlipaySDK/
 DerivedData/
 
+# CodeBuddy local-only config (rules/ and settings.json are shared)
+CODEBUDDY.local.md
+.workbuddy/
+.codebuddy/
+
 # Signing secrets & credentials (never commit)
 *.jks
 *.keystore
