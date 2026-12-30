@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D1C2A"/>
+      <stop offset="100%" stop-color="#142C3D"/>
+    </linearGradient>
+    <linearGradient id="d1" gradientUnits="userSpaceOnUse" x1="22" y1="24" x2="98" y2="90">
+      <stop offset="0%" stop-color="#8DD1F6"/>
+      <stop offset="55%" stop-color="#4EBCE2"/>
+      <stop offset="100%" stop-color="#4BE0CE"/>
+    </linearGradient>
+    <linearGradient id="d2" gradientUnits="userSpaceOnUse" x1="38" y1="34" x2="82" y2="78">
+      <stop offset="0%" stop-color="#69C4EE"/>
+      <stop offset="100%" stop-color="#62E8D6"/>
+    </linearGradient>
+    <linearGradient id="d3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#C9ECFA"/>
+      <stop offset="100%" stop-color="#7EE8DA"/>
+    </linearGradient>
+    <filter id="sh" x="-25%" y="-20%" width="150%" height="155%">
+      <feDropShadow dx="0" dy="1.0" stdDeviation="0.9" flood-color="#000000" flood-opacity="0.34"/>
+      <feDropShadow dx="0" dy="3.9" stdDeviation="3.7" flood-color="#000000" flood-opacity="0.32"/>
+    </filter>
+    <mask id="gm">
+      <rect width="120" height="120" fill="#000000"/>
+      <path d="M 28.2 26.5 V 61.2 A 31.8 31.8 0 0 0 91.8 61.2 V 38.8" fill="none" stroke="#FFFFFF" stroke-width="9.4" stroke-linecap="round"/>
+      <path d="M 43.9 38.8 V 61.2 A 16.1 16.1 0 0 0 76.1 61.2 V 26.5" fill="none" stroke="#FFFFFF" stroke-width="9.0" stroke-linecap="round"/>
+      <rect x="55.45" y="31.8" width="9.1" height="28.4" rx="4.55" fill="#FFFFFF"/>
+    </mask>
+    <linearGradient id="gw" x1="15%" y1="0%" x2="80%" y2="90%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="42%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+      <stop offset="68%" stop-color="#07263D" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#07263D" stop-opacity="0.14"/>
+    </linearGradient>
+  </defs>
+  <rect width="120" height="120" fill="url(#bg)"/>
+  <g transform="translate(0 0.4)" filter="url(#sh)">
+    <path d="M 28.2 26.5 V 61.2 A 31.8 31.8 0 0 0 91.8 61.2 V 38.8" fill="none" stroke="url(#d1)" stroke-width="9.4" stroke-linecap="round"/>
+    <path d="M 43.9 38.8 V 61.2 A 16.1 16.1 0 0 0 76.1 61.2 V 26.5" fill="none" stroke="url(#d2)" stroke-width="9.0" stroke-linecap="round"/>
+    <rect x="55.45" y="31.8" width="9.1" height="28.4" rx="4.55" fill="url(#d3)"/>
+    <rect width="120" height="120" fill="url(#gw)" mask="url(#gm)"/>
+  </g>
+</svg>

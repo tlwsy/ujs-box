@@ -8,6 +8,39 @@
       <stop offset="55%" stop-color="#0D1C2E"/>
       <stop offset="100%" stop-color="#0A2229"/>
     </linearGradient>
+    <linearGradient id="iconBgDark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D1C2A"/>
+      <stop offset="100%" stop-color="#142C3D"/>
+    </linearGradient>
+    <linearGradient id="iconFlow1Dark" gradientUnits="userSpaceOnUse" x1="22" y1="24" x2="98" y2="90">
+      <stop offset="0%" stop-color="#8DD1F6"/>
+      <stop offset="55%" stop-color="#4EBCE2"/>
+      <stop offset="100%" stop-color="#4BE0CE"/>
+    </linearGradient>
+    <linearGradient id="iconFlow2Dark" gradientUnits="userSpaceOnUse" x1="38" y1="34" x2="82" y2="78">
+      <stop offset="0%" stop-color="#69C4EE"/>
+      <stop offset="100%" stop-color="#62E8D6"/>
+    </linearGradient>
+    <linearGradient id="iconFlow3Dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#C9ECFA"/>
+      <stop offset="100%" stop-color="#7EE8DA"/>
+    </linearGradient>
+    <mask id="iconGlazeMaskDark">
+      <rect width="120" height="120" fill="#000000"/>
+      <path d="M 28.2 26.5 V 61.2 A 31.8 31.8 0 0 0 91.8 61.2 V 38.8" fill="none" stroke="#FFFFFF" stroke-width="9.4" stroke-linecap="round"/>
+      <path d="M 43.9 38.8 V 61.2 A 16.1 16.1 0 0 0 76.1 61.2 V 26.5" fill="none" stroke="#FFFFFF" stroke-width="9.0" stroke-linecap="round"/>
+      <rect x="55.45" y="31.8" width="9.1" height="28.4" rx="4.55" fill="#FFFFFF"/>
+    </mask>
+    <linearGradient id="iconGlazeWashDark" x1="15%" y1="0%" x2="80%" y2="90%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="42%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+      <stop offset="68%" stop-color="#07263D" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#07263D" stop-opacity="0.14"/>
+    </linearGradient>
+    <filter id="iconStrokeShadowDark" x="-25%" y="-20%" width="150%" height="155%">
+      <feDropShadow dx="0" dy="1.0" stdDeviation="0.9" flood-color="#000000" flood-opacity="0.40"/>
+      <feDropShadow dx="0" dy="3.9" stdDeviation="3.7" flood-color="#000000" flood-opacity="0.38"/>
+    </filter>
     <linearGradient id="brandGradDark" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#38BDF8"/>
       <stop offset="100%" stop-color="#2DD4BF"/>
@@ -36,15 +69,17 @@
 
     <!-- Left Brand Emblem -->
     <g transform="translate(64, 86)">
-      <rect width="148" height="148" rx="34" fill="url(#brandGradDark)"/>
-      <rect x="1" y="1" width="146" height="146" rx="33" fill="none" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="1.5"/>
-      <!-- Modular Bento Cube Icon -->
-      <rect x="30" y="30" width="40" height="40" rx="11" fill="#09131F" fill-opacity="0.88"/>
-      <rect x="78" y="30" width="40" height="22" rx="8" fill="#09131F" fill-opacity="0.48"/>
-      <rect x="78" y="60" width="40" height="58" rx="11" fill="#09131F" fill-opacity="0.88"/>
-      <rect x="30" y="78" width="40" height="40" rx="11" fill="#09131F" fill-opacity="0.48"/>
-      <circle cx="50" cy="50" r="7" fill="#38BDF8"/>
-      <rect x="90" y="76" width="16" height="26" rx="6" fill="#2DD4BF"/>
+      <rect width="148" height="148" rx="34" fill="url(#iconBgDark)"/>
+      <rect x="1" y="1" width="146" height="146" rx="33" fill="none" stroke="#93CCE9" stroke-opacity="0.24" stroke-width="1.5"/>
+      <!-- UJS Box Horizon Emblem -->
+      <g transform="scale(1.2333333)">
+        <g transform="translate(0 0.4)" filter="url(#iconStrokeShadowDark)">
+          <path d="M 28.2 26.5 V 61.2 A 31.8 31.8 0 0 0 91.8 61.2 V 38.8" fill="none" stroke="url(#iconFlow1Dark)" stroke-width="9.4" stroke-linecap="round"/>
+          <path d="M 43.9 38.8 V 61.2 A 16.1 16.1 0 0 0 76.1 61.2 V 26.5" fill="none" stroke="url(#iconFlow2Dark)" stroke-width="9.0" stroke-linecap="round"/>
+          <rect x="55.45" y="31.8" width="9.1" height="28.4" rx="4.55" fill="url(#iconFlow3Dark)"/>
+          <rect width="120" height="120" fill="url(#iconGlazeWashDark)" mask="url(#iconGlazeMaskDark)"/>
+        </g>
+      </g>
     </g>
 
     <!-- Main Wordmark & Copy -->
