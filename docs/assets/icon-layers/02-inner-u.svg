@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="innerFlow" gradientUnits="userSpaceOnUse" x1="324.27" y1="293.55" x2="699.73" y2="669.01">
+      <stop offset="0%" stop-color="#1773B2"/>
+      <stop offset="50%" stop-color="#0F958C"/>
+      <stop offset="100%" stop-color="#22BBAE"/>
+    </linearGradient>
+  </defs>
+  <path d="M 374.61 334.51 V 525.65 A 137.39 137.39 0 0 0 649.39 525.65 V 229.55"
+        fill="none" stroke="url(#innerFlow)" stroke-width="76.8" stroke-linecap="round"/>
+</svg>

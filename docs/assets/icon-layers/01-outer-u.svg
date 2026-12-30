@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="outerFlow" gradientUnits="userSpaceOnUse" x1="187.73" y1="208.21" x2="836.27" y2="771.41">
+      <stop offset="0%" stop-color="#0B4F9A"/>
+      <stop offset="52%" stop-color="#1579B8"/>
+      <stop offset="100%" stop-color="#0F988C"/>
+    </linearGradient>
+  </defs>
+  <path d="M 240.64 229.55 V 525.65 A 271.36 271.36 0 0 0 783.36 525.65 V 334.51"
+        fill="none" stroke="url(#outerFlow)" stroke-width="80.21" stroke-linecap="round"/>
+</svg>

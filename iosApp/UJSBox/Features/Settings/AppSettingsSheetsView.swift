@@ -244,14 +244,16 @@ struct SettingsAboutSheetView: View {
             List {
                 Section {
                     HStack(spacing: UjsSpacing.md) {
-                        Image(systemName: "graduationcap.fill")
-                            .font(.title2)
-                            .foregroundStyle(.tint)
+                        Image("AppBrandIcon")
+                            .resizable()
+                            .scaledToFit()
                             .frame(width: UjsTouchTarget.waterPrimary, height: UjsTouchTarget.waterPrimary)
-                            .background(
-                                UjsSemanticColors.surfaceTertiary,
-                                in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                            .clipShape(RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                                    .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.5)
                             )
+                            .accessibilityLabel(about.name)
                         VStack(alignment: .leading, spacing: UjsSpacing.xs) {
                             Text(about.name).font(.headline)
                             Text("版本 \(shortVersion) (\(buildVersion)) · \(about.developer)")

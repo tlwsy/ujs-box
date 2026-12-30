@@ -1,5 +1,7 @@
 package com.ujsbox.app.ui.settings
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,9 +33,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ujsbox.app.BuildConfig
 import com.ujsbox.app.R
@@ -130,23 +135,31 @@ internal fun AboutUjsBoxSheet(
 @Composable
 private fun AboutHeaderRow() {
     val about = AppContentCatalog.about
+    val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val brandIconRes = if (isDarkSurface) {
+        R.drawable.app_brand_icon_dark
+    } else {
+        R.drawable.app_brand_icon_light
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md),
     ) {
         Surface(
             shape = UjsRadius.cardShape,
-            color = MaterialTheme.colorScheme.primaryContainer,
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            border = BorderStroke(
+                width = Dp.Hairline,
+                color = MaterialTheme.colorScheme.outlineVariant,
+            ),
             modifier = Modifier.size(UjsTouchTarget.waterPrimary),
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_school),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(UjsSpacing.xxxl),
-                )
-            }
+            Image(
+                painter = painterResource(brandIconRes),
+                contentDescription = about.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(UjsTouchTarget.waterPrimary),
+            )
         }
         Column(verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
             Text(about.name, style = MaterialTheme.typography.headlineSmall)
