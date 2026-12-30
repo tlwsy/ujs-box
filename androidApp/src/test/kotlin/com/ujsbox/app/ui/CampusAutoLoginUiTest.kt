@@ -506,7 +506,14 @@ class CampusAutoLoginUiTest {
                 uiState.value = CampusAuthUiState.SigningIn(studentId, CampusNetworkMode.AUTO)
             }
             override suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean) = Unit
-            override suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean, landingUrl: String, capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean) = Unit
+            override suspend fun completeWebLogin(
+                studentId: String,
+                rememberAccount: Boolean,
+                viaWebVpn: Boolean,
+                landingUrl: String,
+                capturedCookies: List<SyncedWebCookie>,
+                ignoreVpnConflict: Boolean,
+            ) = Unit
             override suspend fun cancelWebLogin() = Unit
             override suspend fun restoreSession() = Unit
             override suspend fun restoreSessionIgnoringVpnConflict() = Unit
@@ -596,7 +603,14 @@ class CampusAutoLoginUiTest {
                 submitted += Triple(studentId, password, captchaCode)
             }
             override suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean) = Unit
-            override suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean, landingUrl: String, capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean) = Unit
+            override suspend fun completeWebLogin(
+                studentId: String,
+                rememberAccount: Boolean,
+                viaWebVpn: Boolean,
+                landingUrl: String,
+                capturedCookies: List<SyncedWebCookie>,
+                ignoreVpnConflict: Boolean,
+            ) = Unit
             override suspend fun cancelWebLogin() = Unit
             override suspend fun restoreSession() = Unit
             override suspend fun restoreSessionIgnoringVpnConflict() = Unit

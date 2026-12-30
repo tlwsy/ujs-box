@@ -66,52 +66,24 @@ internal fun studentHint(id: String) = if (id.length <= 4) "****" else "****" + 
 /** After hydration, all access including timeout cleanup is serialized by the repository's auth lock. */
 internal class CampusAutoLoginStore(
     private val storage: SecureStorage,
-    private val authLock: Mutex,
-    private val promptLifetime: Duration = 2.minutes,
+    authLock: Mutex,
+    promptLifetime: Duration = 2.minutes,
 ) {
     private val ns = StorageNamespace.SCHOOL_AUTH
     private val mutable = MutableStateFlow(CampusAutoLoginStatus())
     val status = mutable.asStateFlow()
     private var dismissed = false
-    private var submissionPending = false
     private val current get() = mutable.value
-    private var pending: SavedCampusLogin? = null
-    private var deadline: TimeMark? = null
-    private var expiry: Job? = null
-
-    fun clearPending(hideSetup: Boolean = false) {
-        pending = null
-        deadline = null
-        expiry?.cancel()
-        expiry = null
-        mutable.value = current.copy(pendingCredentialSave = null, shouldPromptSetup = !hideSetup && current.shouldPromptSetup)
-    }
-
-    // The timer captures only the prompt identifier, never the submitted login.
-    private fun scheduleExpiry(promptId: String) {
-        deadline = TimeSource.Monotonic.markNow() + promptLifetime
-        expiry = CoroutineScope(Dispatchers.Default).launch {
-            delay(promptLifetime)
-            authLock.withLock {
-                if (current.pendingCredentialSave?.promptId == promptId) clearPending()
-            }
-        }
-    }
-
-    private fun consume(promptId: String): SavedCampusLogin? {
-        if (current.pendingCredentialSave?.promptId != promptId) return null
-        val login = pending.takeIf { deadline?.hasPassedNow() == false }
-        clearPending()
-        return login
-    }
+    val prompts = CampusLoginPrompts(authLock, promptLifetime, mutable)
+    val attempts = CampusLoginAttempts(storage, mutable)
 
     suspend fun confirmPending(promptId: String, enable: Boolean) {
-        val login = consume(promptId) ?: return
+        val login = prompts.consume(promptId) ?: return
         save(login.id, login.password, enable)
     }
 
     suspend fun discardPending(promptId: String) {
-        if (consume(promptId) == null || current.hasSavedCredentials || dismissed) return
+        if (prompts.consume(promptId) == null || current.hasSavedCredentials || dismissed) return
         // Suppress a second, manual prompt this run even if remembering the choice fails.
         dismissed = true
         withContext(NonCancellable) { dismiss() }
@@ -124,11 +96,8 @@ internal class CampusAutoLoginStore(
             Json.parseToJsonElement(encoded) as? JsonObject
         } catch (_: IllegalArgumentException) {
             null
-        } ?: return null
-        fun field(name: String) = (fields[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        val id = field("studentId") ?: return null
-        val password = field("password") ?: return null
-        return if (id.isBlank() || password.isEmpty()) null else SavedCampusLogin(id, password)
+        }
+        return fields?.let { savedLogin(it) }
     }
 
     suspend fun hydrate(profile: String?) {
@@ -150,13 +119,13 @@ internal class CampusAutoLoginStore(
             lastFailure = when {
                 login == null || pause == null -> null
                 reason != null -> reason.info()
-                else -> interruptedSubmission()
+                else -> attempts.interruptedSubmission()
             },
         )
     }
 
     suspend fun save(id: String, password: String, enable: Boolean) {
-        clearPending()
+        prompts.clear()
         if (id.isBlank() || password.isEmpty()) throw CampusFailure(DomainError.AuthExpired("请输入学号和密码"))
         // Replace the pair atomically. An interrupted update must never enable a new secret by accident.
         withContext(NonCancellable) {
@@ -167,7 +136,7 @@ internal class CampusAutoLoginStore(
             }))
             mutable.value = current.copy(hasSavedCredentials = true, savedStudentIdHint = studentHint(id), shouldPromptSetup = false)
             dismiss()
-            resetFailure()
+            attempts.resetFailure()
             setEnabled(enable)
         }
     }
@@ -185,7 +154,7 @@ internal class CampusAutoLoginStore(
     }
 
     suspend fun clear() {
-        clearPending()
+        prompts.clear()
         storage.delete(ns, "autoLoginCredentials")
         mutable.value = current.copy(hasSavedCredentials = false, savedStudentIdHint = "", autoLoginEnabled = false,
             isAutoLoginPaused = false, lastFailure = null)
@@ -194,7 +163,7 @@ internal class CampusAutoLoginStore(
     }
 
     suspend fun expired() {
-        clearPending()
+        prompts.clear()
         // A legacy session may have no profile or owner record. Keep its history after removing the ID.
         storage.write(ns, "hasLoggedInBefore", "true")
         mutable.value = current.copy(hasLoggedInBefore = true, sessionKickedOut = true,
@@ -202,17 +171,80 @@ internal class CampusAutoLoginStore(
     }
 
     fun authenticated(offer: SavedCampusLogin? = null, isUpdate: Boolean = false) {
-        val prompt = if (offer != null) {
-            val id = secureRandomBytes(16).toHexString()
-            pending = offer
-            scheduleExpiry(id)
-            PendingAutoLoginSave(studentHint(offer.id), isUpdate, id)
-        } else current.pendingCredentialSave
+        val prompt = if (offer != null) prompts.offer(offer, isUpdate) else current.pendingCredentialSave
         mutable.value = current.copy(hasLoggedInBefore = true, sessionKickedOut = false,
             lastFailure = current.lastFailure.takeIf { current.isAutoLoginPaused },
             pendingCredentialSave = prompt,
             shouldPromptSetup = prompt == null && !current.hasSavedCredentials && !dismissed)
     }
+
+    fun signedOut() {
+        prompts.clear()
+        dismissed = false
+        mutable.value = CampusAutoLoginStatus()
+    }
+}
+
+private fun savedLogin(fields: JsonObject): SavedCampusLogin? {
+    fun field(name: String) = (fields[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val id = field("studentId")
+    val password = field("password")
+    return if (id.isNullOrBlank() || password.isNullOrEmpty()) null else SavedCampusLogin(id, password)
+}
+
+/** In-memory, single-use offers. Expiry and consumption share the repository lock. */
+internal class CampusLoginPrompts(
+    private val authLock: Mutex,
+    private val promptLifetime: Duration,
+    private val mutable: MutableStateFlow<CampusAutoLoginStatus>,
+) {
+    private val current get() = mutable.value
+    private var pending: SavedCampusLogin? = null
+    private var deadline: TimeMark? = null
+    private var expiry: Job? = null
+
+    fun clear(hideSetup: Boolean = false) {
+        pending = null
+        deadline = null
+        expiry?.cancel()
+        expiry = null
+        mutable.value = current.copy(pendingCredentialSave = null, shouldPromptSetup = !hideSetup && current.shouldPromptSetup)
+    }
+
+    // The timer captures only the prompt identifier, never the submitted login.
+    private fun scheduleExpiry(promptId: String) {
+        deadline = TimeSource.Monotonic.markNow() + promptLifetime
+        expiry = CoroutineScope(Dispatchers.Default).launch {
+            delay(promptLifetime)
+            authLock.withLock {
+                if (current.pendingCredentialSave?.promptId == promptId) clear()
+            }
+        }
+    }
+
+    fun consume(promptId: String): SavedCampusLogin? {
+        if (current.pendingCredentialSave?.promptId != promptId) return null
+        val login = pending.takeIf { deadline?.hasPassedNow() == false }
+        clear()
+        return login
+    }
+
+    fun offer(login: SavedCampusLogin, isUpdate: Boolean): PendingAutoLoginSave {
+        val id = secureRandomBytes(16).toHexString()
+        pending = login
+        scheduleExpiry(id)
+        return PendingAutoLoginSave(studentHint(login.id), isUpdate, id)
+    }
+}
+
+/** Keeps the persisted retry guard in sync with the current submission. */
+internal class CampusLoginAttempts(
+    private val storage: SecureStorage,
+    private val mutable: MutableStateFlow<CampusAutoLoginStatus>,
+) {
+    private val ns = StorageNamespace.SCHOOL_AUTH
+    private val current get() = mutable.value
+    private var submissionPending = false
 
     fun running(value: Boolean) { mutable.value = current.copy(isAutoLoggingIn = value) }
 
@@ -225,7 +257,7 @@ internal class CampusAutoLoginStore(
         }
     }
 
-    private fun interruptedSubmission() = AutoLoginFailureInfo(AutoLoginFailureReason.SERVICE,
+    fun interruptedSubmission() = AutoLoginFailureInfo(AutoLoginFailureReason.SERVICE,
         "上次登录结果未确认，已暂停自动登录。请手动登录或更新密码。")
 
     fun finishAttempt() {
@@ -252,11 +284,5 @@ internal class CampusAutoLoginStore(
             storage.delete(ns, "autoLoginPaused")
             submissionPending = false
         }
-    }
-
-    fun signedOut() {
-        clearPending()
-        dismissed = false
-        mutable.value = CampusAutoLoginStatus()
     }
 }

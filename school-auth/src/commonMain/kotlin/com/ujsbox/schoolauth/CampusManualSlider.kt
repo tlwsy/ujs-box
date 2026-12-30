@@ -43,9 +43,10 @@ internal class CampusManualSlider(
 
     fun images(): CampusSliderCaptchaImages? {
         val current = pending ?: return null
-        val shown = ui.value as? CampusAuthUiState.SliderCaptchaRequired ?: return null
-        if (shown.challengeId != current.challengeId || shown.isVerifying) return null
-        return CampusSliderCaptchaImages(current.challengeId, current.images.background.copyOf(), current.images.piece.copyOf())
+        val shown = ui.value as? CampusAuthUiState.SliderCaptchaRequired
+        return if (shown?.challengeId == current.challengeId && !shown.isVerifying) {
+            CampusSliderCaptchaImages(current.challengeId, current.images.background.copyOf(), current.images.piece.copyOf())
+        } else null
     }
 
     suspend fun start(login: SavedCampusLogin, rememberAccount: Boolean, page: CampusResponse, form: CasLoginForm,
@@ -68,11 +69,11 @@ internal class CampusManualSlider(
         if (lifetime?.dismissed == true) return onDismiss()
         if (images == null || form.execution.isBlank() || form.pwdEncryptSalt.encodeToByteArray().size != 16) {
             fallback(page)
-            return
+        } else {
+            val next = PendingSliderChallenge(login, rememberAccount, page, form, images)
+            pending = next
+            ui.value = CampusAuthUiState.SliderCaptchaRequired(login.id, mode.value, next.challengeId, message)
         }
-        val next = PendingSliderChallenge(login, rememberAccount, page, form, images)
-        pending = next
-        ui.value = CampusAuthUiState.SliderCaptchaRequired(login.id, mode.value, next.challengeId, message)
     }
 
     private fun fallback(page: CampusResponse) {
@@ -88,30 +89,37 @@ internal class CampusManualSlider(
         if (moveLength != null && (challengeId != current.challengeId || moveLength !in 0..278)) return
         ui.value = CampusAuthUiState.SliderCaptchaRequired(current.login.id, mode.value, current.challengeId,
             if (moveLength == null) "正在刷新滑块" else "正在验证滑块", isVerifying = true)
+        var retainChallenge = false
         try {
             if (moveLength == null || current.needsRefresh) {
                 refresh(current, ignore, "请拖动滑块完成验证")
-                return
+            } else {
+                verify(current, moveLength, ignore, submit)
             }
-            val response = http.verifySlider(current.page, moveLength, ignore)
-            currentCoroutineContext().ensureActive()
-            val result = if (response.statusCode in 200..299 && response.finalUrl == response.requestUrl &&
-                response.body.length <= 65_536) CampusSliderResponses.parseVerification(response.body) else null
-            when {
-                result == null -> fallback(current.page)
-                result.code != 0 -> refresh(current, ignore, "滑块未对齐，请重新拖动")
-                result.sign.isNullOrBlank() || result.sign.any(Char::isWhitespace) -> fallback(current.page)
-                else -> {
-                    // Never keep a signature for replay, even after a VPN conflict during the password POST.
-                    current.needsRefresh = true
-                    submit(current, result.sign)
-                }
-            }
+            retainChallenge = true
         } catch (conflict: VpnConflictException) {
+            retainChallenge = true
             throw conflict
-        } catch (failure: Exception) {
-            clear()
-            throw failure
+        } finally {
+            if (!retainChallenge) clear()
+        }
+    }
+
+    private suspend fun verify(current: PendingSliderChallenge, moveLength: Int, ignore: Boolean,
+        submit: suspend (PendingSliderChallenge, String) -> Unit) {
+        val response = http.verifySlider(current.page, moveLength, ignore)
+        currentCoroutineContext().ensureActive()
+        val result = if (response.statusCode in 200..299 && response.finalUrl == response.requestUrl &&
+            response.body.length <= 65_536) CampusSliderResponses.parseVerification(response.body) else null
+        when {
+            result == null -> fallback(current.page)
+            result.code != 0 -> refresh(current, ignore, "滑块未对齐，请重新拖动")
+            result.sign.isNullOrBlank() || result.sign.any(Char::isWhitespace) -> fallback(current.page)
+            else -> {
+                // Never keep a signature for replay, even after a VPN conflict during the password POST.
+                current.needsRefresh = true
+                submit(current, result.sign)
+            }
         }
     }
 

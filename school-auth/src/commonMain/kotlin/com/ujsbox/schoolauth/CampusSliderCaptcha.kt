@@ -44,21 +44,25 @@ internal class CampusSliderCaptchaSolver(
 ) : CampusSliderChallengeSolver {
     override suspend fun solve(page: CampusResponse, ignoreVpnConflict: Boolean): String? {
         // A wrong offset does not submit credentials. Refresh only once to avoid hammering CAS.
-        repeat(2) {
-            val challengeResponse = http.sliderChallenge(page, ignoreVpnConflict)
-            if (challengeResponse.statusCode !in 200..299) return null
-            val challenge = CampusSliderResponses.parseChallenge(challengeResponse.body) ?: return null
-            val background = decoder(challenge.background) ?: return null
-            val piece = decoder(challenge.piece) ?: return null
-            val offset = findSliderOffset(background, piece) ?: return null
-            val verificationResponse = http.verifySlider(page, offset, ignoreVpnConflict)
-            if (verificationResponse.statusCode !in 200..299) return null
-            val verification = CampusSliderResponses.parseVerification(verificationResponse.body) ?: return null
-            if (verification.code == 0 && !verification.sign.isNullOrBlank()) return verification.sign
-        }
-        return null
+        val first = verifyChallenge(page, ignoreVpnConflict) ?: return null
+        return first.validSign() ?: verifyChallenge(page, ignoreVpnConflict)?.validSign()
     }
 
+    private fun SliderVerification.validSign() = sign?.takeIf { code == 0 && it.isNotBlank() }
+
+    private suspend fun verifyChallenge(page: CampusResponse, ignoreVpnConflict: Boolean): SliderVerification? {
+        val response = http.sliderChallenge(page, ignoreVpnConflict)
+        val offset = response.takeIf { it.statusCode in 200..299 }
+            ?.let { CampusSliderResponses.parseChallenge(it.body) }
+            ?.let { match(it) } ?: return null
+        val verification = http.verifySlider(page, offset, ignoreVpnConflict)
+        return if (verification.statusCode in 200..299) CampusSliderResponses.parseVerification(verification.body) else null
+    }
+
+    private fun match(challenge: SliderChallenge): Int? {
+        val background = decoder(challenge.background) ?: return null
+        return decoder(challenge.piece)?.let { findSliderOffset(background, it) }
+    }
 }
 
 internal object CampusSliderResponses {
@@ -109,6 +113,12 @@ private const val SLIDER_VERIFY_WIDTH = 280
  */
 internal fun findSliderOffset(background: CampusSliderImage, piece: CampusSliderImage): Int? {
     if (piece.width !in 8 until background.width || piece.height != background.height) return null
+    return sliderMask(piece)?.let { mask -> bestOffset(background, mask) }
+}
+
+private class SliderMask(val width: Int, val edge: List<Int>, val interior: List<Int>)
+
+private fun sliderMask(piece: CampusSliderImage): SliderMask? {
     val width = piece.width
     val height = piece.height
     val edge = ArrayList<Int>(width * 2)
@@ -125,7 +135,13 @@ internal fun findSliderOffset(background: CampusSliderImage, piece: CampusSlider
             else if (alpha > 220) interior += y * width + x
         }
     }
-    if (edge.size < 24 || interior.size < 48) return null
+    return if (edge.size < 24 || interior.size < 48) null else SliderMask(width, edge, interior)
+}
+
+private fun bestOffset(background: CampusSliderImage, mask: SliderMask): Int? {
+    val width = mask.width
+    val edge = mask.edge
+    val interior = mask.interior
 
     // The official widget restricts movement to the useful part of its 280 px track. Retain that
     // bound while searching in native pixels; the returned conversion remains server-compatible.
@@ -133,7 +149,6 @@ internal fun findSliderOffset(background: CampusSliderImage, piece: CampusSlider
         .coerceAtLeast(0)
     val last = (220.0 * background.width / SLIDER_VERIFY_WIDTH).roundToInt()
         .coerceAtMost(background.width - width)
-    if (first > last) return null
     var bestX = -1
     var bestScore = Long.MAX_VALUE
     for (offset in first..last) {

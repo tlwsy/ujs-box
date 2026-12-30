@@ -33,6 +33,13 @@ internal object CasLoginFormParser {
         var image: String? = null
         val salt get() = fields["pwdencryptsalt"] ?: fields["pwddefaultencryptsalt"]
 
+        fun isLogin(slider: Boolean, explicitSlider: Boolean): Boolean {
+            val execution = !fields["execution"].isNullOrBlank()
+            val casFields = execution && salt != null
+            val sliderForm = explicitSlider || (slider && (execution || salt != null))
+            return passwordInput || casFields || sliderForm
+        }
+
         // CAS reuses the same form id for password and QR login. Never merge the tabs.
         fun priority() = when {
             fields["dllt"].equals("userNamePasswordLogin", true) -> 3
@@ -52,75 +59,93 @@ internal object CasLoginFormParser {
 
     // Track the outer hidden subtree and the first visible banner independently. Hidden
     // protocol fields remain meaningful, unlike a hidden captcha template or validation label.
-    private fun scan(html: String): Page {
+    private class Scanner {
         val page = Page()
-        val markup = nonMarkup.replace(html, "")
-        var form = page.outside
-        var hiddenTag: String? = null
-        var hiddenDepth = 0
-        var bannerTag: String? = null
-        var bannerDepth = 0
-        val text = StringBuilder()
-        var last = 0
-        for (tag in tags.findAll(markup)) {
-            if (bannerTag != null && hiddenTag == null) text.append(markup, last, tag.range.first)
-            last = tag.range.last + 1
-            val name = tag.groupValues[2].lowercase()
-            if (tag.groupValues[1].isNotEmpty()) {
-                if (name == "form") form = page.outside
-                if (hiddenTag != null) {
-                    if (name == hiddenTag && --hiddenDepth == 0) hiddenTag = null
-                } else if (name == bannerTag && --bannerDepth == 0) {
-                    page.error = decode(text.toString()).trim().takeIf(String::isNotEmpty)
-                    text.clear()
-                    bannerTag = null
-                }
-                continue
+        private var form = page.outside
+        private var hiddenTag: String? = null
+        private var hiddenDepth = 0
+        private var bannerTag: String? = null
+        private var bannerDepth = 0
+        private val text = StringBuilder()
+
+        fun scan(markup: String): Page {
+            var last = 0
+            for (tag in tags.findAll(markup)) {
+                if (bannerTag != null && hiddenTag == null) text.append(markup, last, tag.range.first)
+                last = tag.range.last + 1
+                val name = tag.groupValues[2].lowercase()
+                if (tag.groupValues[1].isNotEmpty()) close(name) else open(name, tag.groupValues[3])
             }
+            return page
+        }
+
+        private fun close(name: String) {
+            if (name == "form") form = page.outside
+            if (hiddenTag != null) {
+                if (name == hiddenTag && --hiddenDepth == 0) hiddenTag = null
+            } else if (name == bannerTag && --bannerDepth == 0) {
+                page.error = decode(text.toString()).trim().takeIf(String::isNotEmpty)
+                text.clear()
+                bannerTag = null
+            }
+        }
+
+        private fun open(name: String, raw: String) {
             if (name == "form") form = Form().also { page.forms.add(it) }
-            val raw = tag.groupValues[3]
             val a = attributes(raw)
-            val container = name !in voidTags && !raw.trimEnd().endsWith('/')
             val hidden = "hidden" in a || displayNone.containsMatchIn(a["style"].orEmpty())
-            if (container && (hiddenTag != null || hidden)) {
+            if (name !in voidTags && !raw.trimEnd().endsWith('/')) openContainer(name, a, hidden)
+            if (name == "input" || name == "img") {
+                val names = listOfNotNull(a["name"], a["id"]).map(String::lowercase)
+                if (name == "input") readInput(a, names)
+                if (hiddenTag == null && !hidden) readCaptcha(name, a, names)
+            }
+        }
+
+        private fun openContainer(name: String, a: Map<String, String>, hidden: Boolean) {
+            if (hiddenTag != null || hidden) {
                 if (hiddenTag == null) hiddenTag = name
                 if (name == hiddenTag) hiddenDepth++
-            } else if (container && page.error == null) {
+            } else if (page.error == null) {
                 if (bannerTag == null && (banner.containsMatchIn(a["id"].orEmpty()) ||
                         banner.containsMatchIn(a["class"].orEmpty()))) bannerTag = name
                 if (name == bannerTag) bannerDepth++
             }
-            if (name != "input" && name != "img") continue
-            val names = listOfNotNull(a["name"], a["id"]).map(String::lowercase)
-            if (name == "input") {
-                if (a["type"].equals("password", true)) form.passwordInput = true
-                if ("isslidercaptcha" in names && a["value"].equals("true", true)) page.explicitSlider = true
-                for (key in names) if (key in protocolFields) form.fields[key] = a["value"].orEmpty()
-            }
-            if (hiddenTag != null || hidden) continue
+        }
+
+        private fun readInput(a: Map<String, String>, names: List<String>) {
+            if (a["type"].equals("password", true)) form.passwordInput = true
+            if ("isslidercaptcha" in names && a["value"].equals("true", true)) page.explicitSlider = true
+            for (key in names) if (key in protocolFields) form.fields[key] = a["value"].orEmpty()
+        }
+
+        private fun readCaptcha(name: String, a: Map<String, String>, names: List<String>) {
             val namedCaptcha = names.any { "captcha" in it }
-            if (name == "img" && (namedCaptcha || a["src"].orEmpty().contains("captcha", true))) {
-                form.captcha = true
-                form.image = a["src"]?.takeIf(String::isNotBlank)
-            } else if (name == "input" && !a["type"].equals("hidden", true) && namedCaptcha && names.none { "slider" in it }) {
+            if (name == "img") {
+                if (namedCaptcha || a["src"].orEmpty().contains("captcha", true)) {
+                    form.captcha = true
+                    form.image = a["src"]?.takeIf(String::isNotBlank)
+                }
+            } else if (!a["type"].equals("hidden", true) && namedCaptcha && names.none { "slider" in it }) {
                 form.captcha = true
             }
         }
-        return page
     }
+
+    private fun scan(html: String) = Scanner().scan(nonMarkup.replace(html, ""))
 
     fun parse(html: String): CasLoginForm? {
         val page = scan(html)
         val form = if (page.forms.isEmpty()) page.outside
-            else page.forms.maxBy(Form::priority).takeIf { it.priority() > 0 } ?: return null
+            else page.forms.maxBy(Form::priority).takeIf { it.priority() > 0 }
+        return form?.let { loginForm(it, page, html) }
+    }
+
+    private fun loginForm(form: Form, page: Page, html: String): CasLoginForm? {
         val fields = form.fields
-        val execution = fields["execution"].orEmpty()
-        val salt = form.salt
         val slider = page.explicitSlider || sliderMarker.containsMatchIn(html)
-        val casFields = execution.isNotBlank() && salt != null
-        val sliderForm = page.explicitSlider || (slider && (execution.isNotBlank() || salt != null))
-        if (!form.passwordInput && !casFields && !sliderForm) return null
-        return CasLoginForm(execution, salt.orEmpty(), fields["lt"].orEmpty(), fields["dllt"] ?: "userNamePasswordLogin",
+        if (!form.isLogin(slider, page.explicitSlider)) return null
+        return CasLoginForm(fields["execution"].orEmpty(), form.salt.orEmpty(), fields["lt"].orEmpty(), fields["dllt"] ?: "userNamePasswordLogin",
             fields["cllt"] ?: "userNameLogin", fields["_eventid"] ?: "submit", fields["rmshown"] ?: "1",
             form.captcha || page.outside.captcha, slider, form.image ?: page.outside.image, page.error)
     }

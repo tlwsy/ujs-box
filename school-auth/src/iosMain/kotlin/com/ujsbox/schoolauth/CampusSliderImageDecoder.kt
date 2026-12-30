@@ -1,46 +1,68 @@
 package com.ujsbox.schoolauth
 
-import kotlinx.cinterop.ByteVar
-import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
 import platform.CoreGraphics.CGBitmapContextCreate
 import platform.CoreGraphics.CGColorSpaceCreateDeviceRGB
+import platform.CoreGraphics.CGColorSpaceRelease
 import platform.CoreGraphics.CGContextDrawImage
+import platform.CoreGraphics.CGContextRelease
 import platform.CoreGraphics.CGImageAlphaInfo
 import platform.CoreGraphics.CGImageGetHeight
 import platform.CoreGraphics.CGImageGetWidth
+import platform.CoreGraphics.CGImageRef
 import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSData
+import platform.Foundation.create
 import platform.UIKit.UIImage
 
-@OptIn(ExperimentalForeignApi::class)
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 internal actual fun decodeCampusSliderImage(bytes: ByteArray): CampusSliderImage? {
     if (bytes.isEmpty()) return null
     val data = bytes.usePinned {
         NSData.create(bytes = it.addressOf(0), length = bytes.size.toULong())
     }
-    val image = UIImage.imageWithData(data)?.CGImage ?: return null
+    return UIImage.imageWithData(data)?.CGImage?.let { decodeImage(it) }
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun decodeImage(image: CGImageRef): CampusSliderImage? {
     val width = CGImageGetWidth(image).toInt()
     val height = CGImageGetHeight(image).toInt()
-    if (width !in 1..2_048 || height !in 1..2_048 || width * height > 4_194_304) return null
+    if (width !in 1..2_048 || height !in 1..2_048) return null
 
-    // Premultiplied RGBA is supported by CGBitmapContext on every target iOS version. Convert
-    // back to straight ARGB below so transparent-edge matching matches Android exactly.
+    // Keep the backing bytes pinned until the context has been released.
     val rgba = ByteArray(width * height * 4)
-    rgba.usePinned { pinned ->
-        val context = CGBitmapContextCreate(
-            data = pinned.addressOf(0),
-            width = width.toULong(),
-            height = height.toULong(),
-            bitsPerComponent = 8u,
-            bytesPerRow = (width * 4).toULong(),
-            space = CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.rawValue,
-        ) ?: return null
-        CGContextDrawImage(context, CGRectMake(0.0, 0.0, width.toDouble(), height.toDouble()), image)
+    return rgba.usePinned { pinned ->
+        val space = CGColorSpaceCreateDeviceRGB() ?: return@usePinned null
+        val context = try {
+            CGBitmapContextCreate(
+                data = pinned.addressOf(0),
+                width = width.toULong(),
+                height = height.toULong(),
+                bitsPerComponent = 8uL,
+                bytesPerRow = (width * 4).toULong(),
+                space = space,
+                bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value,
+            )
+        } finally {
+            CGColorSpaceRelease(space)
+        }
+        context?.let {
+            try {
+                CGContextDrawImage(it, CGRectMake(0.0, 0.0, width.toDouble(), height.toDouble()), image)
+            } finally {
+                CGContextRelease(it)
+            }
+            straightArgb(width, height, rgba)
+        }
     }
+}
+
+// Convert premultiplied RGBA back to straight ARGB to match Android.
+private fun straightArgb(width: Int, height: Int, rgba: ByteArray): CampusSliderImage {
     val pixels = IntArray(width * height)
     for (index in pixels.indices) {
         val offset = index * 4

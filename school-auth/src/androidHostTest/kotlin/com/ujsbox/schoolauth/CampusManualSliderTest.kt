@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlin.test.*
 
 private const val PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-internal const val manualSliderImages = """{"bigImage":"$PNG","smallImage":"$PNG"}"""
+internal const val MANUAL_SLIDER_IMAGES = """{"bigImage":"$PNG","smallImage":"$PNG"}"""
 
 class CampusManualSliderTest {
     private val student = "fixture-student"
@@ -31,7 +31,7 @@ class CampusManualSliderTest {
         val storage = InMemorySecureStorage()
         val logs = DiagnosticLogStore()
         val cookies = SecureCookiesStorage(storage, ns)
-        var getImages: suspend () -> String = { manualSliderImages }
+        var getImages: suspend () -> String = { MANUAL_SLIDER_IMAGES }
         var checkGesture: suspend () -> String = { verified }
         var submit: suspend () -> String = { "登录成功" }
         var postStatus = HttpStatusCode.OK
@@ -260,7 +260,7 @@ class CampusManualSliderTest {
         Fixture().use { f ->
             val entered = CompletableDeferred<Unit>()
             val resume = CompletableDeferred<Unit>()
-            f.getImages = { entered.complete(Unit); resume.await(); manualSliderImages }
+            f.getImages = { entered.complete(Unit); resume.await(); MANUAL_SLIDER_IMAGES }
             val vm = CampusAuthViewModel(f.repo)
             vm.onEvent(CampusAuthUiEvent.SubmitLogin(student, password, false, null))
             withTimeout(5_000) { entered.await() }
@@ -296,7 +296,7 @@ class CampusManualSliderTest {
         assertNull(CampusSliderResponses.parseChallenge("""{"bigImage":"$oversized","smallImage":"$PNG"}"""))
         val pending = PendingSliderChallenge(SavedCampusLogin(student, password), false,
             CampusResponse(200, cas, sliderForm, false), assertNotNull(CasLoginFormParser.parse(sliderForm)),
-            assertNotNull(CampusSliderResponses.parseChallenge(manualSliderImages)))
+            assertNotNull(CampusSliderResponses.parseChallenge(MANUAL_SLIDER_IMAGES)))
         assertEquals("[REDACTED]", pending.toString())
         assertEquals("[REDACTED]", assertNotNull(CampusSliderResponses.parseVerification(verified)).toString())
     }
@@ -333,7 +333,7 @@ class CampusManualSliderTest {
             vm.onEvent(if (stage == "refresh") CampusAuthUiEvent.RefreshSliderCaptcha
                 else CampusAuthUiEvent.SubmitSliderCaptcha(id, 57))
             withTimeout(5_000) { vm.state.first { it is CampusAuthUiState.VpnConflict } }
-            f.getImages = { manualSliderImages }
+            f.getImages = { MANUAL_SLIDER_IMAGES }
             f.checkGesture = { verified }
             f.submit = { "登录成功" }
             when (stage) {

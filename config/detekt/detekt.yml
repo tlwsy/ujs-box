@@ -4,6 +4,9 @@ complexity:
   LongParameterList:
     allowedFunctionParameters: 10
     allowedConstructorParameters: 15
+naming:
+  FunctionNaming:
+    ignoreAnnotated: ['Composable']
 style:
   MagicNumber:
     active: false

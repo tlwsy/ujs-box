@@ -23,6 +23,8 @@ sealed interface CampusAuthSessionState {
     data object Expired : CampusAuthSessionState
 }
 
+// Keep the complete native-facing repository contract on a single exported type.
+@Suppress("TooManyFunctions")
 interface CampusAuthRepository {
     val state: StateFlow<CampusAuthSessionState>
     /** Collect or call first() for a hydrated scope. Until then value is a memory-only snapshot and may be null. */
@@ -63,6 +65,7 @@ interface CampusAuthRepository {
     suspend fun cancelSliderCaptcha()
     suspend fun signOut()
 }
+@Suppress("TooManyFunctions")
 class StubCampusAuthRepository : CampusAuthRepository {
     private val session = MutableStateFlow<CampusAuthSessionState>(CampusAuthSessionState.SignedOut)
     private val mode = MutableStateFlow(CampusNetworkMode.AUTO)

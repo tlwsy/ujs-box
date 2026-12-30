@@ -67,8 +67,9 @@ class CampusLoginTest {
                 when (Url(rewriter.restore(req.url.toString()) ?: req.url.toString()).encodedPath) {
                     "/cas/sliderCaptcha.do" -> {
                         challenges++
-                        respond("""{"bigImage":"${Base64.getEncoder().encodeToString(backgroundBytes)}",""" +
-                            "\"smallImage\":\"${Base64.getEncoder().encodeToString(pieceBytes)}\"}")
+                        val big = Base64.getEncoder().encodeToString(backgroundBytes)
+                        val small = Base64.getEncoder().encodeToString(pieceBytes)
+                        respond("""{"bigImage":"$big","smallImage":"$small"}""")
                     }
                     "/cas/verifySliderImageCode.do" -> {
                         verifications++
@@ -81,23 +82,7 @@ class CampusLoginTest {
                 }
             }.use { f ->
                 val solver = CampusSliderCaptchaSolver(f.http) { bytes ->
-                    when {
-                        bytes.contentEquals(backgroundBytes) -> {
-                            val pixels = IntArray(500 * 332) { 0xff808080.toInt() }
-                            for (y in 100..200) for (x in 10..82) {
-                                val edge = x == 10 || x == 82 || y == 100 || y == 200
-                                pixels[y * 500 + 263 + x] = 0xff808080.toInt()
-                                pixels[y * 500 + x] = if (edge) 0xffffffff.toInt() else 0xff202020.toInt()
-                            }
-                            CampusSliderImage(500, 332, pixels)
-                        }
-                        bytes.contentEquals(pieceBytes) -> {
-                            val pixels = IntArray(93 * 332)
-                            for (y in 100..200) for (x in 10..82) pixels[y * 93 + x] = 0xff808080.toInt()
-                            CampusSliderImage(93, 332, pixels)
-                        }
-                        else -> null
-                    }
+                    decodeFixture(bytes, backgroundBytes, pieceBytes)
                 }
                 val finalUrl = if (vpn) rewriter.rewrite(url) else url
                 assertEquals("fixture-signature", solver.solve(CampusResponse(200, finalUrl, "", vpn), false))
@@ -106,6 +91,25 @@ class CampusLoginTest {
             }
         }
     }
+
+    private fun decodeFixture(bytes: ByteArray, backgroundBytes: ByteArray, pieceBytes: ByteArray): CampusSliderImage? =
+        when {
+            bytes.contentEquals(backgroundBytes) -> {
+                val pixels = IntArray(500 * 332) { 0xff808080.toInt() }
+                for (y in 100..200) for (x in 10..82) {
+                    val edge = x == 10 || x == 82 || y == 100 || y == 200
+                    pixels[y * 500 + 263 + x] = 0xff808080.toInt()
+                    pixels[y * 500 + x] = if (edge) 0xffffffff.toInt() else 0xff202020.toInt()
+                }
+                CampusSliderImage(500, 332, pixels)
+            }
+            bytes.contentEquals(pieceBytes) -> {
+                val pixels = IntArray(93 * 332)
+                for (y in 100..200) for (x in 10..82) pixels[y * 93 + x] = 0xff808080.toInt()
+                CampusSliderImage(93, 332, pixels)
+            }
+            else -> null
+        }
 
     @Test fun sliderSolverRejectsMalformedChallengeWithoutVerification() = runBlocking {
         var requests = 0

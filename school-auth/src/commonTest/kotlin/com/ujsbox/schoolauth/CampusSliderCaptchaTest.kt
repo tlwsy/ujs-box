@@ -38,6 +38,23 @@ class CampusSliderCaptchaTest {
         assertNull(findSliderOffset(background, tinyPiece))
     }
 
+    private fun pieceMask(pieceWidth: Int, height: Int): BooleanArray {
+        val mask = BooleanArray(pieceWidth * height)
+        for (y in 0 until height) {
+            for (x in 0 until pieceWidth) {
+                val centerX = pieceWidth / 2.0
+                val centerY = 165.0
+                val inBody = kotlin.math.abs(x - centerX) < 35 && kotlin.math.abs(y - centerY) < 42
+                val inTopTab = (x - centerX) * (x - centerX) +
+                    (y - (centerY - 42)) * (y - (centerY - 42)) < 324
+                val inBottomTab = (x - centerX) * (x - centerX) +
+                    (y - (centerY + 42)) * (y - (centerY + 42)) < 324
+                mask[y * pieceWidth + x] = inBody || inTopTab || inBottomTab
+            }
+        }
+        return mask
+    }
+
     private fun syntheticChallenge(target: Int): Pair<CampusSliderImage, CampusSliderImage> {
         val backgroundWidth = 500
         val height = 332
@@ -52,19 +69,7 @@ class CampusSliderCaptchaTest {
             return (0xff shl 24) or (red shl 16) or (green shl 8) or blue
         }
 
-        val mask = BooleanArray(pieceWidth * height)
-        for (y in 0 until height) {
-            for (x in 0 until pieceWidth) {
-                val centerX = pieceWidth / 2.0
-                val centerY = 165.0
-                val inBody = kotlin.math.abs(x - centerX) < 35 && kotlin.math.abs(y - centerY) < 42
-                val inTopTab = (x - centerX) * (x - centerX) +
-                    (y - (centerY - 42)) * (y - (centerY - 42)) < 324
-                val inBottomTab = (x - centerX) * (x - centerX) +
-                    (y - (centerY + 42)) * (y - (centerY + 42)) < 324
-                mask[y * pieceWidth + x] = inBody || inTopTab || inBottomTab
-            }
-        }
+        val mask = pieceMask(pieceWidth, height)
         fun masked(x: Int, y: Int) = mask[y * pieceWidth + x]
         fun isEdge(x: Int, y: Int) = masked(x, y) && listOf(
             x - 1 to y, x + 1 to y, x to y - 1, x to y + 1,

@@ -124,7 +124,8 @@ class CampusHttpExecutor(private val httpClient: IsolatedHttpClient, private val
     }
     internal suspend fun submitGatewayCas(page: CampusResponse, params: Map<String, String>, ignore: Boolean): CampusResponse {
         val original = casPage(page)
-        if (httpClient.namespace != NetworkNamespace.SCHOOL_AUTH || !page.viaWebVpn || page.requestUrl != WEBVPN_LOGIN_URL ||
+        if (httpClient.namespace != NetworkNamespace.SCHOOL_AUTH || !page.viaWebVpn) protocolFailure()
+        if (page.requestUrl != WEBVPN_LOGIN_URL ||
             Url(original).parameters.getAll("service")?.singleOrNull() != WEBVPN_LOGIN_URL) protocolFailure()
         return execute(original, params, CampusNetworkMode.WEBVPN, ignore, webLoginProbe = WebLoginProbe.GATEWAY_SUBMIT)
     }

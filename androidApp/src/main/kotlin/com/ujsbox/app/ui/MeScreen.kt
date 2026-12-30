@@ -247,7 +247,8 @@ internal fun MeScreen(
                         )
                     }
                 }
-                if (!signedIn && !offline && autoLogin.hasSavedCredentials && !autoLogin.isAutoLoggingIn) {
+                val canQuickAutoLogin = autoLogin.hasSavedCredentials && !autoLogin.isAutoLoggingIn
+                if (!signedIn && !offline && canQuickAutoLogin) {
                     FilledTonalButton(
                         onClick = onTriggerAutoLogin,
                         shape = UjsRadius.capsuleShape,
