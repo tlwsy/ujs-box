@@ -110,6 +110,9 @@ final class DashboardSnapshot {
         case .captchaRequired(let value):
             mode = value.networkMode
             accountLabel = "待完成验证"
+        case .sliderCaptchaRequired(let value):
+            mode = value.networkMode
+            accountLabel = "待完成滑块验证"
         case .webLoginRequired(let value):
             mode = value.networkMode
             accountLabel = "待完成网页认证"

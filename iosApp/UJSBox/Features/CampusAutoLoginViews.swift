@@ -1,6 +1,38 @@
 import SwiftUI
 @preconcurrency import UJSBoxShared
 
+struct PendingAutoLoginSaveItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let studentIdHint: String
+    let isUpdate: Bool
+
+    init(promptId: String, studentIdHint: String, isUpdate: Bool) {
+        self.id = promptId
+        self.studentIdHint = studentIdHint
+        self.isUpdate = isUpdate
+    }
+
+    init(_ pending: PendingAutoLoginSave) {
+        self.id = pending.promptId
+        self.studentIdHint = pending.studentIdHint
+        self.isUpdate = pending.isUpdate
+    }
+}
+
+enum CampusAutoLoginModal: Identifiable, Equatable, Sendable {
+    case pendingSave(PendingAutoLoginSaveItem)
+    case manualSetup
+
+    var id: String {
+        switch self {
+        case .pendingSave(let item):
+            return "pending:\(item.id)"
+        case .manualSetup:
+            return "manual-setup"
+        }
+    }
+}
+
 enum CampusAutoLoginPresentation {
     static let countdownSeconds = 3
     static let anonymousWebAccountLabel = "校内已认证账号"
@@ -17,22 +49,54 @@ enum CampusAutoLoginPresentation {
             shouldPromptSetup: false,
             sessionKickedOut: false,
             isAutoLoginPaused: false,
-            lastFailure: nil
+            lastFailure: nil,
+            pendingCredentialSave: nil
         )
+    }
+
+    static func pendingCredentialSave(
+        authState: CampusAuthUiState?,
+        autoLogin: CampusAutoLoginStatus
+    ) -> PendingAutoLoginSaveItem? {
+        guard !autoLogin.isAutoLoggingIn,
+              let pending = autoLogin.pendingCredentialSave,
+              let authState,
+              case .authenticated = onEnum(of: authState) else {
+            return nil
+        }
+        return PendingAutoLoginSaveItem(pending)
     }
 
     static func shouldPresentPrompt(
         authState: CampusAuthUiState?,
         autoLogin: CampusAutoLoginStatus
     ) -> Bool {
-        guard autoLogin.shouldPromptSetup, !autoLogin.isAutoLoggingIn else { return false }
+        guard autoLogin.shouldPromptSetup,
+              autoLogin.pendingCredentialSave == nil,
+              !autoLogin.isAutoLoggingIn else {
+            return false
+        }
         guard let authState else { return true }
         switch onEnum(of: authState) {
-        case .signingIn, .webLoginRequired, .captchaRequired:
+        case .signingIn, .webLoginRequired, .captchaRequired, .sliderCaptchaRequired:
             return false
         case .signedOut, .authenticated, .vpnConflict, .error:
             return true
         }
+    }
+
+    static func activeModal(
+        authState: CampusAuthUiState?,
+        autoLogin: CampusAutoLoginStatus,
+        promptDismissedForSession: Bool
+    ) -> CampusAutoLoginModal? {
+        if let pending = pendingCredentialSave(authState: authState, autoLogin: autoLogin) {
+            return .pendingSave(pending)
+        }
+        if !promptDismissedForSession && shouldPresentPrompt(authState: authState, autoLogin: autoLogin) {
+            return .manualSetup
+        }
+        return nil
     }
 
     static func interactiveChallengeKey(from authState: CampusAuthUiState?) -> String? {
@@ -42,9 +106,18 @@ enum CampusAutoLoginPresentation {
             return "web:\(page.loginUrl):\(page.viaWebVpn)"
         case .captchaRequired(let challenge):
             return "captcha:\(challenge.studentId):\(challenge.captchaImageUrl ?? "")"
+        case .sliderCaptchaRequired(let challenge):
+            return "slider:\(challenge.challengeId)"
         default:
             return nil
         }
+    }
+
+    static func sliderMoveLength(pieceOffset: CGFloat, displayBackgroundWidth: CGFloat) -> Int32 {
+        guard displayBackgroundWidth > 0 else { return 0 }
+        let scaled = ((pieceOffset * 280.0) / displayBackgroundWidth).rounded()
+        let clamped = min(max(Int(scaled), 0), 278)
+        return Int32(clamped)
     }
 
     static func signedOutNotice(from authState: CampusAuthUiState?) -> String? {
@@ -75,6 +148,8 @@ enum CampusAutoLoginPresentation {
             raw = value.savedStudentId
         case .captchaRequired(let value):
             raw = value.studentId
+        case .sliderCaptchaRequired(let value):
+            raw = value.studentId
         default:
             raw = ""
         }
@@ -83,6 +158,156 @@ enum CampusAutoLoginPresentation {
             return ""
         }
         return trimmed
+    }
+}
+
+struct CampusPendingCredentialSaveSheet: View {
+    let item: PendingAutoLoginSaveItem
+    let isBusy: Bool
+    let onConfirm: (String, Bool) -> Void
+    let onDiscard: (String) -> Void
+
+    @State private var remainingSeconds = CampusAutoLoginPresentation.countdownSeconds
+    @State private var enableSilentAutoLogin = true
+    @State private var decided = false
+
+    private var interactive: Bool {
+        !isBusy && !decided
+    }
+
+    private var canClose: Bool {
+        remainingSeconds == 0 && interactive
+    }
+
+    private var confirmTitle: String {
+        if item.isUpdate {
+            return enableSilentAutoLogin ? "更新并开启" : "仅更新密码"
+        }
+        return enableSilentAutoLogin ? "保存并开启" : "仅保存密码"
+    }
+
+    var body: some View {
+        let promptId = item.id
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: UjsSpacing.lg) {
+                    if !item.isUpdate {
+                        Text("江苏大学统一身份认证限制单端登录，在其他设备或网页登录后本机会被踢下线（本地课表与缓存不会丢失）。保存后可在下线时自动重登。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: UjsSpacing.sm) {
+                        HStack {
+                            Text("学号")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(item.studentIdHint)
+                                .font(.body)
+                                .monospacedDigit()
+                        }
+                        Divider()
+                        HStack {
+                            Text("密码")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("••••••••")
+                                .font(.body)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(UjsSpacing.lg)
+                    .background(
+                        UjsSemanticColors.surfaceSecondary,
+                        in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                    )
+
+                    Toggle(isOn: $enableSilentAutoLogin) {
+                        VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                            Text("下线时后台静默自动登录")
+                                .font(.body)
+                            Text("关闭后仍可点击按钮一键自动登录")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(!interactive)
+                    .padding(UjsSpacing.md)
+                    .background(
+                        UjsSemanticColors.surfaceSecondary,
+                        in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                    )
+
+                    Label("凭据仅经系统 Keychain（仅限本机）加密存储，不上传、不进日志或备份。", systemImage: "lock")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    VStack(spacing: UjsSpacing.sm) {
+                        Button {
+                            guard !decided else { return }
+                            decided = true
+                            onConfirm(promptId, enableSilentAutoLogin)
+                        } label: {
+                            Text(confirmTitle)
+                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                        }
+                        .ujsGlassButton(prominent: true)
+                        .disabled(!interactive)
+
+                        Button {
+                            guard canClose else { return }
+                            decided = true
+                            onDiscard(promptId)
+                        } label: {
+                            Text(remainingSeconds > 0 ? "暂不保存 (\(remainingSeconds)s)" : "暂不保存")
+                                .monospacedDigit()
+                                .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                        }
+                        .ujsGlassButton(prominent: false)
+                        .disabled(!canClose)
+                    }
+                }
+                .padding(UjsSpacing.lg)
+            }
+            .navigationTitle(item.isUpdate ? "更新自动登录密码" : "保存自动登录密码")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        guard canClose else { return }
+                        decided = true
+                        onDiscard(promptId)
+                    } label: {
+                        Text(remainingSeconds > 0 ? "关闭 (\(remainingSeconds)s)" : "关闭")
+                            .monospacedDigit()
+                    }
+                    .disabled(!canClose)
+                }
+            }
+        }
+        .interactiveDismissDisabled(!canClose)
+        .task(id: item.id) {
+            remainingSeconds = CampusAutoLoginPresentation.countdownSeconds
+            enableSilentAutoLogin = true
+            decided = false
+            while remainingSeconds > 0 && !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(1))
+                } catch {
+                    return
+                }
+                if remainingSeconds > 0 {
+                    remainingSeconds -= 1
+                }
+            }
+        }
+        .onDisappear {
+            guard !decided else { return }
+            decided = true
+            onDiscard(promptId)
+        }
     }
 }
 

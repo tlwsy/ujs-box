@@ -35,7 +35,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -53,23 +56,34 @@ import com.ujsbox.core.common.DomainError
 import com.ujsbox.schoolauth.CAMPUS_SESSION_EXPIRED_NOTICE
 import com.ujsbox.schoolauth.CampusAuthUiState
 import com.ujsbox.schoolauth.CampusAutoLoginStatus
+import com.ujsbox.schoolauth.PendingAutoLoginSave
 import kotlinx.coroutines.delay
 
 internal const val AUTO_LOGIN_PROMPT_COUNTDOWN_SECONDS = 3
 private const val ANONYMOUS_WEB_ACCOUNT_LABEL = "校内已认证账号"
 
+internal fun resolvePendingCredentialSave(
+    authState: CampusAuthUiState,
+    autoLogin: CampusAutoLoginStatus,
+): PendingAutoLoginSave? = autoLogin.pendingCredentialSave?.takeIf {
+    !autoLogin.isAutoLoggingIn && authState is CampusAuthUiState.Authenticated
+}
+
 internal fun shouldPresentAutoLoginPrompt(
     authState: CampusAuthUiState,
     autoLogin: CampusAutoLoginStatus,
 ): Boolean = autoLogin.shouldPromptSetup &&
+    autoLogin.pendingCredentialSave == null &&
     !autoLogin.isAutoLoggingIn &&
     authState !is CampusAuthUiState.SigningIn &&
     authState !is CampusAuthUiState.WebLoginRequired &&
-    authState !is CampusAuthUiState.CaptchaRequired
+    authState !is CampusAuthUiState.CaptchaRequired &&
+    authState !is CampusAuthUiState.SliderCaptchaRequired
 
 internal fun interactiveChallengeKey(authState: CampusAuthUiState): String? = when (authState) {
     is CampusAuthUiState.WebLoginRequired -> "web:${authState.loginUrl}:${authState.viaWebVpn}"
     is CampusAuthUiState.CaptchaRequired -> "captcha:${authState.studentId}:${authState.captchaImageUrl.orEmpty()}"
+    is CampusAuthUiState.SliderCaptchaRequired -> "slider:${authState.challengeId}"
     else -> null
 }
 
@@ -80,7 +94,203 @@ internal fun resolvePrefillStudentId(authState: CampusAuthUiState): String = whe
         .takeIf { it.isNotEmpty() && it != ANONYMOUS_WEB_ACCOUNT_LABEL && !it.startsWith("*") }.orEmpty()
     is CampusAuthUiState.CaptchaRequired -> authState.studentId.trim()
         .takeIf { it.isNotEmpty() && it != ANONYMOUS_WEB_ACCOUNT_LABEL && !it.startsWith("*") }.orEmpty()
+    is CampusAuthUiState.SliderCaptchaRequired -> authState.studentId.trim()
+        .takeIf { it.isNotEmpty() && it != ANONYMOUS_WEB_ACCOUNT_LABEL && !it.startsWith("*") }.orEmpty()
     else -> ""
+}
+
+@Composable
+internal fun CampusPendingCredentialSaveDialog(
+    pending: PendingAutoLoginSave,
+    isBusy: Boolean,
+    onConfirm: (promptId: String, enableAutoLogin: Boolean) -> Unit,
+    onDiscard: (promptId: String) -> Unit,
+    countdownSeconds: Int = AUTO_LOGIN_PROMPT_COUNTDOWN_SECONDS,
+) {
+    val promptId = pending.promptId
+    var remainingSeconds by remember(promptId, countdownSeconds) {
+        mutableIntStateOf(countdownSeconds.coerceAtLeast(0))
+    }
+    var enableSilentAutoLogin by remember(promptId) { mutableStateOf(true) }
+    var decided by remember(promptId) { mutableStateOf(false) }
+    val interactive = !isBusy && !decided
+    val canClose = remainingSeconds == 0 && interactive
+
+    LaunchedEffect(promptId, countdownSeconds) {
+        while (remainingSeconds > 0) {
+            delay(1_000L)
+            remainingSeconds = (remainingSeconds - 1).coerceAtLeast(0)
+        }
+    }
+
+    val confirmLabel = when {
+        pending.isUpdate && enableSilentAutoLogin -> "更新并开启"
+        pending.isUpdate -> "仅更新密码"
+        enableSilentAutoLogin -> "保存并开启"
+        else -> "仅保存密码"
+    }
+
+    Dialog(
+        onDismissRequest = {
+            if (canClose) {
+                decided = true
+                onDiscard(promptId)
+            }
+        },
+        properties = DialogProperties(
+            dismissOnBackPress = canClose,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = UjsRadius.cardShape,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = UjsSpacing.lg, vertical = UjsSpacing.xl),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(UjsSpacing.xl),
+                verticalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_lock),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(UjsSpacing.xxl),
+                    )
+                    Text(
+                        text = if (pending.isUpdate) "更新自动登录密码" else "保存自动登录密码",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                if (!pending.isUpdate) {
+                    Text(
+                        text = "江苏大学统一身份认证限制单端登录，在其他设备或网页登录后本机会被踢下线（本地课表与缓存不会丢失）。保存后可在下线时自动重登。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = UjsRadius.cardShape,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(UjsSpacing.lg),
+                        verticalArrangement = Arrangement.spacedBy(UjsSpacing.sm),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "学号",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = pending.studentIdHint,
+                                style = MaterialTheme.typography.bodyLarge.tabularNumbers(),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "密码",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "••••••••",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = UjsTouchTarget.minimum),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(UjsSpacing.md),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UjsSpacing.xs)) {
+                        Text("下线时后台静默自动登录", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "关闭后仍可点击按钮一键自动登录",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = enableSilentAutoLogin,
+                        onCheckedChange = { enableSilentAutoLogin = it },
+                        enabled = interactive,
+                    )
+                }
+
+                Text(
+                    text = "凭据仅通过 Android Keystore + Tink 硬件加密存于本机，不上传且不进日志或备份。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Button(
+                    enabled = interactive,
+                    onClick = {
+                        if (!decided) {
+                            decided = true
+                            onConfirm(promptId, enableSilentAutoLogin)
+                        }
+                    },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text(confirmLabel)
+                }
+
+                OutlinedButton(
+                    enabled = canClose,
+                    onClick = {
+                        if (canClose) {
+                            decided = true
+                            onDiscard(promptId)
+                        }
+                    },
+                    shape = UjsRadius.capsuleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = UjsTouchTarget.minimum),
+                ) {
+                    Text(
+                        text = if (remainingSeconds > 0) "暂不保存 (${remainingSeconds}s)" else "暂不保存",
+                        style = MaterialTheme.typography.labelLarge.tabularNumbers(),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -457,7 +667,9 @@ private fun AutoLoginCredentialFields(
             keyboardType = KeyboardType.Ascii,
             imeAction = ImeAction.Next,
         ),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentType = ContentType.Username },
     )
     OutlinedTextField(
         value = password,
@@ -483,7 +695,9 @@ private fun AutoLoginCredentialFields(
             keyboardType = KeyboardType.Password,
             imeAction = ImeAction.Done,
         ),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentType = ContentType.Password },
     )
     Row(
         modifier = Modifier

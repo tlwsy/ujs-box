@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
@@ -16,11 +17,22 @@ import com.ujsbox.app.design.UjsBoxTheme
 import com.ujsbox.core.common.DomainError
 import com.ujsbox.schoolauth.AutoLoginFailureInfo
 import com.ujsbox.schoolauth.AutoLoginFailureReason
+import com.ujsbox.schoolauth.CampusAuthRepository
+import com.ujsbox.schoolauth.CampusAuthSessionState
 import com.ujsbox.schoolauth.CampusAuthUiState
+import com.ujsbox.schoolauth.CampusAuthViewModel
 import com.ujsbox.schoolauth.CampusAutoLoginStatus
 import com.ujsbox.schoolauth.CampusNetworkMode
+import com.ujsbox.schoolauth.CampusResponse
+import com.ujsbox.schoolauth.CampusSessionClient
+import com.ujsbox.schoolauth.CampusSliderCaptchaImages
+import com.ujsbox.schoolauth.PendingAutoLoginSave
+import com.ujsbox.schoolauth.SyncedWebCookie
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -223,6 +235,12 @@ class CampusAutoLoginUiTest {
         )
         assertFalse(
             shouldPresentAutoLoginPrompt(
+                CampusAuthUiState.SliderCaptchaRequired("3210001234", CampusNetworkMode.AUTO, "ch-1", ""),
+                pending,
+            ),
+        )
+        assertFalse(
+            shouldPresentAutoLoginPrompt(
                 CampusAuthUiState.Authenticated("3210001234", CampusNetworkMode.AUTO),
                 pending.copy(isAutoLoggingIn = true),
             ),
@@ -241,7 +259,23 @@ class CampusAutoLoginUiTest {
                 CampusAuthUiState.CaptchaRequired("3210001234", CampusNetworkMode.AUTO, null, ""),
             ),
         )
+        assertEquals(
+            "slider:ch-1",
+            interactiveChallengeKey(
+                CampusAuthUiState.SliderCaptchaRequired("3210001234", CampusNetworkMode.AUTO, "ch-1", ""),
+            ),
+        )
         assertEquals(null, interactiveChallengeKey(CampusAuthUiState.Authenticated("3210001234", CampusNetworkMode.AUTO)))
+    }
+
+    @Test
+    fun sliderMoveLengthScalesDisplayOffsetToOfficial280CanvasAndClamps() {
+        assertEquals(0, computeSliderMoveLength(0f, 350f))
+        assertEquals(150, computeSliderMoveLength(187.5f, 350f))
+        assertEquals(220, computeSliderMoveLength(275f, 350f))
+        assertEquals(278, computeSliderMoveLength(350f, 350f))
+        assertEquals(0, computeSliderMoveLength(-10f, 350f))
+        assertEquals(0, computeSliderMoveLength(100f, 0f))
     }
 
     @Test
@@ -319,5 +353,323 @@ class CampusAutoLoginUiTest {
         composeRule.onNodeWithText("暂不开启").assertIsEnabled().performClick()
         composeRule.mainClock.advanceTimeByFrame()
         assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun pendingCredentialSaveEligibilityIsMutuallyExclusiveAndRequiresAuthenticatedState() {
+        val pendingSave = PendingAutoLoginSave(
+            studentIdHint = "****1234",
+            isUpdate = false,
+            promptId = "prompt-1",
+        )
+        val status = CampusAutoLoginStatus(
+            hasLoggedInBefore = true,
+            shouldPromptSetup = true,
+            pendingCredentialSave = pendingSave,
+        )
+
+        assertEquals(
+            pendingSave,
+            resolvePendingCredentialSave(
+                CampusAuthUiState.Authenticated("3210001234", CampusNetworkMode.AUTO),
+                status,
+            ),
+        )
+        assertNull(
+            resolvePendingCredentialSave(
+                CampusAuthUiState.SignedOut("", CampusNetworkMode.AUTO, null),
+                status,
+            ),
+        )
+        assertNull(
+            resolvePendingCredentialSave(
+                CampusAuthUiState.Authenticated("3210001234", CampusNetworkMode.AUTO),
+                status.copy(isAutoLoggingIn = true),
+            ),
+        )
+        assertFalse(
+            shouldPresentAutoLoginPrompt(
+                CampusAuthUiState.Authenticated("3210001234", CampusNetworkMode.AUTO),
+                status,
+            ),
+        )
+    }
+
+    @Test
+    fun pendingCredentialSaveDialogConfirmsOneTapWithoutReenteringPassword() {
+        composeRule.mainClock.autoAdvance = false
+        var confirmedId = ""
+        var confirmedEnable = false
+        var confirmCalls = 0
+        var discardCalls = 0
+
+        composeRule.setContent {
+            UjsBoxTheme(darkTheme = false, dynamicColor = false) {
+                CampusPendingCredentialSaveDialog(
+                    pending = PendingAutoLoginSave(
+                        studentIdHint = "****1234",
+                        isUpdate = false,
+                        promptId = "prompt-save-1",
+                    ),
+                    isBusy = false,
+                    onConfirm = { promptId, enable ->
+                        confirmCalls++
+                        confirmedId = promptId
+                        confirmedEnable = enable
+                    },
+                    onDiscard = { discardCalls++ },
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+
+        composeRule.onNodeWithText("保存自动登录密码").assertIsDisplayed()
+        composeRule.onNodeWithText("****1234").assertIsDisplayed()
+        composeRule.onNodeWithText("••••••••").assertIsDisplayed()
+        composeRule.onNodeWithText("暂不保存 (3s)").assertIsDisplayed().assertIsNotEnabled()
+        composeRule.onNodeWithText("保存并开启").assertIsDisplayed().assertIsEnabled().performClick()
+        composeRule.mainClock.advanceTimeByFrame()
+
+        assertEquals(1, confirmCalls)
+        assertEquals("prompt-save-1", confirmedId)
+        assertTrue(confirmedEnable)
+        assertEquals(0, discardCalls)
+    }
+
+    @Test
+    fun pendingCredentialSaveDialogRequiresThreeSecondCountdownBeforeDiscard() {
+        composeRule.mainClock.autoAdvance = false
+        var discardedId = ""
+        var discardCalls = 0
+
+        composeRule.setContent {
+            UjsBoxTheme(darkTheme = false, dynamicColor = false) {
+                CampusPendingCredentialSaveDialog(
+                    pending = PendingAutoLoginSave(
+                        studentIdHint = "****5678",
+                        isUpdate = true,
+                        promptId = "prompt-update-2",
+                    ),
+                    isBusy = false,
+                    onConfirm = { _, _ -> },
+                    onDiscard = { promptId ->
+                        discardCalls++
+                        discardedId = promptId
+                    },
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeByFrame()
+
+        composeRule.onNodeWithText("更新自动登录密码").assertIsDisplayed()
+        composeRule.onNodeWithText("****5678").assertIsDisplayed()
+        composeRule.onNodeWithText("更新并开启").assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithText("暂不保存 (3s)").assertIsDisplayed().assertIsNotEnabled()
+
+        composeRule.mainClock.advanceTimeBy(2_000L)
+        composeRule.onNodeWithText("暂不保存 (1s)").assertIsDisplayed().assertIsNotEnabled()
+
+        composeRule.mainClock.advanceTimeBy(1_000L)
+        composeRule.onNodeWithText("暂不保存").assertIsDisplayed().assertIsEnabled().performClick()
+        composeRule.mainClock.advanceTimeByFrame()
+
+        assertEquals(1, discardCalls)
+        assertEquals("prompt-update-2", discardedId)
+    }
+
+    @Test
+    fun authSheetPreservesDraftCredentialsAcrossFailureAndClearsOnAuthenticated() {
+        val submitted = mutableListOf<Pair<String, String>>()
+        val uiState = MutableStateFlow<CampusAuthUiState>(
+            CampusAuthUiState.SignedOut("", CampusNetworkMode.AUTO, null),
+        )
+        val autoStatus = MutableStateFlow(CampusAutoLoginStatus())
+        val repo = object : CampusAuthRepository {
+            override val state: StateFlow<CampusAuthSessionState> =
+                MutableStateFlow(CampusAuthSessionState.SignedOut)
+            override val cacheScope: StateFlow<String?> = MutableStateFlow(null)
+            override val authUiState: StateFlow<CampusAuthUiState> = uiState
+            override val autoLoginStatus: StateFlow<CampusAutoLoginStatus> = autoStatus
+            override val networkMode: StateFlow<CampusNetworkMode> = MutableStateFlow(CampusNetworkMode.AUTO)
+            override suspend fun saveAutoLoginCredentials(studentId: String, password: String, enableAutoLogin: Boolean, triggerLoginIfNeeded: Boolean) = Unit
+            override suspend fun confirmPendingAutoLoginSave(promptId: String, enableAutoLogin: Boolean) = Unit
+            override suspend fun discardPendingAutoLoginSave(promptId: String) = Unit
+            override suspend fun setAutoLoginEnabled(enabled: Boolean) = Unit
+            override suspend fun clearSavedAutoLoginCredentials() = Unit
+            override suspend fun triggerAutoLogin(ignoreVpnConflict: Boolean) = Unit
+            override suspend fun dismissAutoLoginPrompt() = Unit
+            override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) = Unit
+            override suspend fun setNetworkMode(mode: CampusNetworkMode) = Unit
+            override suspend fun savedStudentId(): String = ""
+            override suspend fun login(studentId: String, password: String, rememberAccount: Boolean, captchaCode: String?, ignoreVpnConflict: Boolean) {
+                submitted += studentId to password
+                uiState.value = CampusAuthUiState.SigningIn(studentId, CampusNetworkMode.AUTO)
+            }
+            override suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean) = Unit
+            override suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean, landingUrl: String, capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean) = Unit
+            override suspend fun cancelWebLogin() = Unit
+            override suspend fun restoreSession() = Unit
+            override suspend fun restoreSessionIgnoringVpnConflict() = Unit
+            override suspend fun loadCaptchaImage(): ByteArray? = null
+            override suspend fun loadSliderCaptchaImages(): CampusSliderCaptchaImages? = null
+            override suspend fun submitSliderCaptcha(challengeId: String, moveLength: Int, ignoreVpnConflict: Boolean) = Unit
+            override suspend fun refreshSliderCaptcha(ignoreVpnConflict: Boolean) = Unit
+            override suspend fun cancelSliderCaptcha() = Unit
+            override suspend fun signOut() = Unit
+        }
+        val fakeClient = object : CampusSessionClient {
+            override val sessionState: StateFlow<CampusAuthSessionState> = repo.state
+            override val networkMode: StateFlow<CampusNetworkMode> = repo.networkMode
+            override val cacheScope: StateFlow<String?> = repo.cacheScope
+            override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) = Unit
+            override suspend fun get(campusUrl: String, ignoreVpnConflict: Boolean): CampusResponse = error("unused")
+            override suspend fun postForm(campusUrl: String, formParams: Map<String, String>, ignoreVpnConflict: Boolean): CampusResponse = error("unused")
+            override fun resolveTargetUrl(campusUrl: String): String = campusUrl
+            override suspend fun exportCookiesForUrl(targetUrl: String): List<SyncedWebCookie> = emptyList()
+        }
+        val viewModel = CampusAuthViewModel(repo)
+
+        composeRule.setContent {
+            UjsBoxTheme(darkTheme = false, dynamicColor = false) {
+                CampusAuthSheet(
+                    viewModel = viewModel,
+                    campusSessionClient = fakeClient,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("学号 / 统一认证账号").performTextReplacement("3210001234")
+        composeRule.onNodeWithText("统一身份认证密码").performTextReplacement("secret-pass")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("登录").assertIsEnabled().performClick()
+        composeRule.waitUntil(3_000) { submitted.size == 1 }
+
+        // Transition through slider challenge into an error state.
+        uiState.value = CampusAuthUiState.SliderCaptchaRequired("3210001234", CampusNetworkMode.AUTO, "ch-1", "请拖动滑块")
+        composeRule.waitForIdle()
+        uiState.value = CampusAuthUiState.Error(DomainError.AuthExpired("学号或密码错误，或认证未通过"), CampusNetworkMode.AUTO)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("学号或密码错误，或认证未通过").assertIsDisplayed()
+        composeRule.onNodeWithText("重试会话检查").assertDoesNotExist()
+        composeRule.onNodeWithText("3210001234").assertIsDisplayed()
+        composeRule.onNodeWithText("登录").assertIsEnabled().performClick()
+        composeRule.waitUntil(3_000) { submitted.size == 2 }
+        assertEquals("3210001234" to "secret-pass", submitted[1])
+
+        // Once authenticated, the volatile draft password must be cleared.
+        uiState.value = CampusAuthUiState.Authenticated("3210001234", CampusNetworkMode.AUTO)
+        composeRule.waitForIdle()
+        uiState.value = CampusAuthUiState.SignedOut("3210001234", CampusNetworkMode.AUTO, null)
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("3210001234").assertIsDisplayed()
+        composeRule.onNodeWithText("登录").assertIsNotEnabled()
+    }
+
+    @Test
+    fun authSheetClearsDraftPasswordWhenSwitchingStudentIdOrMismatchedCaptchaAccount() {
+        val submitted = mutableListOf<Triple<String, String, String?>>()
+        val uiState = MutableStateFlow<CampusAuthUiState>(
+            CampusAuthUiState.SignedOut("", CampusNetworkMode.AUTO, null),
+        )
+        val autoStatus = MutableStateFlow(CampusAutoLoginStatus())
+        val repo = object : CampusAuthRepository {
+            override val state: StateFlow<CampusAuthSessionState> =
+                MutableStateFlow(CampusAuthSessionState.SignedOut)
+            override val cacheScope: StateFlow<String?> = MutableStateFlow(null)
+            override val authUiState: StateFlow<CampusAuthUiState> = uiState
+            override val autoLoginStatus: StateFlow<CampusAutoLoginStatus> = autoStatus
+            override val networkMode: StateFlow<CampusNetworkMode> = MutableStateFlow(CampusNetworkMode.AUTO)
+            override suspend fun saveAutoLoginCredentials(studentId: String, password: String, enableAutoLogin: Boolean, triggerLoginIfNeeded: Boolean) = Unit
+            override suspend fun confirmPendingAutoLoginSave(promptId: String, enableAutoLogin: Boolean) = Unit
+            override suspend fun discardPendingAutoLoginSave(promptId: String) = Unit
+            override suspend fun setAutoLoginEnabled(enabled: Boolean) = Unit
+            override suspend fun clearSavedAutoLoginCredentials() = Unit
+            override suspend fun triggerAutoLogin(ignoreVpnConflict: Boolean) = Unit
+            override suspend fun dismissAutoLoginPrompt() = Unit
+            override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) = Unit
+            override suspend fun setNetworkMode(mode: CampusNetworkMode) = Unit
+            override suspend fun savedStudentId(): String = ""
+            override suspend fun login(studentId: String, password: String, rememberAccount: Boolean, captchaCode: String?, ignoreVpnConflict: Boolean) {
+                submitted += Triple(studentId, password, captchaCode)
+            }
+            override suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean) = Unit
+            override suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean, landingUrl: String, capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean) = Unit
+            override suspend fun cancelWebLogin() = Unit
+            override suspend fun restoreSession() = Unit
+            override suspend fun restoreSessionIgnoringVpnConflict() = Unit
+            override suspend fun loadCaptchaImage(): ByteArray? = null
+            override suspend fun loadSliderCaptchaImages(): CampusSliderCaptchaImages? = null
+            override suspend fun submitSliderCaptcha(challengeId: String, moveLength: Int, ignoreVpnConflict: Boolean) = Unit
+            override suspend fun refreshSliderCaptcha(ignoreVpnConflict: Boolean) = Unit
+            override suspend fun cancelSliderCaptcha() = Unit
+            override suspend fun signOut() = Unit
+        }
+        val fakeClient = object : CampusSessionClient {
+            override val sessionState: StateFlow<CampusAuthSessionState> = repo.state
+            override val networkMode: StateFlow<CampusNetworkMode> = repo.networkMode
+            override val cacheScope: StateFlow<String?> = repo.cacheScope
+            override suspend fun revalidateSession(expectedScope: String, expectedMode: CampusNetworkMode, ignoreVpnConflict: Boolean) = Unit
+            override suspend fun get(campusUrl: String, ignoreVpnConflict: Boolean): CampusResponse = error("unused")
+            override suspend fun postForm(campusUrl: String, formParams: Map<String, String>, ignoreVpnConflict: Boolean): CampusResponse = error("unused")
+            override fun resolveTargetUrl(campusUrl: String): String = campusUrl
+            override suspend fun exportCookiesForUrl(targetUrl: String): List<SyncedWebCookie> = emptyList()
+        }
+        val viewModel = CampusAuthViewModel(repo)
+
+        composeRule.setContent {
+            UjsBoxTheme(darkTheme = false, dynamicColor = false) {
+                CampusAuthSheet(
+                    viewModel = viewModel,
+                    campusSessionClient = fakeClient,
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // 1. Editing the student ID clears the bound password draft and resets visibility.
+        composeRule.onNodeWithText("学号 / 统一认证账号").performTextReplacement("3210001111")
+        composeRule.onNodeWithText("统一身份认证密码").performTextReplacement("secret-A")
+        composeRule.onNodeWithContentDescription("显示密码").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("隐藏密码").assertIsDisplayed()
+        composeRule.onNodeWithText("登录").assertIsEnabled()
+
+        composeRule.onNodeWithText("学号 / 统一认证账号").performTextReplacement("3210002222")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("secret-A").assertDoesNotExist()
+        composeRule.onNodeWithText("登录").assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("显示密码").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("隐藏密码").assertDoesNotExist()
+
+        // 1b. Tapping visibility while password is empty must not reveal a subsequent password after switching account.
+        composeRule.onNodeWithContentDescription("显示密码").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("学号 / 统一认证账号").performTextReplacement("3210003333")
+        composeRule.onNodeWithText("统一身份认证密码").performTextReplacement("secret-C")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("显示密码").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("隐藏密码").assertDoesNotExist()
+
+        // 2. Typing account A's password then hitting a CaptchaRequired for account B must clear A's password.
+        composeRule.onNodeWithText("学号 / 统一认证账号").performTextReplacement("3210001111")
+        composeRule.onNodeWithText("统一身份认证密码").performTextReplacement("secret-A2")
+        composeRule.waitForIdle()
+
+        uiState.value = CampusAuthUiState.CaptchaRequired("3210009999", CampusNetworkMode.AUTO, null, "请输入验证码")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("图形验证码").performTextReplacement("ABCD")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("提交验证码登录").assertIsNotEnabled()
+        assertTrue(submitted.isEmpty())
+
+        // Entering B's own password submits under B cleanly.
+        composeRule.onNodeWithText("统一身份认证密码").performTextReplacement("secret-B")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("提交验证码登录").assertIsEnabled().performClick()
+        composeRule.waitUntil(3_000) { submitted.size == 1 }
+        assertEquals(Triple("3210009999", "secret-B", "ABCD"), submitted[0])
     }
 }

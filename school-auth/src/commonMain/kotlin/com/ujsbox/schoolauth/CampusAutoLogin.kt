@@ -3,10 +3,15 @@ package com.ujsbox.schoolauth
 import com.ujsbox.core.common.DomainError
 import com.ujsbox.core.storage.SecureStorage
 import com.ujsbox.core.storage.StorageNamespace
-import kotlinx.coroutines.NonCancellable
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 const val CAMPUS_SESSION_EXPIRED_NOTICE =
@@ -18,6 +23,8 @@ enum class AutoLoginFailureReason {
 
 data class AutoLoginFailureInfo(val reason: AutoLoginFailureReason, val userMessage: String)
 
+data class PendingAutoLoginSave(val studentIdHint: String, val isUpdate: Boolean, val promptId: String)
+
 data class CampusAutoLoginStatus(
     val hasLoggedInBefore: Boolean = false,
     val hasSavedCredentials: Boolean = false,
@@ -28,7 +35,16 @@ data class CampusAutoLoginStatus(
     val sessionKickedOut: Boolean = false,
     val isAutoLoginPaused: Boolean = false,
     val lastFailure: AutoLoginFailureInfo? = null,
-)
+    val pendingCredentialSave: PendingAutoLoginSave? = null,
+) {
+    // Existing Swift callers construct an empty status without Kotlin default arguments.
+    constructor(
+        hasLoggedInBefore: Boolean, hasSavedCredentials: Boolean, savedStudentIdHint: String,
+        autoLoginEnabled: Boolean, isAutoLoggingIn: Boolean, shouldPromptSetup: Boolean,
+        sessionKickedOut: Boolean, isAutoLoginPaused: Boolean, lastFailure: AutoLoginFailureInfo?,
+    ) : this(hasLoggedInBefore, hasSavedCredentials, savedStudentIdHint, autoLoginEnabled, isAutoLoggingIn,
+        shouldPromptSetup, sessionKickedOut, isAutoLoginPaused, lastFailure, null)
+}
 
 internal fun AutoLoginFailureReason.info() = AutoLoginFailureInfo(this, when (this) {
     AutoLoginFailureReason.INVALID_CREDENTIALS -> "学号或密码错误，已暂停自动登录。请更新密码或手动登录。"
@@ -47,14 +63,59 @@ internal class SavedCampusLogin(val id: String, val password: String) {
 
 internal fun studentHint(id: String) = if (id.length <= 4) "****" else "****" + id.takeLast(4)
 
-/** Serialized by the auth lock after hydration. Never keep a password in a flow or repository field. */
-internal class CampusAutoLoginStore(private val storage: SecureStorage) {
+/** After hydration, all access including timeout cleanup is serialized by the repository's auth lock. */
+internal class CampusAutoLoginStore(
+    private val storage: SecureStorage,
+    private val authLock: Mutex,
+    private val promptLifetime: Duration = 2.minutes,
+) {
     private val ns = StorageNamespace.SCHOOL_AUTH
     private val mutable = MutableStateFlow(CampusAutoLoginStatus())
     val status = mutable.asStateFlow()
     private var dismissed = false
     private var submissionPending = false
     private val current get() = mutable.value
+    private var pending: SavedCampusLogin? = null
+    private var deadline: TimeMark? = null
+    private var expiry: Job? = null
+
+    fun clearPending(hideSetup: Boolean = false) {
+        pending = null
+        deadline = null
+        expiry?.cancel()
+        expiry = null
+        mutable.value = current.copy(pendingCredentialSave = null, shouldPromptSetup = !hideSetup && current.shouldPromptSetup)
+    }
+
+    // The timer captures only the prompt identifier, never the submitted login.
+    private fun scheduleExpiry(promptId: String) {
+        deadline = TimeSource.Monotonic.markNow() + promptLifetime
+        expiry = CoroutineScope(Dispatchers.Default).launch {
+            delay(promptLifetime)
+            authLock.withLock {
+                if (current.pendingCredentialSave?.promptId == promptId) clearPending()
+            }
+        }
+    }
+
+    private fun consume(promptId: String): SavedCampusLogin? {
+        if (current.pendingCredentialSave?.promptId != promptId) return null
+        val login = pending.takeIf { deadline?.hasPassedNow() == false }
+        clearPending()
+        return login
+    }
+
+    suspend fun confirmPending(promptId: String, enable: Boolean) {
+        val login = consume(promptId) ?: return
+        save(login.id, login.password, enable)
+    }
+
+    suspend fun discardPending(promptId: String) {
+        if (consume(promptId) == null || current.hasSavedCredentials || dismissed) return
+        // Suppress a second, manual prompt this run even if remembering the choice fails.
+        dismissed = true
+        withContext(NonCancellable) { dismiss() }
+    }
 
     suspend fun credentials(): SavedCampusLogin? {
         val encoded = storage.read(ns, "autoLoginCredentials") ?: return null
@@ -95,6 +156,7 @@ internal class CampusAutoLoginStore(private val storage: SecureStorage) {
     }
 
     suspend fun save(id: String, password: String, enable: Boolean) {
+        clearPending()
         if (id.isBlank() || password.isEmpty()) throw CampusFailure(DomainError.AuthExpired("请输入学号和密码"))
         // Replace the pair atomically. An interrupted update must never enable a new secret by accident.
         withContext(NonCancellable) {
@@ -123,6 +185,7 @@ internal class CampusAutoLoginStore(private val storage: SecureStorage) {
     }
 
     suspend fun clear() {
+        clearPending()
         storage.delete(ns, "autoLoginCredentials")
         mutable.value = current.copy(hasSavedCredentials = false, savedStudentIdHint = "", autoLoginEnabled = false,
             isAutoLoginPaused = false, lastFailure = null)
@@ -131,16 +194,24 @@ internal class CampusAutoLoginStore(private val storage: SecureStorage) {
     }
 
     suspend fun expired() {
+        clearPending()
         // A legacy session may have no profile or owner record. Keep its history after removing the ID.
         storage.write(ns, "hasLoggedInBefore", "true")
         mutable.value = current.copy(hasLoggedInBefore = true, sessionKickedOut = true,
             shouldPromptSetup = !current.hasSavedCredentials && !dismissed)
     }
 
-    fun authenticated() {
+    fun authenticated(offer: SavedCampusLogin? = null, isUpdate: Boolean = false) {
+        val prompt = if (offer != null) {
+            val id = secureRandomBytes(16).toHexString()
+            pending = offer
+            scheduleExpiry(id)
+            PendingAutoLoginSave(studentHint(offer.id), isUpdate, id)
+        } else current.pendingCredentialSave
         mutable.value = current.copy(hasLoggedInBefore = true, sessionKickedOut = false,
             lastFailure = current.lastFailure.takeIf { current.isAutoLoginPaused },
-            shouldPromptSetup = !current.hasSavedCredentials && !dismissed)
+            pendingCredentialSave = prompt,
+            shouldPromptSetup = prompt == null && !current.hasSavedCredentials && !dismissed)
     }
 
     fun running(value: Boolean) { mutable.value = current.copy(isAutoLoggingIn = value) }
@@ -184,6 +255,7 @@ internal class CampusAutoLoginStore(private val storage: SecureStorage) {
     }
 
     fun signedOut() {
+        clearPending()
         dismissed = false
         mutable.value = CampusAutoLoginStatus()
     }

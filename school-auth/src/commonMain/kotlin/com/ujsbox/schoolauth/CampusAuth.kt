@@ -32,6 +32,8 @@ interface CampusAuthRepository {
     val authUiState: StateFlow<CampusAuthUiState>
     val autoLoginStatus: StateFlow<CampusAutoLoginStatus>
     suspend fun saveAutoLoginCredentials(studentId: String, password: String, enableAutoLogin: Boolean, triggerLoginIfNeeded: Boolean)
+    suspend fun confirmPendingAutoLoginSave(promptId: String, enableAutoLogin: Boolean)
+    suspend fun discardPendingAutoLoginSave(promptId: String)
     suspend fun setAutoLoginEnabled(enabled: Boolean)
     suspend fun clearSavedAutoLoginCredentials()
     suspend fun triggerAutoLogin(ignoreVpnConflict: Boolean = false)
@@ -55,6 +57,10 @@ interface CampusAuthRepository {
     suspend fun restoreSession()
     suspend fun restoreSessionIgnoringVpnConflict()
     suspend fun loadCaptchaImage(): ByteArray?
+    suspend fun loadSliderCaptchaImages(): CampusSliderCaptchaImages?
+    suspend fun submitSliderCaptcha(challengeId: String, moveLength: Int, ignoreVpnConflict: Boolean = false)
+    suspend fun refreshSliderCaptcha(ignoreVpnConflict: Boolean = false)
+    suspend fun cancelSliderCaptcha()
     suspend fun signOut()
 }
 class StubCampusAuthRepository : CampusAuthRepository {
@@ -73,6 +79,9 @@ class StubCampusAuthRepository : CampusAuthRepository {
             autoLoginEnabled = enableAutoLogin)
         if (triggerLoginIfNeeded) triggerAutoLogin()
     }
+    // This offline stub never verifies a password or issues a save prompt.
+    override suspend fun confirmPendingAutoLoginSave(promptId: String, enableAutoLogin: Boolean) = Unit
+    override suspend fun discardPendingAutoLoginSave(promptId: String) = Unit
     override suspend fun setAutoLoginEnabled(enabled: Boolean) {
         auto.value = auto.value.copy(autoLoginEnabled = enabled && auto.value.hasSavedCredentials)
     }
@@ -99,5 +108,9 @@ class StubCampusAuthRepository : CampusAuthRepository {
         throw CampusFailure(com.ujsbox.core.common.DomainError.NetworkUnavailable)
     }
     override suspend fun loadCaptchaImage(): ByteArray? = null
+    override suspend fun loadSliderCaptchaImages(): CampusSliderCaptchaImages? = null
+    override suspend fun submitSliderCaptcha(challengeId: String, moveLength: Int, ignoreVpnConflict: Boolean) = Unit
+    override suspend fun refreshSliderCaptcha(ignoreVpnConflict: Boolean) = Unit
+    override suspend fun cancelSliderCaptcha() = Unit
     override suspend fun signOut() { clearSavedAutoLoginCredentials(); restoreSession() }
 }

@@ -22,8 +22,12 @@ internal data class CampusSliderImage(val width: Int, val height: Int, val pixel
 
 internal expect fun decodeCampusSliderImage(bytes: ByteArray): CampusSliderImage?
 
-private data class SliderChallenge(val background: ByteArray, val piece: ByteArray)
-private data class SliderVerification(val code: Int, val sign: String?)
+internal class SliderChallenge(val background: ByteArray, val piece: ByteArray) {
+    override fun toString() = "[REDACTED]"
+}
+internal class SliderVerification(val code: Int, val sign: String?) {
+    override fun toString() = "[REDACTED]"
+}
 
 internal fun interface CampusSliderChallengeSolver {
     suspend fun solve(page: CampusResponse, ignoreVpnConflict: Boolean): String?
@@ -43,33 +47,43 @@ internal class CampusSliderCaptchaSolver(
         repeat(2) {
             val challengeResponse = http.sliderChallenge(page, ignoreVpnConflict)
             if (challengeResponse.statusCode !in 200..299) return null
-            val challenge = parseChallenge(challengeResponse.body) ?: return null
+            val challenge = CampusSliderResponses.parseChallenge(challengeResponse.body) ?: return null
             val background = decoder(challenge.background) ?: return null
             val piece = decoder(challenge.piece) ?: return null
             val offset = findSliderOffset(background, piece) ?: return null
             val verificationResponse = http.verifySlider(page, offset, ignoreVpnConflict)
             if (verificationResponse.statusCode !in 200..299) return null
-            val verification = parseVerification(verificationResponse.body) ?: return null
+            val verification = CampusSliderResponses.parseVerification(verificationResponse.body) ?: return null
             if (verification.code == 0 && !verification.sign.isNullOrBlank()) return verification.sign
         }
         return null
     }
 
+}
+
+internal object CampusSliderResponses {
+    private const val MAX_BYTES = 4 * 1024 * 1024
+    private const val MAX_ENCODED = ((MAX_BYTES + 2) / 3) * 4
+
     @OptIn(ExperimentalEncodingApi::class)
-    private fun parseChallenge(body: String): SliderChallenge? = try {
+    private fun image(value: String?): ByteArray? {
+        if (value == null || value.length !in 43..MAX_ENCODED) return null
+        return Base64.Default.decode(value).takeIf { it.size in 32..MAX_BYTES }
+    }
+
+    fun parseChallenge(body: String): SliderChallenge? = try {
+        if (body.length > MAX_ENCODED * 2 + 65_536) return null
         val json = Json.parseToJsonElement(body).jsonObject
-        val background = json.string("bigImage")?.let(Base64.Default::decode)
-        val piece = json.string("smallImage")?.let(Base64.Default::decode)
-        if (background == null || piece == null || background.size !in 32..4 * 1024 * 1024 ||
-            piece.size !in 32..4 * 1024 * 1024
-        ) null else SliderChallenge(background, piece)
+        val background = image(json.string("bigImage")) ?: return null
+        val piece = image(json.string("smallImage")) ?: return null
+        SliderChallenge(background, piece)
     } catch (_: SerializationException) {
         null
     } catch (_: IllegalArgumentException) {
         null
     }
 
-    private fun parseVerification(body: String): SliderVerification? = try {
+    fun parseVerification(body: String): SliderVerification? = try {
         val json = Json.parseToJsonElement(body).jsonObject
         val code = (json["code"] as? JsonPrimitive)?.intOrNull ?: return null
         val sign = json.string("sign")?.takeIf {

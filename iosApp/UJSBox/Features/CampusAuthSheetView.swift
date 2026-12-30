@@ -22,6 +22,11 @@ struct CampusAuthSheetView: View {
     @State private var autoLogin: CampusAutoLoginStatus = CampusAutoLoginPresentation.emptyStatus()
     @State private var activeWebLogin: WebLoginPresentation?
     @State private var showCredentialEditor = false
+    @State private var showManualLoginWhenSaved = false
+    @State private var draftStudentId = ""
+    @State private var draftPassword = ""
+    @State private var draftPasswordOwner = ""
+    @State private var draftShowPassword = false
     @State private var feedbackTrigger = 0
 
     init(promptDismissedForSession: Binding<Bool> = .constant(false)) {
@@ -49,17 +54,31 @@ struct CampusAuthSheetView: View {
                         case .signingIn(let signingIn):
                             signingInSection(signingIn)
                         case .captchaRequired(let challenge):
+                            let challengeOwner = normalizedStudentId(challenge.studentId)
                             CampusCaptchaRequiredSection(
                                 challenge: challenge,
-                                onOpenWebLogin: {
+                                password: boundDraftPasswordBinding(for: challengeOwner),
+                                onHidePassword: { draftShowPassword = false },
+                                onSubmit: { secret, code in
+                                    guard !challengeOwner.isEmpty,
+                                          draftPasswordOwner == challengeOwner,
+                                          secret == draftPassword else { return }
                                     feedbackTrigger += 1
                                     session.campusAuthViewModel.onEvent(
-                                        event: CampusAuthUiEventOpenWebLogin(
-                                            studentId: challenge.studentId,
-                                            rememberAccount: true
+                                        event: CampusAuthUiEventSubmitLogin(
+                                            studentId: challengeOwner,
+                                            password: secret,
+                                            rememberAccount: true,
+                                            captchaCode: code
                                         )
                                     )
-                                }
+                                },
+                                onOpenWebLogin: openWebLogin
+                            )
+                        case .sliderCaptchaRequired(let challenge):
+                            CampusSliderCaptchaSection(
+                                challenge: challenge,
+                                onOpenWebLogin: openWebLogin
                             )
                         case .webLoginRequired(let page):
                             webLoginSection(page)
@@ -78,50 +97,72 @@ struct CampusAuthSheetView: View {
                                 }
                             )
                         case .error(let err):
+                            let showInlineLogin = !autoLogin.hasSavedCredentials || autoLogin.isAutoLoginPaused || showManualLoginWhenSaved
                             VStack(spacing: UjsSpacing.md) {
-                                UjsErrorStateView(
-                                    error: err.error,
-                                    retryLabel: autoLogin.hasSavedCredentials ? "一键自动登录" : "重新打开网页认证登录"
-                                ) {
-                                    feedbackTrigger += 1
-                                    if autoLogin.hasSavedCredentials {
-                                        session.campusAuthViewModel.onEvent(event: CampusAuthUiEventTriggerAutoLogin.shared)
-                                    } else {
-                                        session.campusAuthViewModel.onEvent(
-                                            event: CampusAuthUiEventOpenWebLogin(
-                                                studentId: "",
-                                                rememberAccount: true
-                                            )
-                                        )
+                                if showInlineLogin {
+                                    HStack(alignment: .center, spacing: UjsSpacing.md) {
+                                        Image(systemName: "exclamationmark.triangle.fill")
+                                            .foregroundStyle(UjsSemanticColors.dangerTint)
+                                        Text(domainErrorMessage(err.error))
+                                            .font(.subheadline)
+                                            .foregroundStyle(.primary)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
                                     }
-                                }
-                                if autoLogin.hasSavedCredentials {
+                                    .padding(UjsSpacing.lg)
+                                    .background(
+                                        UjsSemanticColors.dangerTint.opacity(0.14),
+                                        in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+                                    )
+
+                                    CampusNativeLoginSection(
+                                        studentId: draftStudentIdBinding,
+                                        password: boundDraftPasswordBinding(for: normalizedStudentId(draftStudentId)),
+                                        showPassword: boundShowPasswordBinding(for: normalizedStudentId(draftStudentId)),
+                                        disabled: autoLogin.isAutoLoggingIn,
+                                        onSubmit: submitNativeDraftLogin,
+                                        onOpenWebLogin: openWebLogin
+                                    )
+                                } else {
+                                    UjsErrorStateView(
+                                        error: err.error,
+                                        retryLabel: "一键自动登录"
+                                    ) {
+                                        triggerAutoLogin()
+                                    }
+
                                     Button {
                                         feedbackTrigger += 1
-                                        session.campusAuthViewModel.onEvent(
-                                            event: CampusAuthUiEventOpenWebLogin(
-                                                studentId: "",
-                                                rememberAccount: true
-                                            )
-                                        )
+                                        showManualLoginWhenSaved = true
+                                    } label: {
+                                        Text("账号密码登录")
+                                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .buttonBorderShape(.capsule)
+
+                                    Button {
+                                        openWebLogin()
                                     } label: {
                                         Text("打开统一身份认证网页登录")
                                             .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                                     }
                                     .buttonStyle(.bordered)
                                     .buttonBorderShape(.capsule)
-                                }
-                                Button {
-                                    feedbackTrigger += 1
-                                    session.campusAuthViewModel.onEvent(event: CampusAuthUiEventRefreshSession.shared)
-                                } label: {
-                                    Text("重试会话检查")
-                                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                                }
-                                .buttonStyle(.bordered)
-                                .buttonBorderShape(.capsule)
 
-                                autoLoginSettingsCard(showFailureBanner: true)
+                                    Button {
+                                        feedbackTrigger += 1
+                                        session.campusAuthViewModel.onEvent(event: CampusAuthUiEventRefreshSession.shared)
+                                    } label: {
+                                        Text("重试会话检查")
+                                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .buttonBorderShape(.capsule)
+                                }
+
+                                if autoLogin.hasSavedCredentials {
+                                    autoLoginSettingsCard(showFailureBanner: true)
+                                }
                             }
                         }
                     } else {
@@ -150,6 +191,11 @@ struct CampusAuthSheetView: View {
                 if !next.shouldPromptSetup {
                     promptDismissedForSession = false
                 }
+                if next.isAutoLoginPaused {
+                    showManualLoginWhenSaved = true
+                } else if !next.hasSavedCredentials {
+                    showManualLoginWhenSaved = false
+                }
             }
         }
         .fullScreenCover(item: $activeWebLogin) { item in
@@ -161,7 +207,7 @@ struct CampusAuthSheetView: View {
                     activeWebLogin = nil
                     session.campusAuthViewModel.onEvent(
                         event: CampusAuthUiEventCompleteWebLogin(
-                            studentId: item.challenge.studentId.trimmingCharacters(in: .whitespacesAndNewlines),
+                            studentId: "",
                             rememberAccount: true,
                             viaWebVpn: item.challenge.viaWebVpn,
                             landingUrl: landingUrl,
@@ -194,44 +240,150 @@ struct CampusAuthSheetView: View {
                 }
             )
         }
-        .sheet(isPresented: Binding(
+        .sheet(item: Binding(
             get: {
-                activeWebLogin == nil &&
-                    !showCredentialEditor &&
-                    !promptDismissedForSession &&
-                    CampusAutoLoginPresentation.shouldPresentPrompt(
-                        authState: uiState,
-                        autoLogin: autoLogin
-                    )
+                guard activeWebLogin == nil, !showCredentialEditor else { return nil }
+                return CampusAutoLoginPresentation.activeModal(
+                    authState: uiState,
+                    autoLogin: autoLogin,
+                    promptDismissedForSession: promptDismissedForSession
+                )
             },
             set: { _ in }
-        )) {
-            CampusAutoLoginPromptSheet(
-                prefillStudentId: CampusAutoLoginPresentation.prefillStudentId(from: uiState),
-                isAuthenticated: isAuthenticated,
-                isBusy: autoLogin.isAutoLoggingIn,
-                authError: CampusAutoLoginPresentation.authError(from: uiState),
-                onSaveCredentials: { studentId, password, enableAutoLogin, triggerLoginIfNeeded in
-                    session.campusAuthViewModel.onEvent(
-                        event: CampusAuthUiEventSaveAutoLoginCredentials(
-                            studentId: studentId,
-                            password: password,
-                            enableAutoLogin: enableAutoLogin,
-                            triggerLoginIfNeeded: triggerLoginIfNeeded
+        )) { modal in
+            switch modal {
+            case .pendingSave(let item):
+                CampusPendingCredentialSaveSheet(
+                    item: item,
+                    isBusy: autoLogin.isAutoLoggingIn,
+                    onConfirm: { promptId, enableAutoLogin in
+                        feedbackTrigger += 1
+                        session.campusAuthViewModel.onEvent(
+                            event: CampusAuthUiEventConfirmPendingAutoLoginSave(
+                                promptId: promptId,
+                                enableAutoLogin: enableAutoLogin
+                            )
                         )
-                    )
-                },
-                onDismissPrompt: {
-                    promptDismissedForSession = true
-                    session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDismissAutoLoginPrompt.shared)
-                }
-            )
+                    },
+                    onDiscard: { promptId in
+                        session.campusAuthViewModel.onEvent(
+                            event: CampusAuthUiEventDiscardPendingAutoLoginSave(promptId: promptId)
+                        )
+                    }
+                )
+            case .manualSetup:
+                CampusAutoLoginPromptSheet(
+                    prefillStudentId: CampusAutoLoginPresentation.prefillStudentId(from: uiState),
+                    isAuthenticated: isAuthenticated,
+                    isBusy: autoLogin.isAutoLoggingIn,
+                    authError: CampusAutoLoginPresentation.authError(from: uiState),
+                    onSaveCredentials: { studentId, password, enableAutoLogin, triggerLoginIfNeeded in
+                        session.campusAuthViewModel.onEvent(
+                            event: CampusAuthUiEventSaveAutoLoginCredentials(
+                                studentId: studentId,
+                                password: password,
+                                enableAutoLogin: enableAutoLogin,
+                                triggerLoginIfNeeded: triggerLoginIfNeeded
+                            )
+                        )
+                    },
+                    onDismissPrompt: {
+                        promptDismissedForSession = true
+                        session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDismissAutoLoginPrompt.shared)
+                    }
+                )
+            }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: feedbackTrigger)
+        .onDisappear {
+            clearDraftPassword()
+        }
+    }
+
+    private func normalizedStudentId(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func clearDraftPassword() {
+        draftPassword = ""
+        draftPasswordOwner = ""
+        draftShowPassword = false
+    }
+
+    private func updateDraftStudentId(_ next: String) {
+        let nextOwner = normalizedStudentId(next)
+        if !draftPassword.isEmpty && draftPasswordOwner != nextOwner {
+            clearDraftPassword()
+        }
+        draftStudentId = next
+    }
+
+    private var draftStudentIdBinding: Binding<String> {
+        Binding(
+            get: { draftStudentId },
+            set: { updateDraftStudentId($0) }
+        )
+    }
+
+    private func boundDraftPasswordBinding(for owner: String) -> Binding<String> {
+        Binding(
+            get: { draftPasswordOwner == owner ? draftPassword : "" },
+            set: { next in
+                draftPassword = next
+                draftPasswordOwner = next.isEmpty ? "" : owner
+                if next.isEmpty {
+                    draftShowPassword = false
+                }
+            }
+        )
+    }
+
+    private func boundShowPasswordBinding(for owner: String) -> Binding<Bool> {
+        Binding(
+            get: { draftPasswordOwner == owner && !draftPassword.isEmpty && draftShowPassword },
+            set: { next in
+                draftShowPassword = (draftPasswordOwner == owner && !draftPassword.isEmpty) ? next : false
+            }
+        )
+    }
+
+    private func submitNativeDraftLogin(studentId: String, password: String) {
+        let owner = normalizedStudentId(studentId)
+        guard !owner.isEmpty, draftPasswordOwner == owner, password == draftPassword else { return }
+        feedbackTrigger += 1
+        session.campusAuthViewModel.onEvent(
+            event: CampusAuthUiEventSubmitLogin(
+                studentId: owner,
+                password: password,
+                rememberAccount: true,
+                captchaCode: nil
+            )
+        )
+    }
+
+    private func triggerAutoLogin() {
+        feedbackTrigger += 1
+        clearDraftPassword()
+        session.campusAuthViewModel.onEvent(event: CampusAuthUiEventTriggerAutoLogin.shared)
+    }
+
+    private func openWebLogin() {
+        feedbackTrigger += 1
+        clearDraftPassword()
+        session.campusAuthViewModel.onEvent(
+            event: CampusAuthUiEventOpenWebLogin(
+                studentId: "",
+                rememberAccount: true
+            )
+        )
     }
 
     private var networkModePicker: some View {
         let currentMode = activeMode(from: uiState)
+        let isSliderVerifying: Bool = {
+            guard let uiState, case .sliderCaptchaRequired(let slider) = onEnum(of: uiState) else { return false }
+            return slider.isVerifying
+        }()
         return Picker(
             "网络通道",
             selection: Binding(
@@ -248,7 +400,7 @@ struct CampusAuthSheetView: View {
             Text("WebVPN").tag(CampusNetworkMode.webvpn)
         }
         .pickerStyle(.segmented)
-        .disabled(autoLogin.isAutoLoggingIn)
+        .disabled(autoLogin.isAutoLoggingIn || isSliderVerifying)
     }
 
     private var autoLoggingInSection: some View {
@@ -299,55 +451,54 @@ struct CampusAuthSheetView: View {
 
             if autoLogin.hasSavedCredentials {
                 Button {
-                    feedbackTrigger += 1
-                    session.campusAuthViewModel.onEvent(event: CampusAuthUiEventTriggerAutoLogin.shared)
+                    triggerAutoLogin()
                 } label: {
                     Text("一键自动登录")
                         .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
                 }
                 .ujsGlassButton(prominent: true)
 
-                Button {
-                    feedbackTrigger += 1
-                    session.campusAuthViewModel.onEvent(
-                        event: CampusAuthUiEventOpenWebLogin(
-                            studentId: "",
-                            rememberAccount: true
-                        )
+                if showManualLoginWhenSaved || autoLogin.isAutoLoginPaused {
+                    CampusNativeLoginSection(
+                        studentId: draftStudentIdBinding,
+                        password: boundDraftPasswordBinding(for: normalizedStudentId(draftStudentId)),
+                        showPassword: boundShowPasswordBinding(for: normalizedStudentId(draftStudentId)),
+                        disabled: autoLogin.isAutoLoggingIn,
+                        onSubmit: submitNativeDraftLogin,
+                        onOpenWebLogin: openWebLogin
                     )
-                } label: {
-                    Text("打开统一身份认证网页登录")
-                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
-                }
-                .ujsGlassButton(prominent: false)
-            } else {
-                if !autoLogin.hasLoggedInBefore {
-                    Text("江苏大学统一身份认证采用滑动验证，请在官方网页中完成登录与滑块验证，成功后自动同步会话。")
-                        .font(.body)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(UjsSpacing.lg)
-                        .background(
-                            UjsSemanticColors.surfaceSecondary,
-                            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
-                        )
-                }
+                } else {
+                    Button {
+                        feedbackTrigger += 1
+                        showManualLoginWhenSaved = true
+                    } label: {
+                        Text("账号密码登录")
+                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .ujsGlassButton(prominent: false)
 
-                Button {
-                    feedbackTrigger += 1
-                    session.campusAuthViewModel.onEvent(
-                        event: CampusAuthUiEventOpenWebLogin(
-                            studentId: "",
-                            rememberAccount: true
-                        )
-                    )
-                } label: {
-                    Text("打开统一身份认证网页登录")
-                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                    Button {
+                        openWebLogin()
+                    } label: {
+                        Text("打开统一身份认证网页登录")
+                            .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .ujsGlassButton(prominent: false)
                 }
-                .ujsGlassButton(prominent: true)
+            } else {
+                CampusNativeLoginSection(
+                    studentId: draftStudentIdBinding,
+                    password: boundDraftPasswordBinding(for: normalizedStudentId(draftStudentId)),
+                    showPassword: boundShowPasswordBinding(for: normalizedStudentId(draftStudentId)),
+                    disabled: autoLogin.isAutoLoggingIn,
+                    onSubmit: submitNativeDraftLogin,
+                    onOpenWebLogin: openWebLogin
+                )
             }
 
-            autoLoginSettingsCard(showFailureBanner: !noticeIncludesFailure)
+            if autoLogin.hasSavedCredentials {
+                autoLoginSettingsCard(showFailureBanner: !noticeIncludesFailure)
+            }
 
             Label("凭据仅通过系统 Keychain 加密存于本机，直连学校 CAS/WebVPN，零第三方上传。", systemImage: "lock")
                 .font(.footnote)
@@ -449,6 +600,8 @@ struct CampusAuthSheetView: View {
 
             Button(role: .destructive) {
                 feedbackTrigger += 1
+                draftStudentId = ""
+                clearDraftPassword()
                 session.campusAuthViewModel.onEvent(event: CampusAuthUiEventSignOut.shared)
             } label: {
                 Text("退出校内登录")
@@ -483,9 +636,24 @@ struct CampusAuthSheetView: View {
     }
 
     private func syncPresentation(for state: CampusAuthUiState) {
+        let prefill = CampusAutoLoginPresentation.prefillStudentId(from: state)
+        if normalizedStudentId(draftStudentId).isEmpty && !prefill.isEmpty {
+            updateDraftStudentId(prefill)
+        }
         switch onEnum(of: state) {
         case .webLoginRequired(let page):
+            clearDraftPassword()
             activeWebLogin = WebLoginPresentation(challenge: page)
+        case .captchaRequired(let challenge):
+            let challengeOwner = normalizedStudentId(challenge.studentId)
+            if !draftPassword.isEmpty && draftPasswordOwner != challengeOwner {
+                clearDraftPassword()
+            }
+            activeWebLogin = nil
+        case .authenticated:
+            clearDraftPassword()
+            activeWebLogin = nil
+            showManualLoginWhenSaved = false
         default:
             activeWebLogin = nil
         }
@@ -497,6 +665,7 @@ struct CampusAuthSheetView: View {
         case .signedOut(let v): return v.networkMode
         case .signingIn(let v): return v.networkMode
         case .captchaRequired(let v): return v.networkMode
+        case .sliderCaptchaRequired(let v): return v.networkMode
         case .webLoginRequired(let v): return v.networkMode
         case .authenticated(let v): return v.networkMode
         case .vpnConflict(let v): return v.networkMode
@@ -513,13 +682,323 @@ struct CampusAuthSheetView: View {
     }
 }
 
+private struct CampusNativeLoginSection: View {
+    @Binding var studentId: String
+    @Binding var password: String
+    @Binding var showPassword: Bool
+    let disabled: Bool
+    let onSubmit: (String, String) -> Void
+    let onOpenWebLogin: () -> Void
+
+    private var trimmedStudentId: String {
+        studentId.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canSubmit: Bool {
+        !disabled && !trimmedStudentId.isEmpty && !password.isEmpty
+    }
+
+    private func submitCredentials() {
+        guard canSubmit else { return }
+        let id = trimmedStudentId
+        let secret = password
+        showPassword = false
+        onSubmit(id, secret)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.md) {
+            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                Text("学号 / 统一认证账号")
+                    .font(.subheadline.weight(.medium))
+                TextField("请输入学号", text: $studentId)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.asciiCapable)
+                    .textContentType(.username)
+                    .submitLabel(.next)
+                    .disabled(disabled)
+                    .padding(UjsSpacing.md)
+                    .background(
+                        UjsSemanticColors.surfaceTertiary,
+                        in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                    )
+            }
+
+            VStack(alignment: .leading, spacing: UjsSpacing.xs) {
+                Text("统一身份认证密码")
+                    .font(.subheadline.weight(.medium))
+                HStack(spacing: UjsSpacing.sm) {
+                    Group {
+                        if showPassword {
+                            TextField("请输入密码", text: $password)
+                        } else {
+                            SecureField("请输入密码", text: $password)
+                        }
+                    }
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textContentType(.password)
+                    .submitLabel(.go)
+                    .disabled(disabled)
+                    .onSubmit { submitCredentials() }
+
+                    Button {
+                        showPassword.toggle()
+                    } label: {
+                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showPassword ? "隐藏密码" : "显示密码")
+                }
+                .padding(.leading, UjsSpacing.md)
+                .padding(.trailing, UjsSpacing.xs)
+                .background(
+                    UjsSemanticColors.surfaceTertiary,
+                    in: RoundedRectangle(cornerRadius: UjsRadius.small, style: .continuous)
+                )
+            }
+
+            Button {
+                submitCredentials()
+            } label: {
+                Text("登录")
+                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+            }
+            .ujsGlassButton(prominent: true)
+            .disabled(!canSubmit)
+
+            Button {
+                onOpenWebLogin()
+            } label: {
+                Text("改用官方网页登录")
+                    .font(.subheadline)
+                    .foregroundStyle(.tint)
+                    .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+        }
+        .padding(UjsSpacing.lg)
+        .background(
+            UjsSemanticColors.surfaceSecondary,
+            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+        )
+    }
+}
+
+private struct CampusSliderCaptchaSection: View {
+    @Environment(UjsSession.self) private var session
+    let challenge: CampusAuthUiStateSliderCaptchaRequired
+    let onOpenWebLogin: () -> Void
+
+    @State private var backgroundImage: UIImage?
+    @State private var pieceImage: UIImage?
+    @State private var loadCompleted = false
+    @State private var dragFraction: CGFloat = 0
+    @State private var gestureChallengeId: String?
+    @State private var isDragging = false
+
+    private var hasImages: Bool {
+        backgroundImage != nil && pieceImage != nil
+    }
+
+    private var interactive: Bool {
+        !challenge.isVerifying && hasImages
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: UjsSpacing.md) {
+            HStack(spacing: UjsSpacing.sm) {
+                Text(challenge.message.isEmpty ? "请拖动滑块完成验证" : challenge.message)
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    session.campusAuthViewModel.onEvent(event: CampusAuthUiEventRefreshSliderCaptcha.shared)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .frame(minWidth: UjsTouchTarget.minimum, minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.plain)
+                .disabled(challenge.isVerifying)
+                .accessibilityLabel("刷新滑块")
+            }
+
+            if challenge.isVerifying {
+                ProgressView()
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+
+            if let bg = backgroundImage, let piece = pieceImage, bg.size.width > 0, bg.size.height > 0 {
+                let bgAspect = bg.size.width / bg.size.height
+                let pieceWidthRatio = min(max(piece.size.width / bg.size.width, 0.05), 0.95)
+
+                VStack(spacing: UjsSpacing.md) {
+                    GeometryReader { proxy in
+                        let canvasWidth = proxy.size.width
+                        let maxPieceOffset = max(0, canvasWidth * (1 - pieceWidthRatio))
+                        let pieceOffset = min(max(dragFraction * maxPieceOffset, 0), maxPieceOffset)
+
+                        ZStack(alignment: .leading) {
+                            Image(uiImage: bg)
+                                .resizable()
+                                .frame(width: canvasWidth, height: proxy.size.height)
+                                .accessibilityLabel("滑块验证背景图")
+
+                            Image(uiImage: piece)
+                                .resizable()
+                                .frame(width: canvasWidth * pieceWidthRatio, height: proxy.size.height)
+                                .offset(x: pieceOffset)
+                                .accessibilityLabel("滑块拼图")
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous))
+                    }
+                    .aspectRatio(bgAspect, contentMode: .fit)
+
+                    GeometryReader { proxy in
+                        let trackWidth = proxy.size.width
+                        let thumbSize = UjsTouchTarget.minimum
+                        let maxThumbTravel = max(1, trackWidth - thumbSize)
+                        let maxPieceOffset = max(0, trackWidth * (1 - pieceWidthRatio))
+                        let currentThumbOffset = min(max(dragFraction * maxThumbTravel, 0), maxThumbTravel)
+
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(UjsSemanticColors.surfaceTertiary)
+
+                            Capsule()
+                                .fill(Color.accentColor.opacity(0.22))
+                                .frame(width: currentThumbOffset + thumbSize / 2)
+
+                            if !isDragging && dragFraction == 0 {
+                                Text(challenge.isVerifying ? "正在校验…" : "向右拖动滑块拼合缺口")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity)
+                            }
+
+                            Circle()
+                                .fill(interactive ? Color.accentColor : UjsSemanticColors.surfaceSecondary)
+                                .frame(width: thumbSize, height: thumbSize)
+                                .overlay {
+                                    Image(systemName: "chevron.right")
+                                        .font(.headline)
+                                        .foregroundStyle(interactive ? Color.white : Color.secondary)
+                                }
+                                .offset(x: currentThumbOffset)
+                        }
+                        .contentShape(Capsule())
+                        .gesture(
+                            DragGesture(minimumDistance: 2)
+                                .onChanged { value in
+                                    guard interactive, maxPieceOffset > 0 else { return }
+                                    if gestureChallengeId == nil {
+                                        gestureChallengeId = challenge.challengeId
+                                        isDragging = true
+                                    }
+                                    let clampedPiece = min(max(value.translation.width, 0), maxPieceOffset)
+                                    dragFraction = clampedPiece / maxPieceOffset
+                                }
+                                .onEnded { value in
+                                    isDragging = false
+                                    guard interactive, maxPieceOffset > 0, let startId = gestureChallengeId else {
+                                        gestureChallengeId = nil
+                                        return
+                                    }
+                                    gestureChallengeId = nil
+                                    let clampedPiece = min(max(value.translation.width, 0), maxPieceOffset)
+                                    if clampedPiece < 2 {
+                                        dragFraction = 0
+                                        return
+                                    }
+                                    dragFraction = clampedPiece / maxPieceOffset
+                                    let moveLength = CampusAutoLoginPresentation.sliderMoveLength(
+                                        pieceOffset: clampedPiece,
+                                        displayBackgroundWidth: trackWidth
+                                    )
+                                    session.campusAuthViewModel.onEvent(
+                                        event: CampusAuthUiEventSubmitSliderCaptcha(
+                                            challengeId: startId,
+                                            moveLength: moveLength
+                                        )
+                                    )
+                                }
+                        )
+                    }
+                    .frame(height: UjsTouchTarget.minimum)
+                }
+            } else if !loadCompleted {
+                UjsLoadingSkeletonView(count: 2)
+            } else {
+                Text("滑块图片加载失败，可点击刷新重试或改用官方网页登录。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: UjsSpacing.sm) {
+                Button {
+                    session.campusAuthViewModel.onEvent(event: CampusAuthUiEventCancelSliderCaptcha.shared)
+                } label: {
+                    Text("取消")
+                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                }
+                .ujsGlassButton(prominent: false)
+
+                Button {
+                    onOpenWebLogin()
+                } label: {
+                    Text("改用官方网页登录")
+                        .font(.subheadline)
+                        .foregroundStyle(.tint)
+                        .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
+                }
+                .buttonStyle(.plain)
+                .disabled(challenge.isVerifying)
+            }
+        }
+        .padding(UjsSpacing.lg)
+        .background(
+            UjsSemanticColors.surfaceSecondary,
+            in: RoundedRectangle(cornerRadius: UjsRadius.card, style: .continuous)
+        )
+        .task(id: challenge.challengeId) {
+            backgroundImage = nil
+            pieceImage = nil
+            loadCompleted = false
+            dragFraction = 0
+            gestureChallengeId = nil
+            isDragging = false
+            let expectedId = challenge.challengeId
+            if let images = try? await session.campusAuthViewModel.loadSliderCaptchaImages(),
+               !Task.isCancelled,
+               images.challengeId == expectedId {
+                let bgData = FeedbackAttachmentBridge.data(from: images.backgroundPng)
+                let pieceData = FeedbackAttachmentBridge.data(from: images.piecePng)
+                if let bg = UIImage(data: bgData), let piece = UIImage(data: pieceData),
+                   bg.size.width > 0, bg.size.height > 0, piece.size.width > 0, piece.size.height > 0 {
+                    backgroundImage = bg
+                    pieceImage = piece
+                }
+            }
+            if !Task.isCancelled {
+                loadCompleted = true
+            }
+        }
+    }
+}
+
 private struct CampusCaptchaRequiredSection: View {
     @Environment(UjsSession.self) private var session
     let challenge: CampusAuthUiStateCaptchaRequired
+    @Binding var password: String
+    let onHidePassword: () -> Void
+    let onSubmit: (String, String) -> Void
     let onOpenWebLogin: () -> Void
 
     @State private var captchaImage: UIImage?
-    @State private var password = ""
     @State private var captchaCode = ""
 
     var body: some View {
@@ -558,16 +1037,9 @@ private struct CampusCaptchaRequiredSection: View {
                 let trimmedCode = captchaCode.trimmingCharacters(in: .whitespacesAndNewlines)
                 Button {
                     let secret = password
-                    password = ""
+                    onHidePassword()
                     captchaCode = ""
-                    session.campusAuthViewModel.onEvent(
-                        event: CampusAuthUiEventSubmitLogin(
-                            studentId: challenge.studentId,
-                            password: secret,
-                            rememberAccount: true,
-                            captchaCode: trimmedCode
-                        )
-                    )
+                    onSubmit(secret, trimmedCode)
                 } label: {
                     Text("提交验证码登录")
                         .frame(maxWidth: .infinity, minHeight: UjsTouchTarget.minimum)
@@ -577,7 +1049,6 @@ private struct CampusCaptchaRequiredSection: View {
             }
 
             Button {
-                password = ""
                 onOpenWebLogin()
             } label: {
                 Text("改用官方网页登录")
@@ -595,9 +1066,6 @@ private struct CampusCaptchaRequiredSection: View {
                 let data = FeedbackAttachmentBridge.data(from: bytes)
                 captchaImage = UIImage(data: data)
             }
-        }
-        .onDisappear {
-            password = ""
         }
     }
 }

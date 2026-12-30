@@ -137,6 +137,7 @@ internal fun MeScreen(
     val campusNeedsRelogin = auth is CampusAuthUiState.Error ||
         auth is CampusAuthUiState.VpnConflict ||
         auth is CampusAuthUiState.CaptchaRequired ||
+        auth is CampusAuthUiState.SliderCaptchaRequired ||
         auth is CampusAuthUiState.WebLoginRequired ||
         autoLogin.sessionKickedOut ||
         autoLogin.isAutoLoginPaused
@@ -150,7 +151,9 @@ internal fun MeScreen(
         auth is CampusAuthUiState.SignedOut && autoLogin.hasLoggedInBefore -> "当前线路未连接"
         auth is CampusAuthUiState.SignedOut -> "登录校园账号"
         auth is CampusAuthUiState.SigningIn -> if (autoLogin.hasLoggedInBefore) "正在重新连接" else "正在登录"
-        auth is CampusAuthUiState.CaptchaRequired || auth is CampusAuthUiState.WebLoginRequired -> "待完成验证 · 点此继续"
+        auth is CampusAuthUiState.CaptchaRequired ||
+            auth is CampusAuthUiState.SliderCaptchaRequired ||
+            auth is CampusAuthUiState.WebLoginRequired -> "待完成验证 · 点此继续"
         auth is CampusAuthUiState.Error -> "会话已下线或连接异常 · 点此恢复"
         auth is CampusAuthUiState.VpnConflict -> "疑似网络冲突 · 点此排查"
         else -> "登录校园账号"

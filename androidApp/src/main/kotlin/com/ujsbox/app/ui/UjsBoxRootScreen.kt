@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -114,16 +115,22 @@ internal fun UjsBoxRootScreen(
     }
 
     val hasCrashModal = crashReporter != null && (pendingCrash != null || inspectedCrash != null)
+    val pendingCredentialSave = if (!hasCrashModal && postWipeWarning == null) {
+        resolvePendingCredentialSave(access.authState, access.autoLogin)
+    } else {
+        null
+    }
     val showAutoLoginPrompt = !hasCrashModal &&
         postWipeWarning == null &&
+        pendingCredentialSave == null &&
         !promptDismissedForSession &&
         shouldPresentAutoLoginPrompt(access.authState, access.autoLogin)
 
     val challengeKey = interactiveChallengeKey(access.authState)
-    LaunchedEffect(challengeKey, showAutoLoginPrompt) {
+    LaunchedEffect(challengeKey, showAutoLoginPrompt, pendingCredentialSave) {
         if (challengeKey == null) {
             lastAutoOpenedChallengeKey = null
-        } else if (!showAutoLoginPrompt && challengeKey != lastAutoOpenedChallengeKey) {
+        } else if (!showAutoLoginPrompt && pendingCredentialSave == null && challengeKey != lastAutoOpenedChallengeKey) {
             lastAutoOpenedChallengeKey = challengeKey
             showAuthSheet = true
         }
@@ -349,6 +356,28 @@ internal fun UjsBoxRootScreen(
             crashReporter = crashReporter,
             onDismiss = { inspectedCrash = null },
         )
+    }
+
+    pendingCredentialSave?.let { pending ->
+        key(pending.promptId) {
+            CampusPendingCredentialSaveDialog(
+                pending = pending,
+                isBusy = access.autoLogin.isAutoLoggingIn,
+                onConfirm = { promptId, enableAutoLogin ->
+                    campusAuthViewModel.onEvent(
+                        CampusAuthUiEvent.ConfirmPendingAutoLoginSave(
+                            promptId = promptId,
+                            enableAutoLogin = enableAutoLogin,
+                        ),
+                    )
+                },
+                onDiscard = { promptId ->
+                    campusAuthViewModel.onEvent(
+                        CampusAuthUiEvent.DiscardPendingAutoLoginSave(promptId = promptId),
+                    )
+                },
+            )
+        }
     }
 
     if (showAutoLoginPrompt) {

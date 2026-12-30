@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ujsbox.core.common.DomainError
 import kotlin.concurrent.Volatile
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -11,6 +13,13 @@ sealed interface CampusAuthUiState {
     data class SignedOut(val savedStudentId: String, val networkMode: CampusNetworkMode, val noticeMessage: String?) : CampusAuthUiState
     data class SigningIn(val studentId: String, val networkMode: CampusNetworkMode) : CampusAuthUiState
     data class CaptchaRequired(val studentId: String, val networkMode: CampusNetworkMode, val captchaImageUrl: String?, val message: String) : CampusAuthUiState
+    data class SliderCaptchaRequired(
+        val studentId: String,
+        val networkMode: CampusNetworkMode,
+        val challengeId: String,
+        val message: String,
+        val isVerifying: Boolean = false,
+    ) : CampusAuthUiState
     data class WebLoginRequired(val studentId: String, val networkMode: CampusNetworkMode, val loginUrl: String,
         val viaWebVpn: Boolean, val message: String) : CampusAuthUiState
     data class Authenticated(val studentId: String, val networkMode: CampusNetworkMode) : CampusAuthUiState
@@ -26,6 +35,8 @@ sealed interface CampusAuthUiEvent {
         val triggerLoginIfNeeded: Boolean) : CampusAuthUiEvent {
         override fun toString() = "SaveAutoLoginCredentials([REDACTED])"
     }
+    data class ConfirmPendingAutoLoginSave(val promptId: String, val enableAutoLogin: Boolean) : CampusAuthUiEvent
+    data class DiscardPendingAutoLoginSave(val promptId: String) : CampusAuthUiEvent
     data class SetAutoLoginEnabled(val enabled: Boolean) : CampusAuthUiEvent
     data object ClearSavedAutoLoginCredentials : CampusAuthUiEvent
     data object TriggerAutoLogin : CampusAuthUiEvent
@@ -36,6 +47,9 @@ sealed interface CampusAuthUiEvent {
         override fun toString() = "CompleteWebLogin([REDACTED])"
     }
     data object CancelWebLogin : CampusAuthUiEvent
+    data class SubmitSliderCaptcha(val challengeId: String, val moveLength: Int) : CampusAuthUiEvent
+    data object RefreshSliderCaptcha : CampusAuthUiEvent
+    data object CancelSliderCaptcha : CampusAuthUiEvent
     data class SelectNetworkMode(val mode: CampusNetworkMode) : CampusAuthUiEvent
     data object RetryAfterVpnConflict : CampusAuthUiEvent
     data object IgnoreVpnConflictAndRetry : CampusAuthUiEvent
@@ -43,6 +57,12 @@ sealed interface CampusAuthUiEvent {
     data object RefreshSession : CampusAuthUiEvent
     data class DebugSetState(val preset: CampusAuthPreset) : CampusAuthUiEvent
 }
+// Only this flag travels with an in-flight login. The retry event itself can contain a password.
+internal class CampusLoginLifetime : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<CampusLoginLifetime>
+    @Volatile var dismissed = false
+}
+
 class CampusAuthViewModel(private val repository: CampusAuthRepository) : ViewModel() {
     private val preview = MutableStateFlow<CampusAuthUiState?>(null)
     val state: StateFlow<CampusAuthUiState> = combine(repository.authUiState, preview) { real, debug -> debug ?: real }
@@ -62,7 +82,9 @@ class CampusAuthViewModel(private val repository: CampusAuthRepository) : ViewMo
     private var operation: Job? = null
     private var settingsWrite = false
     // Only the UI thread selects the slot. The worker can discard its contents, never re-arm a password.
-    private class LoginRetry(@Volatile var event: CampusAuthUiEvent? = null)
+    private class LoginRetry(@Volatile var event: CampusAuthUiEvent? = null) {
+        val lifetime = CampusLoginLifetime()
+    }
     private var retry = LoginRetry()
     private var foreground: Job? = null
 
@@ -84,27 +106,45 @@ class CampusAuthViewModel(private val repository: CampusAuthRepository) : ViewMo
             }
         }
     }
-    /** Call on the UI thread when leaving campus authentication. Does not cancel the current request. */
+    /** Release manual retries and any slider, including a challenge returned after dismissal. */
     fun clearPendingLoginRetry() {
-        if (retry.event is CampusAuthUiEvent.SubmitLogin) retry.event = null
+        val event = retry.event
+        if (event is CampusAuthUiEvent.SubmitLogin || event is CampusAuthUiEvent.SubmitSliderCaptcha ||
+            event == CampusAuthUiEvent.RefreshSliderCaptcha) {
+            retry.lifetime.dismissed = true
+            retry.event = null
+        }
+        if (repository.authUiState.value is CampusAuthUiState.SliderCaptchaRequired ||
+            event is CampusAuthUiEvent.SubmitSliderCaptcha || event == CampusAuthUiEvent.RefreshSliderCaptcha) {
+            onEvent(CampusAuthUiEvent.CancelSliderCaptcha)
+        }
     }
 
     /** Dispatch from the native UI thread. Serialize cancellation before starting the next intent. */
     fun onEvent(event: CampusAuthUiEvent) {
+        // A late gesture must not cancel a newer operation before the repository can reject it.
+        if (event is CampusAuthUiEvent.SubmitSliderCaptcha || event == CampusAuthUiEvent.RefreshSliderCaptcha) {
+            val slider = repository.authUiState.value as? CampusAuthUiState.SliderCaptchaRequired ?: return
+            if (slider.isVerifying || (event is CampusAuthUiEvent.SubmitSliderCaptcha &&
+                (slider.challengeId != event.challengeId || event.moveLength !in 0..278))) return
+        }
         // Serialize preference writes in dispatch order without cancelling an in-flight restore.
         val previous = operation
         val write = event is CampusAuthUiEvent.SetAutoLoginEnabled || event == CampusAuthUiEvent.ClearSavedAutoLoginCredentials ||
+            event is CampusAuthUiEvent.ConfirmPendingAutoLoginSave || event is CampusAuthUiEvent.DiscardPendingAutoLoginSave ||
             event == CampusAuthUiEvent.DismissAutoLoginPrompt || event is CampusAuthUiEvent.SaveAutoLoginCredentials
         if (!write && !settingsWrite) previous?.cancel()
-        settingsWrite = write
+        // Cancellation interrupts verification, but a subsequent gesture must never undo cleanup.
+        settingsWrite = write || event == CampusAuthUiEvent.CancelSliderCaptcha
         // Register before dispatch: dismissal can race a queued login or the first conflict emission.
         val slot = when (event) {
             CampusAuthUiEvent.RetryAfterVpnConflict, CampusAuthUiEvent.IgnoreVpnConflictAndRetry -> retry
-            is CampusAuthUiEvent.SubmitLogin, is CampusAuthUiEvent.OpenWebLogin, CampusAuthUiEvent.TriggerAutoLogin -> LoginRetry(event)
+            is CampusAuthUiEvent.SubmitLogin, is CampusAuthUiEvent.SubmitSliderCaptcha, CampusAuthUiEvent.RefreshSliderCaptcha,
+            is CampusAuthUiEvent.OpenWebLogin, CampusAuthUiEvent.TriggerAutoLogin -> LoginRetry(event)
             else -> LoginRetry()
         }
         retry = slot
-        operation = viewModelScope.launch(Dispatchers.Default) {
+        operation = viewModelScope.launch(Dispatchers.Default + slot.lifetime) {
             previous?.join()
             preview.value = null
             when (event) {
@@ -113,11 +153,16 @@ class CampusAuthViewModel(private val repository: CampusAuthRepository) : ViewMo
                     if (event.triggerLoginIfNeeded && repository.authUiState.value is CampusAuthUiState.VpnConflict)
                         slot.event = CampusAuthUiEvent.TriggerAutoLogin
                 }
+                is CampusAuthUiEvent.ConfirmPendingAutoLoginSave ->
+                    repository.confirmPendingAutoLoginSave(event.promptId, event.enableAutoLogin)
+                is CampusAuthUiEvent.DiscardPendingAutoLoginSave -> repository.discardPendingAutoLoginSave(event.promptId)
                 is CampusAuthUiEvent.SetAutoLoginEnabled -> repository.setAutoLoginEnabled(event.enabled)
                 CampusAuthUiEvent.ClearSavedAutoLoginCredentials -> repository.clearSavedAutoLoginCredentials()
                 CampusAuthUiEvent.DismissAutoLoginPrompt -> repository.dismissAutoLoginPrompt()
                 CampusAuthUiEvent.TriggerAutoLogin,
+                is CampusAuthUiEvent.SubmitSliderCaptcha, CampusAuthUiEvent.RefreshSliderCaptcha,
                 is CampusAuthUiEvent.SubmitLogin, is CampusAuthUiEvent.OpenWebLogin -> login(event, false, slot)
+                CampusAuthUiEvent.CancelSliderCaptcha -> repository.cancelSliderCaptcha()
                 is CampusAuthUiEvent.CompleteWebLogin -> repository.completeWebLogin(event.studentId, event.rememberAccount,
                     event.viaWebVpn, event.landingUrl, event.cookies)
                 CampusAuthUiEvent.CancelWebLogin -> repository.cancelWebLogin()
@@ -141,15 +186,26 @@ class CampusAuthViewModel(private val repository: CampusAuthRepository) : ViewMo
             when (event) {
                 CampusAuthUiEvent.TriggerAutoLogin -> repository.triggerAutoLogin(ignore)
                 is CampusAuthUiEvent.SubmitLogin -> repository.login(event.studentId, event.password, event.rememberAccount, event.captchaCode, ignore)
+                is CampusAuthUiEvent.SubmitSliderCaptcha -> repository.submitSliderCaptcha(event.challengeId, event.moveLength, ignore)
+                CampusAuthUiEvent.RefreshSliderCaptcha -> repository.refreshSliderCaptcha(ignore)
                 is CampusAuthUiEvent.OpenWebLogin -> repository.openWebLogin(event.studentId, event.rememberAccount, ignore)
                 else -> error("Unexpected login intent")
             }
         } finally {
+            if (slot.lifetime.dismissed) withContext(NonCancellable) { repository.cancelSliderCaptcha() }
             if (repository.authUiState.value !is CampusAuthUiState.VpnConflict) slot.event = null
         }
     }
     suspend fun loadCaptchaImage(): ByteArray? = repository.loadCaptchaImage()
-    override fun onCleared() { retry.event = null }
+    suspend fun loadSliderCaptchaImages(): CampusSliderCaptchaImages? = repository.loadSliderCaptchaImages()
+    override fun onCleared() {
+        retry.lifetime.dismissed = true
+        retry.event = null
+        if (repository.authUiState.value is CampusAuthUiState.SliderCaptchaRequired ||
+            repository.authUiState.value is CampusAuthUiState.VpnConflict) {
+            CoroutineScope(Dispatchers.Default).launch { repository.cancelSliderCaptcha() }
+        }
+    }
     private fun preset(preset: CampusAuthPreset, mode: CampusNetworkMode): CampusAuthUiState = when (preset) {
         CampusAuthPreset.SIGNED_OUT -> CampusAuthUiState.SignedOut("", mode, null)
         CampusAuthPreset.SIGNING_IN -> CampusAuthUiState.SigningIn("示例学号", mode)

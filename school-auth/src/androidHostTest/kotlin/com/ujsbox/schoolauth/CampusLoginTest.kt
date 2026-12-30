@@ -42,11 +42,11 @@ class CampusLoginTest {
             for (mode in CampusNetworkMode.entries) assertTrue(f.http.get(login, mode, false).requiresLogin)
         }
     }
-    @Test fun sliderFallsBackToWebWhenAutomaticSolveUnavailable(): Unit = runBlocking {
+    @Test fun interactiveSliderFallsBackToWebWhenImagesAreUnavailable(): Unit = runBlocking {
         val html = """<input type="hidden" id="isSliderCaptcha" value="true"/>"""
         assertFalse(CasLoginFormParser.parse(html)!!.captchaRequired)
         Fixture { req -> assertEquals(HttpMethod.Get, req.method); respond(html) }.use { f ->
-            f.repo.sliderCaptchaSolver = CampusSliderChallengeSolver { _, _ -> null }
+            f.repo.sliderCaptchaSolver = CampusSliderChallengeSolver { _, _ -> error("Manual login must wait for a gesture") }
             f.repo.login("fixture", "example", false, null)
             val handoff = assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value)
             assertEquals(url, handoff.loginUrl); assertFalse(handoff.viaWebVpn)
@@ -227,17 +227,48 @@ class CampusLoginTest {
     }
 
     @Test fun webVpnSliderFallsBackAtGatewayWithoutPostingPassword() = runBlocking {
+        val gatewayCas = WrdWebVpnUrlRewriter().rewrite("$url?service=" + gatewayEntry.encodeURLParameter())
         Fixture { req ->
             assertEquals(HttpMethod.Get, req.method)
-            assertEquals(WrdWebVpnUrlRewriter().rewrite(url), req.url.toString())
-            respond("""<input type="hidden" id="isSliderCaptcha" value="true"/>""")
+            when (req.url.toString()) {
+                gatewayEntry -> respondRedirect(gatewayCas)
+                gatewayCas -> respond(form + """<input type="hidden" id="isSliderCaptcha" value="true"/>""")
+                WrdWebVpnUrlRewriter().rewrite("https://pass.ujs.edu.cn/cas/sliderCaptcha.do") ->
+                    respond("unavailable", HttpStatusCode.ServiceUnavailable)
+                else -> error("Unexpected request during browser handoff")
+            }
         }.use { f ->
             f.repo.setNetworkMode(CampusNetworkMode.WEBVPN)
-            f.repo.sliderCaptchaSolver = CampusSliderChallengeSolver { _, _ -> null }
             f.repo.login("fixture", "example", false, null)
             val page = assertIs<CampusAuthUiState.WebLoginRequired>(f.repo.authUiState.value)
             assertTrue(page.viaWebVpn)
             assertEquals(gatewayEntry, page.loginUrl)
+            assertNull(f.repo.autoLoginStatus.value.pendingCredentialSave)
+        }
+    }
+
+    @Test fun passwordPreflightRejectsUnexpectedDirectAndGatewayServicesWithoutPosting() = runBlocking {
+        val wrd = WrdWebVpnUrlRewriter()
+        val gatewayService = gatewayEntry.encodeURLParameter()
+        for ((entry, target) in listOf(
+            url to "$url?service=$gatewayService",
+            gatewayEntry to wrd.rewrite(url),
+            gatewayEntry to wrd.rewrite("$url?service=" + service.encodeURLParameter()),
+            gatewayEntry to wrd.rewrite("$url?service=$gatewayService&service=$gatewayService"),
+        )) {
+            Fixture { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                when (req.url.toString()) {
+                    entry -> respondRedirect(target)
+                    target -> respond(form)
+                    else -> error("Unexpected preflight route")
+                }
+            }.use { f ->
+                f.repo.setNetworkMode(if (entry == url) CampusNetworkMode.CAMPUS_DIRECT else CampusNetworkMode.WEBVPN)
+                f.repo.login("fixture", "example", false, null)
+                assertIs<DomainError.ParseFailure>(assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error)
+                assertNull(f.repo.autoLoginStatus.value.pendingCredentialSave)
+            }
         }
     }
 
@@ -734,19 +765,29 @@ class CampusLoginTest {
         }
     }
     @Test fun humanCaptchaUsesSameFormAndCookiesOverWebVpn() = runBlocking {
+        val gatewayCas = WrdWebVpnUrlRewriter().rewrite("$url?service=" + gatewayEntry.encodeURLParameter())
         val methods = mutableListOf<HttpMethod>()
         Fixture { req ->
             assertEquals("webvpn.ujs.edu.cn", req.url.host)
             methods += req.method
             when {
+                req.url.toString() == gatewayEntry -> respondRedirect(gatewayCas)
                 req.url.encodedPath.endsWith("/picture") -> {
                     assertTrue(req.headers[HttpHeaders.Cookie].orEmpty().contains("challenge=fixture"))
                     respond(byteArrayOf(1, 2, 3), headers = headersOf(HttpHeaders.ContentType, "image/png"))
                 }
-                req.method == HttpMethod.Get -> respond(form + "<img id='captchaImg' src='picture'>", headers = headersOf(HttpHeaders.SetCookie, "challenge=fixture; Path=/; Secure"))
+                req.url.toString() != gatewayCas -> {
+                    assertEquals(HttpMethod.Get, req.method)
+                    assertEquals(service, req.url.parameters["service"])
+                    assertContains(req.headers[HttpHeaders.Cookie].orEmpty(), "gateway=fixture")
+                    respond("登录成功")
+                }
+                req.method == HttpMethod.Get -> respond(form + "<img id='captchaImg' src='picture'>",
+                    headers = headersOf(HttpHeaders.SetCookie, "challenge=fixture; Path=/; Secure"))
                 else -> {
+                    assertContains(req.headers[HttpHeaders.Cookie].orEmpty(), "challenge=fixture")
                     assertEquals("human-input", parseQueryString(req.body.toByteArray().decodeToString())["captchaResponse"])
-                    respond("登录成功", headers = headersOf(HttpHeaders.SetCookie, "CASTGC=fixture; Path=/; Secure"))
+                    respond("portal", headers = headersOf(HttpHeaders.SetCookie, "gateway=fixture; Path=/; Secure"))
                 }
             }
         }.use { f ->
@@ -754,13 +795,47 @@ class CampusLoginTest {
             f.repo.login("fixture", "example", false, null)
             val challenge = assertIs<CampusAuthUiState.CaptchaRequired>(f.repo.authUiState.value)
             assertTrue(challenge.captchaImageUrl!!.endsWith("/cas/picture"))
-            assertEquals(listOf(HttpMethod.Get), methods)
+            assertNull(f.repo.autoLoginStatus.value.pendingCredentialSave)
+            assertEquals(listOf(HttpMethod.Get, HttpMethod.Get), methods)
             assertContentEquals(byteArrayOf(1, 2, 3), f.repo.loadCaptchaImage())
             f.repo.login("fixture", "example", false, "human-input")
             assertIs<CampusAuthUiState.Authenticated>(f.repo.authUiState.value)
-            assertEquals(listOf(HttpMethod.Get, HttpMethod.Get, HttpMethod.Post), methods)
+            assertNotNull(f.repo.autoLoginStatus.value.pendingCredentialSave)
+            assertEquals(listOf(HttpMethod.Get, HttpMethod.Get, HttpMethod.Get, HttpMethod.Post, HttpMethod.Get), methods)
+            f.repo.signOut()
         }
     }
+    @Test fun renewedGatewayCaptchaCannotChangeTheCasService() = runBlocking {
+        val wrd = WrdWebVpnUrlRewriter()
+        val login = wrd.rewrite("$url?service=" + gatewayEntry.encodeURLParameter())
+        val changed = wrd.rewrite("$url?service=" + service.encodeURLParameter())
+        val imageForm = form + "<img id='captchaImg' src='picture'>"
+        var posts = 0
+        Fixture { req ->
+            when (req.url.toString()) {
+                gatewayEntry -> respondRedirect(login)
+                login -> if (req.method == HttpMethod.Get) respond(imageForm) else {
+                    posts++
+                    respondRedirect(changed)
+                }
+                changed -> {
+                    assertEquals(HttpMethod.Get, req.method)
+                    respond(imageForm)
+                }
+                else -> error("Unexpected request after a replaced challenge")
+            }
+        }.use { f ->
+            f.repo.setNetworkMode(CampusNetworkMode.WEBVPN)
+            f.repo.login("fixture", "example", false, null)
+            assertIs<CampusAuthUiState.CaptchaRequired>(f.repo.authUiState.value)
+            f.repo.login("fixture", "example", false, "human-input")
+            assertIs<DomainError.ParseFailure>(assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error)
+            assertNull(f.repo.autoLoginStatus.value.pendingCredentialSave)
+            assertNull(f.repo.loadCaptchaImage())
+            assertEquals(1, posts)
+        }
+    }
+
     @Test fun captchaCheckResponseStopsBeforePosting() = runBlocking {
         val paths = mutableListOf<String>()
         Fixture { req ->

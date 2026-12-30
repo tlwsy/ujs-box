@@ -226,6 +226,7 @@ private fun authBadgeText(state: CampusAuthUiState, autoLogin: CampusAutoLoginSt
         is CampusAuthUiState.SignedOut -> if (autoLogin.hasLoggedInBefore) "重连" else "登录"
         is CampusAuthUiState.SigningIn -> if (autoLogin.hasLoggedInBefore) "重连中" else "登录中"
         is CampusAuthUiState.CaptchaRequired -> "验证"
+        is CampusAuthUiState.SliderCaptchaRequired -> "验证"
         is CampusAuthUiState.WebLoginRequired -> "验证"
         is CampusAuthUiState.Authenticated -> "验证中"
         is CampusAuthUiState.VpnConflict -> "冲突"

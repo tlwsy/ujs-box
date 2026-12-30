@@ -220,7 +220,7 @@ struct RootTabView: View {
         .onChange(of: CampusAutoLoginPresentation.interactiveChallengeKey(from: dashboard.authState)) { _, nextKey in
             handleInteractiveChallengeAutoOpen(challengeKey: nextKey)
         }
-        .onChange(of: shouldShowRootAutoLoginPrompt) { _, showingPrompt in
+        .onChange(of: rootAutoLoginModal != nil) { _, showingPrompt in
             if !showingPrompt {
                 handleInteractiveChallengeAutoOpen(
                     challengeKey: CampusAutoLoginPresentation.interactiveChallengeKey(from: dashboard.authState)
@@ -236,35 +236,56 @@ struct RootTabView: View {
             CampusAuthSheetView(promptDismissedForSession: $promptDismissedForSession)
                 .environment(session)
         }
-        .sheet(isPresented: Binding(
-            get: { shouldShowRootAutoLoginPrompt },
+        .sheet(item: Binding(
+            get: { rootAutoLoginModal },
             set: { _ in }
-        )) {
-            let isAuth: Bool = {
-                guard let state = dashboard.authState else { return false }
-                if case .authenticated = onEnum(of: state) { return true }
-                return false
-            }()
-            CampusAutoLoginPromptSheet(
-                prefillStudentId: CampusAutoLoginPresentation.prefillStudentId(from: dashboard.authState),
-                isAuthenticated: isAuth,
-                isBusy: dashboard.autoLogin.isAutoLoggingIn,
-                authError: CampusAutoLoginPresentation.authError(from: dashboard.authState),
-                onSaveCredentials: { studentId, password, enableAutoLogin, triggerLoginIfNeeded in
-                    session.campusAuthViewModel.onEvent(
-                        event: CampusAuthUiEventSaveAutoLoginCredentials(
-                            studentId: studentId,
-                            password: password,
-                            enableAutoLogin: enableAutoLogin,
-                            triggerLoginIfNeeded: triggerLoginIfNeeded
+        )) { modal in
+            switch modal {
+            case .pendingSave(let item):
+                CampusPendingCredentialSaveSheet(
+                    item: item,
+                    isBusy: dashboard.autoLogin.isAutoLoggingIn,
+                    onConfirm: { promptId, enableAutoLogin in
+                        session.campusAuthViewModel.onEvent(
+                            event: CampusAuthUiEventConfirmPendingAutoLoginSave(
+                                promptId: promptId,
+                                enableAutoLogin: enableAutoLogin
+                            )
                         )
-                    )
-                },
-                onDismissPrompt: {
-                    promptDismissedForSession = true
-                    session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDismissAutoLoginPrompt.shared)
-                }
-            )
+                    },
+                    onDiscard: { promptId in
+                        session.campusAuthViewModel.onEvent(
+                            event: CampusAuthUiEventDiscardPendingAutoLoginSave(promptId: promptId)
+                        )
+                    }
+                )
+            case .manualSetup:
+                let isAuth: Bool = {
+                    guard let state = dashboard.authState else { return false }
+                    if case .authenticated = onEnum(of: state) { return true }
+                    return false
+                }()
+                CampusAutoLoginPromptSheet(
+                    prefillStudentId: CampusAutoLoginPresentation.prefillStudentId(from: dashboard.authState),
+                    isAuthenticated: isAuth,
+                    isBusy: dashboard.autoLogin.isAutoLoggingIn,
+                    authError: CampusAutoLoginPresentation.authError(from: dashboard.authState),
+                    onSaveCredentials: { studentId, password, enableAutoLogin, triggerLoginIfNeeded in
+                        session.campusAuthViewModel.onEvent(
+                            event: CampusAuthUiEventSaveAutoLoginCredentials(
+                                studentId: studentId,
+                                password: password,
+                                enableAutoLogin: enableAutoLogin,
+                                triggerLoginIfNeeded: triggerLoginIfNeeded
+                            )
+                        )
+                    },
+                    onDismissPrompt: {
+                        promptDismissedForSession = true
+                        session.campusAuthViewModel.onEvent(event: CampusAuthUiEventDismissAutoLoginPrompt.shared)
+                    }
+                )
+            }
         }
         .sheet(item: Binding(
             get: { inspectedCrash.map(CrashReportSheetItem.init) },
@@ -362,18 +383,20 @@ struct RootTabView: View {
         dashboard.setCampusScope(scope, offline: offlineAccess)
     }
 
-    private var shouldShowRootAutoLoginPrompt: Bool {
-        !showAuthSheet &&
-            !showDiagnosticsSheet &&
-            !session.showUnifiedScanner &&
-            scanPresentation == nil &&
-            alertCrash == nil &&
-            inspectedCrash == nil &&
-            !promptDismissedForSession &&
-            CampusAutoLoginPresentation.shouldPresentPrompt(
-                authState: dashboard.authState,
-                autoLogin: dashboard.autoLogin
-            )
+    private var rootAutoLoginModal: CampusAutoLoginModal? {
+        guard !showAuthSheet,
+              !showDiagnosticsSheet,
+              !session.showUnifiedScanner,
+              scanPresentation == nil,
+              alertCrash == nil,
+              inspectedCrash == nil else {
+            return nil
+        }
+        return CampusAutoLoginPresentation.activeModal(
+            authState: dashboard.authState,
+            autoLogin: dashboard.autoLogin,
+            promptDismissedForSession: promptDismissedForSession
+        )
     }
 
     private func triggerAutoLoginOrOpenChallenge() {
@@ -391,7 +414,7 @@ struct RootTabView: View {
             lastAutoOpenedChallengeKey = nil
             return
         }
-        guard !shouldShowRootAutoLoginPrompt, challengeKey != lastAutoOpenedChallengeKey else { return }
+        guard rootAutoLoginModal == nil, challengeKey != lastAutoOpenedChallengeKey else { return }
         lastAutoOpenedChallengeKey = challengeKey
         showAuthSheet = true
     }

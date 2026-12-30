@@ -41,7 +41,8 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     private val privateScope = MutableStateFlow<String?>(null)
     private val hydration = Mutex()
     private val scopesReady = MutableStateFlow(false)
-    private val auto = CampusAutoLoginStore(storage)
+    private val auto = CampusAutoLoginStore(storage, mutex)
+    private val slider = CampusManualSlider(http, mode, ui, ::endSliderSession)
     internal var sliderCaptchaSolver: CampusSliderChallengeSolver = CampusSliderCaptchaSolver(http)
 
     private suspend fun hydrateScopes() = hydration.withLock {
@@ -100,6 +101,13 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         if (hadFailure) clearAutoFailureNotice()
         if (triggerLoginIfNeeded && session.value != CampusAuthSessionState.Authenticated) autoLogin(interactive = true)
     }
+    override suspend fun confirmPendingAutoLoginSave(promptId: String, enableAutoLogin: Boolean) = action {
+        if (session.value == CampusAuthSessionState.Authenticated) auto.confirmPending(promptId, enableAutoLogin)
+        else auto.clearPending()
+    }
+    override suspend fun discardPendingAutoLoginSave(promptId: String) = action {
+        auto.discardPending(promptId)
+    }
     override suspend fun setAutoLoginEnabled(enabled: Boolean) = action {
         withContext(NonCancellable) { auto.setEnabled(enabled) }
     }
@@ -114,7 +122,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
                 CAMPUS_SESSION_EXPIRED_NOTICE.takeIf { autoLoginStatus.value.sessionKickedOut })
     }
     override suspend fun dismissAutoLoginPrompt() = action {
-        withContext(NonCancellable) { auto.dismiss() }
+        if (autoLoginStatus.value.pendingCredentialSave == null) withContext(NonCancellable) { auto.dismiss() }
     }
     override suspend fun triggerAutoLogin(ignoreVpnConflict: Boolean) = action {
         if (session.value != CampusAuthSessionState.Authenticated) autoLogin(interactive = true, ignoreVpnConflict)
@@ -122,6 +130,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
 
     // Never replay a credential submission across routes. AUTO may switch during the GET preflight only.
     private suspend fun autoLogin(interactive: Boolean, ignore: Boolean = false) {
+        if (slider.clear()) ui.value = CampusAuthUiState.SignedOut(savedStudentId(), mode.value, null)
         val status = autoLoginStatus.value
         if (!interactive && (!status.autoLoginEnabled || status.isAutoLoginPaused)) return
         val saved = auto.credentials() ?: throw CampusFailure(DomainError.AuthExpired("请先保存自动登录凭据"))
@@ -191,7 +200,9 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     // A second selection can cancel validation after the first has already published its mode.
     private var interruptedModeCheck = false
     override suspend fun setNetworkMode(mode: CampusNetworkMode) = action {
-        if (this@DefaultCampusAuthRepository.mode.value == mode && !interruptedModeCheck) return@action
+        val hadSlider = slider.clear()
+        if (this@DefaultCampusAuthRepository.mode.value == mode && !interruptedModeCheck && !hadSlider) return@action
+        auto.clearPending()
         this@DefaultCampusAuthRepository.mode.value = mode
         try {
             restoreLocked()
@@ -201,6 +212,8 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         }
     }
     override suspend fun login(studentId: String, password: String, rememberAccount: Boolean, captchaCode: String?, ignoreVpnConflict: Boolean) = action {
+        slider.clear()
+        auto.clearPending(hideSetup = true)
         val id = studentId.trim()
         if (id.isEmpty() || password.isEmpty()) throw CampusFailure(DomainError.AuthExpired("请输入学号和密码"))
         ui.value = CampusAuthUiState.SigningIn(id, mode.value)
@@ -209,65 +222,99 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         val result = if (pending == null) newLogin(rememberAccount) {
             passwordLogin(id, password, null, null, ignoreVpnConflict)
         } else passwordLogin(id, password, pending, captchaCode, ignoreVpnConflict)
-        if (result.form != null) {
-            showChallenge(id, result.page, result.form)
-            return@action
-        }
-        if (rememberAccount) storage.write(ns, "savedStudentId", id) else storage.delete(ns, "savedStudentId")
-        if (autoLoginStatus.value.hasSavedCredentials && auto.credentials()?.id != id) auto.clear()
-        auto.resetFailure()
-        authenticated(id, route(result.page), passwordVerified = true)
+        finishManualLogin(SavedCampusLogin(id, password), rememberAccount, result, ignoreVpnConflict)
     }
 
-    private class LoginResult(val page: CampusResponse, val form: CasLoginForm?)
+    private suspend fun finishManualLogin(login: SavedCampusLogin, rememberAccount: Boolean, result: LoginResult, ignore: Boolean) {
+        val id = login.id
+        if (result.form != null) {
+            if (result.form.sliderCaptchaRequired) {
+                val retry = result.renewed || captchaFailure.containsMatchIn(result.form.errorMessage.orEmpty())
+                slider.start(login, rememberAccount, result.page, result.form, ignore,
+                    message = if (retry) "验证码校验未通过，请重新拖动滑块" else "请拖动滑块完成验证")
+            } else showChallenge(id, result.page, result.form)
+            return
+        }
+        if (rememberAccount) storage.write(ns, "savedStudentId", id) else storage.delete(ns, "savedStudentId")
+        val saved = auto.credentials()
+        val offer = login.takeUnless { saved?.id == id && saved.password == login.password }
+        // Preserve the account-switch boundary. Never silently retry a superseded password.
+        if (autoLoginStatus.value.hasSavedCredentials && saved?.id != id) auto.clear()
+        else if (offer != null && autoLoginStatus.value.autoLoginEnabled) auto.setEnabled(false)
+        auto.resetFailure()
+        authenticated(id, route(result.page), passwordVerified = true, offer = offer, isUpdate = saved != null)
+    }
+
+    private class LoginResult(val page: CampusResponse, val form: CasLoginForm?, val renewed: Boolean = false)
+
+    // A renewed image challenge may contain a different CAS target. Validate every form
+    // against the actual preflight route, including continuations after a rejected code.
+    private fun passwordTarget(page: CampusResponse): String {
+        val cas = http.casPage(page)
+        if (page.viaWebVpn) {
+            if (page.requestUrl != WEBVPN_LOGIN_URL ||
+                Url(cas).parameters.getAll("service")?.singleOrNull() != WEBVPN_LOGIN_URL) protocolFailure()
+        } else if (cas != loginUrl) protocolFailure()
+        return cas
+    }
+
     private suspend fun passwordLogin(id: String, password: String, pending: Challenge?, captchaCode: String?,
         ignoreVpnConflict: Boolean, automatic: Boolean = false): LoginResult {
-        val page: CampusResponse
+        val page = pending?.page ?: http.probeWebLogin(loginUrl, mode.value, ignoreVpnConflict, WebLoginProbe.PREFLIGHT)
+        passwordTarget(page)
         val form: CasLoginForm
         var sliderSign: String? = null
         if (pending == null) {
-            page = if (automatic) http.probeWebLogin(loginUrl, mode.value, ignoreVpnConflict, WebLoginProbe.PREFLIGHT)
-                else http.get(loginUrl, mode.value, ignoreVpnConflict)
-            val cas = http.casPage(page)
-            if (automatic) {
-                if (page.viaWebVpn) {
-                    if (Url(cas).parameters.getAll("service")?.singleOrNull() != WEBVPN_LOGIN_URL) protocolFailure()
-                } else if (cas != loginUrl) protocolFailure()
-            }
             rejectRisk(page)
             page.checked()
             form = CasLoginFormParser.parse(page.body) ?: protocolFailure()
             val needs = form.sliderCaptchaRequired || form.captchaRequired || needsCaptcha(page, id, ignoreVpnConflict)
             if (needs) {
-                if (!form.sliderCaptchaRequired) return LoginResult(page, form)
+                if (!automatic || !form.sliderCaptchaRequired) return LoginResult(page, form)
                 sliderSign = sliderCaptchaSolver.solve(page, ignoreVpnConflict)
                 if (sliderSign == null) return LoginResult(page, form)
             }
-        } else { page = pending.page; form = pending.form }
+        } else form = pending.form
+        return submitPassword(id, password, page, form, captchaCode.takeIf { pending != null }, sliderSign,
+            ignoreVpnConflict, automatic)
+    }
+
+    private suspend fun submitPassword(id: String, password: String, page: CampusResponse, form: CasLoginForm,
+        captchaCode: String?, sliderSign: String?, ignoreVpnConflict: Boolean, automatic: Boolean): LoginResult {
+        val original = passwordTarget(page)
         val route = route(page)
-        val original = http.casPage(page)
-        if (form.pwdEncryptSalt.encodeToByteArray().size != 16 || automatic && form.execution.isBlank()) protocolFailure()
+        if (form.pwdEncryptSalt.encodeToByteArray().size != 16 || form.execution.isBlank()) protocolFailure()
+        if (form.sliderCaptchaRequired && sliderSign.isNullOrBlank()) protocolFailure()
         val params = buildMap {
             put("username", id); put("password", WiscomCasCrypto.encryptPassword(password, form.pwdEncryptSalt))
             put("lt", form.lt); put("dllt", form.dllt); put("cllt", form.cllt); put("execution", form.execution)
             put("_eventId", form.eventId); put("rmShown", form.rmShown)
             sliderSign?.let { put("sign", it) }
-            if (pending != null) put("captchaResponse", captchaCode!!)
+            captchaCode?.let { put("captchaResponse", it) }
         }
-        val gateway = page.viaWebVpn && page.requestUrl == WEBVPN_LOGIN_URL
+        val gateway = page.viaWebVpn
         if (automatic) auto.beforeSubmission()
         val result = if (gateway) http.submitGatewayCas(page, params, ignoreVpnConflict)
             else http.postForm(original, params, route, ignoreVpnConflict)
-        val message = CasLoginFormParser.errorMessage(result.body).orEmpty()
         val newForm = CasLoginFormParser.parse(result.body)
-        rejectRisk(result)
+        val message = if (newForm != null) newForm.errorMessage.orEmpty() else CasLoginFormParser.errorMessage(result.body).orEmpty()
+        rejectRisk(result, message)
         if (result.statusCode >= 500) result.checked()
+        // A fresh CAS challenge can carry HTTP 401. A slider flag alone is also present on
+        // wrong-password pages, so only an explicit captcha error overrides that status.
+        val rejectedCaptcha = captchaFailure.containsMatchIn(message)
+        val nextChallenge = result.statusCode in 200..299 && message.isEmpty() &&
+            (newForm?.sliderCaptchaRequired == true || newForm?.captchaRequired == true)
+        if (rejectedCaptcha || nextChallenge) {
+            if (result.statusCode != 401) result.checked()
+            val next = if (gateway) result.copy(requestUrl = WEBVPN_LOGIN_URL) else result
+            passwordTarget(next)
+            if (newForm == null || newForm.execution.isBlank() || newForm.pwdEncryptSalt.encodeToByteArray().size != 16)
+                protocolFailure()
+            return LoginResult(next, newForm, renewed = true)
+        }
         if (invalidPassword.containsMatchIn(message) || result.statusCode == 401)
             throw CasRejection(AutoLoginFailureReason.INVALID_CREDENTIALS)
-        if (newForm?.sliderCaptchaRequired == true || message.contains("验证码") || message.contains("captcha", true) || (newForm?.captchaRequired == true && message.isEmpty())) {
-            val next = if (gateway) result.copy(requestUrl = WEBVPN_LOGIN_URL) else result
-            return LoginResult(next.checked(), newForm ?: protocolFailure())
-        }
         if (message.isNotEmpty()) protocolFailure()
         if (newForm != null || result.requiresLogin) throw CasRejection(AutoLoginFailureReason.INVALID_CREDENTIALS)
         result.checked()
@@ -310,8 +357,10 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     }
 
     override suspend fun openWebLogin(studentId: String, rememberAccount: Boolean, ignoreVpnConflict: Boolean) = action("打开网页认证") {
+        val hadSlider = slider.clear()
+        auto.clearPending(hideSetup = true)
         // The user can choose a different account when switching from an image challenge.
-        val id = if (challenge != null) "" else studentId.trim()
+        val id = if (hadSlider || challenge != null) "" else studentId.trim()
         ui.value = CampusAuthUiState.SigningIn(id, mode.value)
         val page = newLogin(rememberAccount) {
             http.probeWebLogin(webLoginServiceUrl, mode.value, ignoreVpnConflict, WebLoginProbe.PREFLIGHT).checked().also {
@@ -339,6 +388,8 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
 
     override suspend fun completeWebLogin(studentId: String, rememberAccount: Boolean, viaWebVpn: Boolean,
         landingUrl: String, capturedCookies: List<SyncedWebCookie>, ignoreVpnConflict: Boolean) = action {
+        slider.clear()
+        auto.clearPending(hideSetup = true)
         val id = studentId.trim()
         ui.value = CampusAuthUiState.SigningIn(id, mode.value)
         var verified = false
@@ -368,6 +419,8 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     }
 
     override suspend fun cancelWebLogin() = action {
+        slider.clear()
+        auto.clearPending(hideSetup = true)
         if (session.value != CampusAuthSessionState.Authenticated && storage.read(ns, "sessionStudentId") == null) {
             challenge = null
             cookies.clear()
@@ -376,14 +429,15 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     }
 
     private companion object {
+        val captchaFailure = Regex("验证码|滑块|captcha", RegexOption.IGNORE_CASE)
         val invalidPassword = Regex("密码|口令|学号|用户名|password|invalid credentials|bad credentials|认证失败", RegexOption.IGNORE_CASE)
         val risk = Regex("锁|冻结|风控|风险|频繁|受限|次数过多|禁用|账号异常|账户异常|lock|too many|risk", RegexOption.IGNORE_CASE)
         const val ANONYMOUS_WEB_LABEL = "校内已认证账号"
         val cookieToken = Regex("""[!#$%&'*+.^_`|~0-9a-zA-Z-]+""")
         val cookieDomain = Regex("""(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*ujs\.edu\.cn""")
     }
-    private fun rejectRisk(page: CampusResponse) {
-        if (page.statusCode in listOf(403, 423, 429) || risk.containsMatchIn(CasLoginFormParser.errorMessage(page.body).orEmpty()))
+    private fun rejectRisk(page: CampusResponse, message: String = CasLoginFormParser.errorMessage(page.body).orEmpty()) {
+        if (page.statusCode in listOf(403, 423, 429) || risk.containsMatchIn(message))
             throw CasRejection(AutoLoginFailureReason.ACCOUNT_LOCKED)
     }
     private class CasRejection(val reason: AutoLoginFailureReason) : Exception("CAS rejected login") {
@@ -427,11 +481,41 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         action { challenge?.image?.let { bytes = http.captchaBytes(it) } }
         return bytes
     }
+    override suspend fun loadSliderCaptchaImages(): CampusSliderCaptchaImages? = mutex.withLock { slider.images() }
+
+    override suspend fun submitSliderCaptcha(challengeId: String, moveLength: Int, ignoreVpnConflict: Boolean) =
+        interactWithSlider(challengeId, moveLength, ignoreVpnConflict)
+
+    override suspend fun refreshSliderCaptcha(ignoreVpnConflict: Boolean) = interactWithSlider(null, null, ignoreVpnConflict)
+
+    private suspend fun interactWithSlider(challengeId: String?, moveLength: Int?, ignore: Boolean) = action {
+        slider.interact(challengeId, moveLength, ignore) { pending, sign ->
+            val result = cookies.withCookieTransaction(commitIf = { true }) {
+                submitPassword(pending.login.id, pending.login.password, pending.page, pending.form, null, sign,
+                    ignore, automatic = false)
+            }
+            slider.clear()
+            finishManualLogin(pending.login, pending.rememberAccount, result, ignore)
+        }
+    }
+
+    override suspend fun cancelSliderCaptcha() = action {
+        if (slider.clear() || ui.value is CampusAuthUiState.SliderCaptchaRequired) endSliderSession()
+    }
+
+    private suspend fun endSliderSession() {
+        slider.clear()
+        if (session.value != CampusAuthSessionState.Authenticated && storage.read(ns, "sessionStudentId") == null) {
+            cookies.clear()
+            ui.value = CampusAuthUiState.SignedOut(savedStudentId(), mode.value, null)
+        }
+    }
     private fun CampusResponse.checked() = apply {
         if (statusCode !in 200..299) throw CampusFailure(DomainError.HttpFailure(statusCode, "校内服务暂不可用"))
     }
     private suspend fun hasGrant(address: String) = cookies.get(Url(address)).any { it.name.equals("CASTGC", true) && it.value.isNotBlank() }
-    private suspend fun authenticated(id: String, route: CampusNetworkMode, passwordVerified: Boolean = false) {
+    private suspend fun authenticated(id: String, route: CampusNetworkMode, passwordVerified: Boolean = false,
+        offer: SavedCampusLogin? = null, isUpdate: Boolean = false) {
         val existingScope = scopeId.value
         val previousOwner = storage.read(ns, "lastScopeStudentId")
         val isDifferentConcreteAccount = previousOwner != null && previousOwner != ANONYMOUS_WEB_LABEL &&
@@ -454,11 +538,12 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         }
         if (passwordVerified) storage.write(ns, "sessionStudentId", id)
         scopeId.value = scope
-        auto.authenticated()
+        val remaining = monitor.verified(route)
+        currentCoroutineContext().ensureActive()
+        auto.authenticated(offer, isUpdate)
         verifiedSession.value = Verification(route)
         session.value = CampusAuthSessionState.Authenticated
         ui.value = CampusAuthUiState.Authenticated(id, mode.value)
-        val remaining = monitor.verified(route)
         val interval = remaining?.let { (it / 2).milliseconds.coerceIn(15.seconds, 30.minutes) } ?: 30.minutes
         nextRefresh = renewalClock.markNow() + interval
     }
@@ -520,6 +605,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
     override suspend fun restoreSession() {
         val previous = verifiedSession.value
         action("恢复认证") {
+            slider.clear()
             if (previous === verifiedSession.value) restoreLocked()
         }
     }
@@ -542,6 +628,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         }
     }
     private suspend fun restoreLocked(ignoreVpnConflict: Boolean = false, maintenance: Boolean = false) {
+        slider.clear()
         interruptedModeCheck = false
         challenge = null
         val id = storage.read(ns, "sessionStudentId")
@@ -587,6 +674,7 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
             }
         }
         val expired = autoLoginStatus.value.sessionKickedOut
+        auto.clearPending()
         diagnostics?.record("CampusAuth", if (expired) "校园认证已过期" else "校园认证未登录")
         if (!expired) {
             session.value = CampusAuthSessionState.SignedOut
@@ -633,6 +721,8 @@ class DefaultCampusAuthRepository(private val http: CampusHttpExecutor, private 
         return null
     }
     override suspend fun signOut() = action("退出认证") {
+        slider.clear()
+        auto.clearPending()
         // Only local revocation is indivisible. A refresh must never reopen a half-cleared login.
         currentCoroutineContext().ensureActive()
         withContext(NonCancellable) {

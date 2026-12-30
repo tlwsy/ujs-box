@@ -13,11 +13,14 @@ import io.ktor.http.*
 import java.io.IOException
 import kotlin.test.*
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TestTimeSource
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class CampusAutoLoginTest {
     private val ns = StorageNamespace.SCHOOL_AUTH
@@ -32,8 +35,9 @@ class CampusAutoLoginTest {
     private val wrd = WrdWebVpnUrlRewriter()
     private var vpnSignal = false
 
-    private inner class Fixture(handler: MockRequestHandler) : AutoCloseable {
-        val cookies = SecureCookiesStorage(storage, ns)
+    private inner class Fixture(backing: SecureStorage, handler: MockRequestHandler) : AutoCloseable {
+        constructor(handler: MockRequestHandler) : this(storage, handler)
+        val cookies = SecureCookiesStorage(backing, ns)
         private val client = HttpClient(MockEngine(handler)) {
             followRedirects = false
             install(HttpCookies) { storage = cookies }
@@ -42,7 +46,7 @@ class CampusAutoLoginTest {
             object : PlatformNetworkSignalProvider {
                 override fun currentSignal() = NetworkSignal(vpnSignal, false, false)
             }, VpnConflictProbe(), wrd, logs)
-        val repo = DefaultCampusAuthRepository(executor, cookies, storage, logs).also { it.renewalClock = clock }
+        val repo = DefaultCampusAuthRepository(executor, cookies, backing, logs).also { it.renewalClock = clock }
         val status get() = repo.autoLoginStatus.value
         suspend fun save(enable: Boolean = true, login: Boolean = false) =
             repo.saveAutoLoginCredentials(student, secret, enable, login)
@@ -87,9 +91,11 @@ class CampusAutoLoginTest {
             it.repo.restoreSession()
             assertEquals(CampusAutoLoginStatus(), it.status)
             it.repo.login(student, secret, false, null)
-            assertTrue(it.status.shouldPromptSetup)
+            assertFalse(it.status.shouldPromptSetup)
+            assertNotNull(it.status.pendingCredentialSave)
             assertFalse(it.status.hasSavedCredentials)
             it.save(login = true)
+            assertNull(it.status.pendingCredentialSave)
             assertTrue(it.status.autoLoginEnabled)
             assertFalse(it.status.shouldPromptSetup)
             assertFalse(student in it.status.savedStudentIdHint)
@@ -118,6 +124,235 @@ class CampusAutoLoginTest {
             assertNull(storage.read(ns, "autoLoginEnabled"))
             assertNull(storage.read(ns, "autoLoginPromptDismissed"))
         }
+    }
+
+    private val successfulLogin: MockRequestHandler = { request ->
+        if (request.method == HttpMethod.Post) respond("登录成功", headers = grant) else respond(form)
+    }
+
+    @Test fun captchaPromptsOnlyAfterVerificationAndViewModelSavesOnceWithoutResubmitting() = runBlocking {
+        var posts = 0
+        Fixture { request ->
+            if (request.method == HttpMethod.Get) respond(form + "<img id='captchaImg' src='picture'>")
+            else {
+                posts++
+                respond("登录成功", headers = grant)
+            }
+        }.use { f ->
+            val vm = CampusAuthViewModel(f.repo)
+            withTimeout(5_000) {
+                vm.onEvent(CampusAuthUiEvent.SubmitLogin(student, "unused-fixture", false, null))
+                vm.state.first { it is CampusAuthUiState.CaptchaRequired }
+                assertNull(f.status.pendingCredentialSave)
+                vm.onEvent(CampusAuthUiEvent.SubmitLogin(" $student ", secret, false, "code"))
+                val status = vm.autoLoginStatus.first { it.pendingCredentialSave != null }
+                val prompt = assertNotNull(status.pendingCredentialSave)
+                assertFalse(prompt.isUpdate || status.shouldPromptSetup || status.hasSavedCredentials)
+                assertEquals(studentHint(student), prompt.studentIdHint)
+                assertFalse(student in status.toString())
+                assertFalse(secret in status.toString() + f.repo.authUiState.value + logs.exportText())
+                assertNull(storage.read(ns, "autoLoginCredentials"))
+                vm.onEvent(CampusAuthUiEvent.ConfirmPendingAutoLoginSave(prompt.promptId, true))
+                vm.autoLoginStatus.first { it.autoLoginEnabled }
+                assertNull(f.status.pendingCredentialSave)
+                f.repo.confirmPendingAutoLoginSave(prompt.promptId, false)
+                assertTrue(f.status.autoLoginEnabled)
+                assertTrue(CampusAutoLoginStore(storage, Mutex()).credentials()?.password == secret)
+                assertEquals(1, posts)
+                assertEquals("", f.repo.savedStudentId())
+            }
+        }
+    }
+
+    @Test fun updatesCompareBothFieldsAndOldConfirmationsCannotSaveAnotherAccount() = runBlocking {
+        Fixture(successfulLogin).use { f ->
+            f.save()
+            f.repo.login(student, secret, false, null)
+            assertNull(f.status.pendingCredentialSave)
+            assertFalse(f.status.shouldPromptSetup)
+            assertTrue(f.status.autoLoginEnabled)
+            val generation = f.repo.privateCacheScope.value
+            f.repo.login(student, "$secret-new", false, null)
+            val first = assertNotNull(f.status.pendingCredentialSave)
+            assertTrue(first.isUpdate)
+            assertFalse(f.status.autoLoginEnabled)
+            assertTrue(CampusAutoLoginStore(storage, Mutex()).credentials()?.password == secret)
+            f.repo.login("other-fixture", secret, false, null)
+            val second = assertNotNull(f.status.pendingCredentialSave)
+            assertTrue(second.isUpdate)
+            assertNotEquals(first.promptId, second.promptId)
+            assertNotEquals(generation, f.repo.privateCacheScope.value)
+            assertEquals("other-fixture", storage.read(ns, "lastScopeStudentId"))
+            f.repo.confirmPendingAutoLoginSave(first.promptId, true)
+            f.repo.discardPendingAutoLoginSave(first.promptId)
+            assertEquals(second, f.status.pendingCredentialSave)
+            assertNull(storage.read(ns, "autoLoginCredentials"))
+            f.repo.confirmPendingAutoLoginSave(second.promptId, false)
+            assertTrue(f.status.hasSavedCredentials)
+            assertFalse(f.status.autoLoginEnabled || f.status.isAutoLoginPaused || f.status.shouldPromptSetup)
+            assertEquals("other-fixture", CampusAutoLoginStore(storage, Mutex()).credentials()?.id)
+        }
+    }
+
+    @Test fun decliningSaveDismissesSetupButDoesNotPreventFutureVerifiedOffers() = runBlocking {
+        Fixture(successfulLogin).use { f ->
+            f.repo.login(student, secret, false, null)
+            val id = assertNotNull(f.status.pendingCredentialSave).promptId
+            val vm = CampusAuthViewModel(f.repo)
+            vm.onEvent(CampusAuthUiEvent.DiscardPendingAutoLoginSave(id))
+            withTimeout(5_000) { f.repo.autoLoginStatus.first { it.pendingCredentialSave == null } }
+            f.repo.confirmPendingAutoLoginSave(id, true)
+            assertFalse(f.status.shouldPromptSetup || f.status.hasSavedCredentials)
+            assertEquals("true", storage.read(ns, "autoLoginPromptDismissed"))
+            assertNull(storage.read(ns, "autoLoginCredentials"))
+        }
+        Fixture(successfulLogin).use { f ->
+            assertFalse(f.repo.autoLoginStatus.first().shouldPromptSetup)
+            f.repo.login(student, secret, false, null)
+            val id = assertNotNull(f.status.pendingCredentialSave).promptId
+            f.repo.confirmPendingAutoLoginSave(id, true)
+            f.repo.login(student, "$secret-new", false, null)
+            f.repo.discardPendingAutoLoginSave(assertNotNull(f.status.pendingCredentialSave).promptId)
+            assertTrue(CampusAutoLoginStore(storage, Mutex()).credentials()?.password == secret)
+        }
+    }
+
+    @Test fun replacementFailureCancellationAndLogoutRevokeEveryPriorOffer() = runBlocking {
+        Fixture { request ->
+            when {
+                request.method == HttpMethod.Get -> respond(form)
+                parseQueryString(request.body.toByteArray().decodeToString())["username"] == student ->
+                    respond("登录成功", headers = grant)
+                else -> respond("<div id='msg'>密码错误 $secret</div>$form")
+            }
+        }.use { f ->
+            val transitions = listOf<suspend () -> Unit>(
+                { f.repo.login("rejected", secret, false, null) },
+                { f.repo.login("", "", false, null) },
+                { f.repo.openWebLogin("", false) },
+                { f.repo.completeWebLogin("", false, false, cas, emptyList()) },
+                { f.repo.cancelWebLogin() },
+                { f.repo.clearSavedAutoLoginCredentials() },
+                { f.repo.signOut() },
+            )
+            for (transition in transitions) {
+                f.repo.login(student, secret, false, null)
+                val id = assertNotNull(f.status.pendingCredentialSave).promptId
+                transition()
+                assertNull(f.status.pendingCredentialSave)
+                assertFalse(f.status.shouldPromptSetup)
+                assertFalse(secret in f.repo.authUiState.value.toString() + f.status + logs.exportText())
+                f.repo.confirmPendingAutoLoginSave(id, true)
+                assertNull(storage.read(ns, "autoLoginCredentials"))
+            }
+        }
+    }
+
+    @Test fun cancellingNativeLoginInFlightCannotRestoreThePreviousOffer() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        var posts = 0
+        Fixture { request ->
+            when {
+                request.method == HttpMethod.Get -> respond(form)
+                ++posts == 1 -> respond("登录成功", headers = grant)
+                else -> {
+                    entered.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+        }.use { f ->
+            f.repo.login(student, secret, false, null)
+            val id = assertNotNull(f.status.pendingCredentialSave).promptId
+            val attempt = launch { f.repo.login(student, "$secret-next", false, null) }
+            withTimeout(5_000) { entered.await() }
+            assertNull(f.status.pendingCredentialSave)
+            attempt.cancelAndJoin()
+            f.repo.confirmPendingAutoLoginSave(id, true)
+            assertNull(f.status.pendingCredentialSave)
+            assertFalse(f.status.shouldPromptSetup)
+            assertNull(storage.read(ns, "autoLoginCredentials"))
+        }
+    }
+
+    @Test fun manualSaveAndSessionExpiryInvalidateTheVisibleConfirmation() = runBlocking {
+        Fixture(successfulLogin).use { f ->
+            f.repo.login(student, secret, false, null)
+            val original = assertNotNull(f.status.pendingCredentialSave).promptId
+            f.repo.saveAutoLoginCredentials(student, "$secret-manual", false, false)
+            f.repo.confirmPendingAutoLoginSave(original, true)
+            assertTrue(CampusAutoLoginStore(storage, Mutex()).credentials()?.password == "$secret-manual")
+            assertFalse(f.status.autoLoginEnabled)
+            f.repo.login(student, secret, false, null)
+            val update = assertNotNull(f.status.pendingCredentialSave)
+            assertTrue(update.isUpdate)
+            f.repo.restoreSession()
+            assertEquals(CampusAuthSessionState.Expired, f.repo.state.value)
+            assertNull(f.status.pendingCredentialSave)
+            f.repo.confirmPendingAutoLoginSave(update.promptId, true)
+            assertFalse(f.status.autoLoginEnabled)
+            assertTrue(CampusAutoLoginStore(storage, Mutex()).credentials()?.password == "$secret-manual")
+        }
+    }
+
+    @Test fun verifiedBrowserLoginOnlyOffersManualSetupAndRotatesPrivateScope() = runBlocking {
+        Fixture { request ->
+            when {
+                request.method == HttpMethod.Post -> respond("登录成功", headers = grant)
+                request.headers[HttpHeaders.Cookie].orEmpty().contains("CASTGC=browser") -> respond("登录成功")
+                else -> respond(form)
+            }
+        }.use { f ->
+            f.repo.login(student, secret, false, null)
+            val id = assertNotNull(f.status.pendingCredentialSave).promptId
+            val generation = assertNotNull(f.repo.privateCacheScope.value)
+            f.repo.completeWebLogin("", false, false, cas,
+                listOf(SyncedWebCookie("CASTGC", "browser", "pass.ujs.edu.cn", "/cas", true, true)))
+            assertIs<CampusAuthUiState.Authenticated>(f.repo.authUiState.value)
+            assertTrue(f.status.shouldPromptSetup)
+            assertNull(f.status.pendingCredentialSave)
+            assertNotEquals(generation, f.repo.privateCacheScope.value)
+            assertNull(storage.read(ns, "passwordPrivateScope"))
+            assertEquals(student, storage.read(ns, "lastScopeStudentId"))
+            assertNotEquals(student, storage.read(ns, "sessionStudentId"))
+            f.repo.confirmPendingAutoLoginSave(id, true)
+            assertNull(storage.read(ns, "autoLoginCredentials"))
+        }
+    }
+
+    @Test fun failedSecureWritesConsumeTheOfferAndNeverEchoStorageErrors() = runBlocking {
+        for (keyToFail in listOf("autoLoginCredentials", "autoLoginPromptDismissed")) {
+            val flaky = object : SecureStorage by storage {
+                override suspend fun write(namespace: StorageNamespace, key: String, value: String) {
+                    if (key == keyToFail) throw IOException("fixture $secret $value")
+                    storage.write(namespace, key, value)
+                }
+            }
+            Fixture(flaky, successfulLogin).use { f ->
+                f.repo.login(student, secret, false, null)
+                val id = assertNotNull(f.status.pendingCredentialSave).promptId
+                if (keyToFail == "autoLoginCredentials") f.repo.confirmPendingAutoLoginSave(id, true)
+                else f.repo.discardPendingAutoLoginSave(id)
+                assertNull(f.status.pendingCredentialSave)
+                assertFalse(f.status.shouldPromptSetup || f.status.autoLoginEnabled)
+                assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value)
+                assertFalse(secret in f.repo.authUiState.value.toString() + f.status + logs.exportText())
+                f.repo.confirmPendingAutoLoginSave(id, true)
+                assertNull(storage.read(ns, "autoLoginCredentials"))
+            }
+            Fixture(successfulLogin).use { f -> assertTrue(f.repo.autoLoginStatus.first().shouldPromptSetup) }
+        }
+    }
+
+    @Test fun unconfirmedOfferExpiresEvenWithoutFurtherUserActions() = runBlocking {
+        val lock = Mutex()
+        val store = CampusAutoLoginStore(storage, lock, 50.milliseconds)
+        val id = lock.withLock {
+            store.authenticated(SavedCampusLogin(student, secret))
+            assertNotNull(store.status.value.pendingCredentialSave).promptId
+        }
+        withTimeout(5_000) { store.status.first { it.pendingCredentialSave == null } }
+        lock.withLock { store.confirmPending(id, true) }
+        assertNull(storage.read(ns, "autoLoginCredentials"))
     }
 
     @Test fun directRestorationMaintenanceAndFeatureRevalidationPreserveSameOwner() = runBlocking {
@@ -234,6 +469,41 @@ class CampusAutoLoginTest {
         }
     }
 
+    @Test fun renewedChallengesDoNotPauseSavedLoginButCredentialsAndLockoutStillDo() = runBlocking {
+        val imageForm = form + "<img id='captchaImg' src='picture'>"
+        suspend fun checkResponse(status: HttpStatusCode, message: String, renewed: String, expected: AutoLoginFailureReason) {
+            var posts = 0
+            Fixture { request ->
+                if (request.method == HttpMethod.Get) respond(form)
+                else {
+                    posts++
+                    respond(renewed + "<span class='auth_error'>$message</span>", status)
+                }
+            }.use { f ->
+                f.save(login = true)
+                assertEquals(1, posts)
+                assertEquals(expected, f.status.lastFailure?.reason, "$status $message")
+                val pause = expected == AutoLoginFailureReason.INVALID_CREDENTIALS || expected == AutoLoginFailureReason.ACCOUNT_LOCKED
+                assertEquals(pause, f.status.isAutoLoginPaused)
+                assertEquals(expected.name.takeIf { pause }, storage.read(ns, "autoLoginPaused"))
+                assertNotEquals(CampusAuthSessionState.Authenticated, f.repo.state.value)
+                assertNull(f.status.pendingCredentialSave)
+                f.repo.signOut()
+            }
+        }
+        for (status in listOf(HttpStatusCode.OK, HttpStatusCode.Unauthorized)) {
+            checkResponse(status, "验证码认证失败", multiTabCasPage, AutoLoginFailureReason.WEB_VERIFICATION)
+            checkResponse(status, "滑块验证失败", multiTabCasPage, AutoLoginFailureReason.WEB_VERIFICATION)
+            checkResponse(status, "验证码错误", imageForm, AutoLoginFailureReason.IMAGE_CAPTCHA)
+            checkResponse(status, "用户名或密码错误", multiTabCasPage, AutoLoginFailureReason.INVALID_CREDENTIALS)
+        }
+        checkResponse(HttpStatusCode.Unauthorized, "", multiTabCasPage, AutoLoginFailureReason.INVALID_CREDENTIALS)
+        checkResponse(HttpStatusCode.Unauthorized, "", "", AutoLoginFailureReason.INVALID_CREDENTIALS)
+        checkResponse(HttpStatusCode.TooManyRequests, "验证码错误", imageForm, AutoLoginFailureReason.ACCOUNT_LOCKED)
+        checkResponse(HttpStatusCode.OK, "验证码错误次数过多，账号已锁定", imageForm, AutoLoginFailureReason.ACCOUNT_LOCKED)
+        checkResponse(HttpStatusCode.BadGateway, "验证码认证失败", imageForm, AutoLoginFailureReason.SERVICE)
+    }
+
     @Test fun sliderSignatureIsObtainedBeforeSilentPasswordSubmission() = runBlocking {
         storage.write(ns, "academicCacheScope", "kept")
         var posts = 0
@@ -331,21 +601,50 @@ class CampusAutoLoginTest {
         }
     }
 
+    private enum class GatewayLogin { SAVED, MANUAL, IMAGE_CAPTCHA, MANUAL_SLIDER }
+
     @Test fun autoAndForcedVpnStartAtGatewayFollowTicketAndValidateEhallBeforeSuccess() = runBlocking {
         val gatewayCas = wrd.rewrite("$cas?service=" + WEBVPN_LOGIN_URL.encodeURLParameter())
         val callback = "$WEBVPN_LOGIN_URL&ticket=ST-fixture"
-        for (mode in listOf(CampusNetworkMode.AUTO, CampusNetworkMode.WEBVPN)) {
+        for (mode in listOf(CampusNetworkMode.AUTO, CampusNetworkMode.WEBVPN)) for (login in GatewayLogin.entries) {
+            var directAttempts = 0
+            var preflights = 0
             var posts = 0
-            var validated = false
+            val validating = CompletableDeferred<Unit>()
+            val allowValidation = CompletableDeferred<Unit>()
+            if (login == GatewayLogin.SAVED) allowValidation.complete(Unit)
             Fixture { request ->
                 when (request.url.toString()) {
                     cas -> {
                         assertEquals(CampusNetworkMode.AUTO, mode)
+                        assertEquals(HttpMethod.Get, request.method)
+                        directAttempts++
                         throw IOException("direct unavailable")
                     }
-                    WEBVPN_LOGIN_URL -> respondRedirect(gatewayCas)
-                    gatewayCas -> if (request.method == HttpMethod.Get) respond(form) else {
+                    WEBVPN_LOGIN_URL -> {
+                        preflights++
+                        respondRedirect(gatewayCas)
+                    }
+                    wrd.rewrite("https://pass.ujs.edu.cn/cas/sliderCaptcha.do") -> {
+                        assertEquals(GatewayLogin.MANUAL_SLIDER, login)
+                        respond(manualSliderImages)
+                    }
+                    wrd.rewrite("https://pass.ujs.edu.cn/cas/verifySliderImageCode.do") + "?canvasLength=280&moveLength=87" -> {
+                        assertEquals(GatewayLogin.MANUAL_SLIDER, login)
+                        respond("""{"code":0,"sign":"fixture-human-grant"}""")
+                    }
+                    gatewayCas -> if (request.method == HttpMethod.Get) {
+                        respond(form + when (login) {
+                            GatewayLogin.IMAGE_CAPTCHA -> "<img id='captchaImg' src='picture'>"
+                            GatewayLogin.MANUAL_SLIDER -> "<input id='isSliderCaptcha' value='true'>"
+                            else -> ""
+                        })
+                    } else {
                         posts++
+                        val params = parseQueryString(request.body.toByteArray().decodeToString())
+                        assertEquals(if (login == GatewayLogin.IMAGE_CAPTCHA) "human-input" else null, params["captchaResponse"])
+                        assertEquals(if (login == GatewayLogin.MANUAL_SLIDER) "fixture-human-grant" else null, params["sign"])
+                        assertEquals(if (login == GatewayLogin.SAVED) "pending" else null, storage.read(ns, "autoLoginPaused"))
                         val encodedGateway = "77726476706e69737468656265737421e7f2438a373e2645741bc7a99c406d3610"
                         val location = if (mode == CampusNetworkMode.AUTO) callback else
                             "https://webvpn.ujs.edu.cn/https/$encodedGateway/login?cas_login=true&ticket=ST-fixture"
@@ -356,18 +655,135 @@ class CampusAutoLoginTest {
                         assertEquals(HttpMethod.Get, request.method)
                         assertTrue(request.url.parameters["service"].orEmpty().startsWith("http://ehall.ujs.edu.cn/"))
                         assertContains(request.headers[HttpHeaders.Cookie].orEmpty(), "gateway=fixture")
-                        validated = true
+                        validating.complete(Unit)
+                        withTimeout(5_000) { allowValidation.await() }
                         respond("登录成功")
                     }
                 }
             }.use {
                 it.repo.setNetworkMode(mode)
-                it.save(login = true)
-                assertTrue(validated, "route=$mode posts=$posts ${it.status.lastFailure} ${logs.exportText()}")
+                if (login == GatewayLogin.SAVED) {
+                    it.save(login = true)
+                    assertNull(it.status.pendingCredentialSave)
+                } else {
+                    val vm = CampusAuthViewModel(it.repo)
+                    it.repo.sliderCaptchaSolver = CampusSliderChallengeSolver { _, _ -> error("Expected a user gesture") }
+                    withTimeout(5_000) {
+                        vm.onEvent(CampusAuthUiEvent.SubmitLogin(student, secret, false, null))
+                        if (login == GatewayLogin.IMAGE_CAPTCHA) {
+                            vm.state.first { state -> state is CampusAuthUiState.CaptchaRequired }
+                            assertNull(it.status.pendingCredentialSave)
+                            assertEquals(0, posts)
+                            vm.onEvent(CampusAuthUiEvent.SubmitLogin(student, secret, false, "human-input"))
+                        } else if (login == GatewayLogin.MANUAL_SLIDER) {
+                            val slider = assertIs<CampusAuthUiState.SliderCaptchaRequired>(
+                                vm.state.first { state -> state is CampusAuthUiState.SliderCaptchaRequired })
+                            assertEquals(slider.challengeId, vm.loadSliderCaptchaImages()?.challengeId)
+                            assertEquals(0, posts)
+                            vm.onEvent(CampusAuthUiEvent.SubmitSliderCaptcha(slider.challengeId, 87))
+                        }
+                        validating.await()
+                        assertNull(it.status.pendingCredentialSave)
+                        assertNotEquals(CampusAuthSessionState.Authenticated, it.repo.state.value)
+                        allowValidation.complete(Unit)
+                        vm.state.first { state -> state is CampusAuthUiState.Authenticated }
+                        val status = vm.autoLoginStatus.first { state -> state.pendingCredentialSave != null }
+                        assertFalse(assertNotNull(status.pendingCredentialSave).isUpdate)
+                        assertFalse(status.isAutoLoginPaused || status.shouldPromptSetup)
+                        assertNull(storage.read(ns, "autoLoginCredentials"))
+                    }
+                }
+                assertTrue(validating.isCompleted, "route=$mode login=$login posts=$posts ${it.status.lastFailure}")
+                assertEquals(if (mode == CampusNetworkMode.AUTO) 1 else 0, directAttempts)
+                assertEquals(1, preflights)
                 assertEquals(1, posts)
                 assertEquals(CampusNetworkMode.WEBVPN, it.repo.sessionRoute)
                 assertEquals(CampusAuthSessionState.Authenticated, it.repo.state.value)
                 it.repo.signOut()
+            }
+        }
+    }
+
+    @Test fun gatewayRenewsThePasswordTabOnCaptcha401AndStillRequiresEhallConfirmation() = runBlocking {
+        val gatewayCas = wrd.rewrite("$cas?service=" + WEBVPN_LOGIN_URL.encodeURLParameter())
+        val images = wrd.rewrite("https://pass.ujs.edu.cn/cas/sliderCaptcha.do")
+        val verify = wrd.rewrite("https://pass.ujs.edu.cn/cas/verifySliderImageCode.do")
+        val hidden = "<span class='auth_error' hidden>请输入用户名</span>"
+        var posts = 0
+        var checks = 0
+        Fixture { request ->
+            val target = request.url.toString()
+            when {
+                target == cas -> throw IOException("direct unavailable")
+                target == WEBVPN_LOGIN_URL -> respondRedirect(gatewayCas)
+                target == gatewayCas && request.method == HttpMethod.Get -> respond(multiTabCasPage)
+                target == images -> respond(manualSliderImages)
+                target.substringBefore('?') == verify -> respond("""{"code":0,"sign":"fixture-human-grant"}""")
+                target == gatewayCas -> {
+                    assertEquals(HttpMethod.Post, request.method)
+                    val fields = parseQueryString(request.body.toByteArray().decodeToString())
+                    assertEquals("userNamePasswordLogin", fields["dllt"])
+                    assertEquals(if (posts == 0) "e1s1" else "e1s2", fields["execution"])
+                    if (++posts == 1) respond(multiTabCasPage.replace("e1s1", "e1s2") +
+                        "<span class='auth_error'>验证码认证失败</span>", HttpStatusCode.Unauthorized)
+                    else respond("portal$hidden", headers = headersOf(HttpHeaders.SetCookie, "gateway=fixture; Secure; Path=/"))
+                }
+                else -> {
+                    assertEquals(HttpMethod.Get, request.method)
+                    assertTrue(request.url.parameters["service"].orEmpty().startsWith("http://ehall.ujs.edu.cn/"))
+                    assertContains(request.headers[HttpHeaders.Cookie].orEmpty(), "gateway=fixture")
+                    checks++
+                    respond("登录成功$hidden")
+                }
+            }
+        }.use { f ->
+            f.repo.sliderCaptchaSolver = CampusSliderChallengeSolver { _, _ -> error("Expected a user gesture") }
+            f.repo.login(student, secret, false, null)
+            val first = assertIs<CampusAuthUiState.SliderCaptchaRequired>(f.repo.authUiState.value)
+            f.repo.submitSliderCaptcha(first.challengeId, 53)
+            val next = assertIs<CampusAuthUiState.SliderCaptchaRequired>(f.repo.authUiState.value)
+            assertNotEquals(first.challengeId, next.challengeId)
+            assertContains(next.message, "重新拖动")
+            assertNull(f.status.pendingCredentialSave)
+            assertEquals(0, checks)
+            f.repo.submitSliderCaptcha(first.challengeId, 78)
+            assertEquals(1, posts)
+            f.repo.submitSliderCaptcha(next.challengeId, 78)
+            assertEquals(2, posts)
+            assertEquals(1, checks)
+            assertEquals(CampusNetworkMode.WEBVPN, f.repo.sessionRoute)
+            assertIs<CampusAuthUiState.Authenticated>(f.repo.authUiState.value)
+            assertNotNull(f.status.pendingCredentialSave)
+            assertFalse(secret in logs.exportText())
+            f.repo.signOut()
+        }
+    }
+
+    @Test fun manualGatewayRejectionNeverArmsOrPausesSavedCredentials() = runBlocking {
+        val gatewayCas = wrd.rewrite("$cas?service=" + WEBVPN_LOGIN_URL.encodeURLParameter())
+        for (message in listOf("密码错误", "账号已锁定")) {
+            var posts = 0
+            Fixture { request ->
+                when (request.url.toString()) {
+                    WEBVPN_LOGIN_URL -> respondRedirect(gatewayCas)
+                    gatewayCas -> if (request.method == HttpMethod.Get) respond(form) else {
+                        posts++
+                        assertNull(storage.read(ns, "autoLoginPaused"))
+                        respond("<div id='msg'>$message</div>$form")
+                    }
+                    else -> error("Rejected credentials must not trigger a second request")
+                }
+            }.use { f ->
+                f.repo.setNetworkMode(CampusNetworkMode.WEBVPN)
+                f.save()
+                val before = f.status
+                f.repo.login(student, "$secret-manual", false, null)
+                assertIs<DomainError.AuthExpired>(assertIs<CampusAuthUiState.Error>(f.repo.authUiState.value).error)
+                assertEquals(1, posts)
+                assertEquals(before, f.status)
+                assertNull(storage.read(ns, "autoLoginPaused"))
+                assertTrue(CampusAutoLoginStore(storage, Mutex()).credentials()?.password == secret)
+                f.repo.signOut()
             }
         }
     }
@@ -402,7 +818,7 @@ class CampusAutoLoginTest {
     }
 
     @Test fun gatewayRejectsWrongServiceUntrustedCallbackAndUnconfirmedPortal() = runBlocking {
-        for (scenario in listOf("wrong", "callback", "portal")) {
+        for (scenario in listOf("wrong", "callback", "portal")) for (manual in listOf(false, true)) {
             val service = if (scenario == "wrong") "https://ehall.ujs.edu.cn/" else WEBVPN_LOGIN_URL
             val gatewayCas = wrd.rewrite("$cas?service=" + service.encodeURLParameter())
             var posts = 0
@@ -422,9 +838,16 @@ class CampusAutoLoginTest {
                 }
             }.use {
                 it.repo.setNetworkMode(CampusNetworkMode.WEBVPN)
-                it.save(login = true)
+                if (manual) {
+                    it.repo.login(student, secret, false, null)
+                    assertIs<CampusAuthUiState.Error>(it.repo.authUiState.value)
+                    assertNull(it.status.pendingCredentialSave)
+                    assertNull(it.status.lastFailure)
+                } else {
+                    it.save(login = true)
+                    assertEquals(AutoLoginFailureReason.SERVICE, it.status.lastFailure?.reason)
+                }
                 assertEquals(if (scenario == "wrong") 0 else 1, posts)
-                assertEquals(AutoLoginFailureReason.SERVICE, it.status.lastFailure?.reason)
                 assertNull(it.repo.cacheScope.value)
                 assertNotEquals(CampusAuthSessionState.Authenticated, it.repo.state.value)
                 it.repo.signOut()
@@ -605,7 +1028,7 @@ class CampusAutoLoginTest {
                 storage.write(namespace, key, value)
             }
         }
-        val store = CampusAutoLoginStore(flaky)
+        val store = CampusAutoLoginStore(flaky, Mutex())
         store.hydrate("fixture")
         assertFailsWith<IOException> { store.dismiss() }
         store.authenticated()
